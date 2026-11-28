@@ -80,6 +80,8 @@ model User {
   meetingPage          MeetingPage?
   workflows            Workflow[]
   websiteVisits        WebsiteVisit[]
+  bookedAgents         BookedAgent[]
+  outcomes             Outcome[]
 }
 
 model WebsiteVisit {
@@ -405,9 +407,21 @@ model Lead {
   aiColumnRuns  Json     @default("{}")
   createdAt    DateTime  @default(now())
 
+  // ── Booked Agent LinkedIn Enrichment Fields ──
+  linkedinHeadline    String?           // "CEO at TechCorp"
+  linkedinAbout       String?  @db.Text // Full about section
+  linkedinExperience  Json?             // [{title, company, dates}]
+  linkedinSkills      Json?             // ["Sales", "SaaS", "Leadership"]
+  linkedinConnection  String?           // "1st" / "2nd" / "3rd"
+  linkedinAvatar      String?           // Profile photo URL
+  linkedinSnippet     String?           // Search result snippet
+  enrichedAt          DateTime?         // When profile was enriched
+  enrichmentSource    String?           // "agent-reach" / "exa"
+
   campaignLeads        CampaignLead[]
   marketingCampaignSends MarketingCampaignSend[]
   activities             LeadActivity[]
+  agentRuns              AgentRun[]
 
   @@index([leadListId])
   @@index([companyId])
@@ -1173,4 +1187,78 @@ model DeliverabilityAlert {
   createdAt DateTime @default(now())
 
   @@index([userId])
+}
+
+
+// ═══════════════════════════════════════════════════════════════════════
+// BOOKED AGENT — Autonomous AI Sales Agent Models
+// ═══════════════════════════════════════════════════════════════════════
+
+// BookedAgent: One per user — represents the autonomous sales agent config
+model BookedAgent {
+  id              String    @id @default(cuid())
+  userId          String
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name            String    @default("Sales Agent")
+  targetRole      String    // "CTO at SaaS companies"
+  targetRegion    String    // "India, US"
+  targetKeywords  String[]  @default([]) // ["AI", "SaaS", "startup"]
+  emailAccountId  String?   // Which email account to send from
+  calendarLinked  Boolean   @default(false)
+  status          String    @default("idle") // idle | running | paused | out_of_credits
+  totalSpent      Float     @default(0)
+  leadsResearched Int       @default(0)
+  repliesReceived Int       @default(0)
+  meetingsBooked  Int       @default(0)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  runs            AgentRun[]
+
+  @@index([userId])
+  @@index([status])
+}
+
+// AgentRun: Tracks the agent's work on ONE specific lead
+model AgentRun {
+  id              String      @id @default(cuid())
+  agentId         String
+  agent           BookedAgent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  leadId          String
+  lead            Lead        @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  currentStep     String      @default("research")
+  // Steps: research → draft → sent → waiting_reply → reply_received →
+  //        classifying → handling_objection → booking → meeting_proposed →
+  //        meeting_verified → completed
+  emailSubject    String?
+  emailBody       String?     @db.Text
+  replyBody       String?     @db.Text
+  replyClass      String?     // interested | objection | not_interested | out_of_office
+  meetingTime     DateTime?
+  meetingVerified Boolean     @default(false)
+  meterEvents     Json?       // track which Stripe meters were fired
+  error           String?
+  createdAt       DateTime    @default(now())
+  completedAt     DateTime?
+  outcomes        Outcome[]
+
+  @@index([agentId])
+  @@index([leadId])
+  @@index([currentStep])
+}
+
+// Outcome: Every billable event (lead research, positive reply, verified meeting)
+model Outcome {
+  id                  String    @id @default(cuid())
+  userId              String
+  user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  agentRunId          String?
+  agentRun            AgentRun? @relation(fields: [agentRunId], references: [id], onDelete: SetNull)
+  type                String    // lead_researched | positive_reply | meeting_verified
+  amount              Float     // 0.05 | 2.00 | 25.00
+  stripeMeterEventId  String?   // Stripe meter event ID for reconciliation
+  createdAt           DateTime  @default(now())
+
+  @@index([userId])
+  @@index([type])
+  @@index([createdAt])
 }
