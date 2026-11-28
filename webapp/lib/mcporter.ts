@@ -47,6 +47,43 @@ function tryParseJson(raw: string): unknown | null {
         return null
     }
 }
+
+// ── Parse mcporter text output ─────────────────────────────────────
+// mcporter outputs structured text blocks separated by "---"
+// Each block has: Title: ..., URL: ..., Published: ..., Highlights: ...
+
+function parseTextOutput(raw: string): ExaResult[] {
+    const blocks = raw.split(/\n---\n/)
+    const results: ExaResult[] = []
+
+    for (const block of blocks) {
+        const titleMatch = block.match(/^Title:\s*(.+)$/m)
+        const urlMatch = block.match(/^URL:\s*(.+)$/m)
+        const publishedMatch = block.match(/^Published:\s*(.+)$/m)
+        const authorMatch = block.match(/^Author:\s*(.+)$/m)
+
+        // Extract highlights/snippet text (everything after "Highlights:")
+        const highlightsIdx = block.indexOf('Highlights:')
+        let snippet = ''
+        if (highlightsIdx !== -1) {
+            snippet = block.substring(highlightsIdx + 'Highlights:'.length).trim()
+            // Take first 500 chars as snippet
+            snippet = snippet.substring(0, 500)
+        }
+
+        if (titleMatch && urlMatch) {
+            results.push({
+                title: titleMatch[1].trim(),
+                url: urlMatch[1].trim(),
+                snippet,
+                publishedDate: publishedMatch ? publishedMatch[1].trim() : undefined,
+                author: authorMatch && authorMatch[1].trim() !== 'N/A' ? authorMatch[1].trim() : undefined,
+            })
+        }
+    }
+
+    return results
+}
 export async function searchExaForLeads(query: string, numResults = 10): Promise<ExaResult[]> {
     const safeQuery = query.replace(/"/g, '\\"')
     const cmd = `mcporter call exa.web_search_exa query="${safeQuery} site:linkedin.com/in" numResults=${numResults}`
@@ -75,6 +112,12 @@ export async function searchExaForLeads(query: string, numResults = 10): Promise
         }))
     }
 
+    // Fallback 2: parse as structured text (Title: ..., URL: ..., ---)
+    const textResults = parseTextOutput(raw)
+    if (textResults.length > 0) {
+        return textResults
+    }
+
     return []
 }
 
@@ -101,6 +144,25 @@ export async function searchLinkedInPeople(
             profileUrl: String(item.profile_url ?? item.profileUrl ?? item.linkedin_url ?? item.url ?? ''),
             snippet: item.snippet ? String(item.snippet) : undefined,
         }))
+    }
+
+    // Fallback: parse text output and convert to LinkedInPerson format
+    const textResults = parseTextOutput(raw)
+    if (textResults.length > 0) {
+        return textResults.slice(0, limit).map(r => {
+            // Extract name and headline from title (e.g. "N. R. Narayana Murthy")
+            // and from snippet (e.g. "Founder, Infosys\nBengaluru, Karnataka, India")
+            const lines = r.snippet.split('\n').filter(l => l.trim() && !l.startsWith('#'))
+            const headline = lines[0] ?? ''
+            const location = lines[1]?.replace(/\(.*?\)/g, '').trim() ?? ''
+            return {
+                fullName: r.title,
+                headline,
+                location,
+                profileUrl: r.url,
+                snippet: r.snippet.substring(0, 300),
+            }
+        })
     }
 
     return []

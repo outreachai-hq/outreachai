@@ -46,6 +46,7 @@ const NAV_TOP: NavItemDef[] = [
 const NAV_FIND: NavItemDef[] = [
   { href: '/contacts', label: 'Contacts', icon: User },
   { href: '/leads', label: 'Lead Lists', icon: Users },
+  { href: '/leads/linkedin-finder', label: 'LinkedIn Finder', icon: UserSearch, badge: { kind: 'beta' } },
   { href: '/companies', label: 'Companies', icon: Building2 },
   { href: '/pipeline', label: 'CRM Pipeline', icon: TrendingUp },
   { href: '/hot-leads', label: 'Hot Leads', icon: Flame },
