@@ -1,8 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getUserId } from '@/lib/getUserId'
-import { searchExaForLeads, searchLinkedInPeople, extractLinkedInUsername } from '@/lib/mcporter'
+import { searchExaForLeads, searchLinkedInPeople, extractProfileFromSnippet } from '@/lib/mcporter'
 import { scoreLeadAgainstICP, type ICPConfig, type ScoringResult } from '@/lib/linkedinScoring'
+
+interface RawLead {
+    fullName: string
+    headline: string
+    location: string
+    profileUrl: string
+    snippet?: string
+    source: 'exa' | 'linkedin'
+}
+
+interface SavedLead {
+    id: string; name: string; score: number; tier: string
+    headline: string | null; company: string | null; location: string | null; about: string | null
+}
 
 
 export async function POST(req: NextRequest) {
@@ -52,15 +66,6 @@ export async function POST(req: NextRequest) {
     }
 
     // ── Fetch leads from selected source ───────────────────────────
-    interface RawLead {
-        fullName: string
-        headline: string
-        location: string
-        profileUrl: string
-        snippet?: string
-        source: 'exa' | 'linkedin'
-    }
-
     const rawLeads: RawLead[] = []
 
     try {
@@ -116,7 +121,7 @@ export async function POST(req: NextRequest) {
     }
 
     // ── Score & Save leads ─────────────────────────────────────────
-    const savedLeads: Array<{ id: string; name: string; score: number; tier: string }> = []
+    const savedLeads: SavedLead[] = []
     let duplicates = 0
 
     for (const raw of rawLeads) {
@@ -139,11 +144,6 @@ export async function POST(req: NextRequest) {
             }
         }
 
-        // Extract LinkedIn username for enrichment source
-        const linkedinUsername = raw.profileUrl
-            ? extractLinkedInUsername(raw.profileUrl)
-            : null
-
         // Score the lead against ICP
         const scoring: ScoringResult = scoreLeadAgainstICP(
             {
@@ -158,9 +158,14 @@ export async function POST(req: NextRequest) {
             icp
         )
 
-        // Extract company from headline (e.g. "CTO at TechCorp")
-        const companyMatch = raw.headline?.match(/(?:at|@)\s+(.+?)(?:\s*[-–|•]|$)/i)
-        const company = companyMatch?.[1]?.trim() || null
+        // Extract structured profile data from snippet
+        const profile = extractProfileFromSnippet(raw.snippet ?? '')
+
+        // Use extracted data, with raw data as fallback
+        const finalHeadline = profile.headline || raw.headline || null
+        const company = profile.company || null
+        const finalLocation = profile.location || raw.location || null
+        const about = profile.about || null
 
         // Save to database
         const lead = await prisma.lead.create({
@@ -168,14 +173,15 @@ export async function POST(req: NextRequest) {
                 leadListId: leadList.id,
                 firstName,
                 lastName,
-                headline: raw.headline || null,
+                headline: finalHeadline,
                 company,
                 linkedinUrl: raw.profileUrl || null,
                 status: 'pending',
                 score: scoring.totalScore,
                 // LinkedIn enrichment fields
-                linkedinHeadline: raw.headline || null,
-                linkedinSnippet: raw.snippet || null,
+                linkedinHeadline: finalHeadline,
+                linkedinAbout: about,
+                linkedinSnippet: (raw.snippet ?? '').substring(0, 500) || null,
                 enrichedAt: new Date(),
                 enrichmentSource: raw.source === 'linkedin' ? 'agent-reach-linkedin' : 'agent-reach-exa',
             },
@@ -186,6 +192,10 @@ export async function POST(req: NextRequest) {
             name: `${firstName} ${lastName ?? ''}`.trim(),
             score: scoring.totalScore,
             tier: scoring.tier,
+            headline: finalHeadline,
+            company,
+            location: finalLocation,
+            about,
         })
     }
 

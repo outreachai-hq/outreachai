@@ -14,7 +14,7 @@ export async function GET(
   const list = await prisma.leadList.findFirst({
     where: { id, userId: session.user!.id },
     include: {
-      leads: { orderBy: { createdAt: 'asc' } },
+      leads: { orderBy: { createdAt: 'desc' } },
     },
   })
 
