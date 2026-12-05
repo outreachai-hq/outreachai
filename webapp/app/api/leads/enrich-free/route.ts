@@ -31,6 +31,9 @@ export async function POST(req: NextRequest) {
     const enrichment = await enrichLeadFree({
       fullName,
       company: lead.company,
+      headline: lead.headline ?? lead.linkedinHeadline,
+      linkedinAbout: lead.linkedinAbout ?? lead.aboutSection,
+      linkedinSnippet: lead.linkedinSnippet,
     })
 
     const updatedLead = await prisma.lead.update({

@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import {
   Search, Loader2, UserSearch, Flame, ThermometerSun, Snowflake,
-  ArrowLeft, ExternalLink, ChevronDown, Zap, Mail, Phone, CheckCircle2, Trash2,
+  ArrowLeft, ExternalLink, ChevronDown, Zap, Mail, Phone, CheckCircle2, Trash2, Globe,
 } from 'lucide-react'
 
 // ── Types ────────────────────────────────────────────────────────────
@@ -22,6 +22,11 @@ interface FoundLead {
   about: string | null
   email?: string | null
   phone?: string | null
+  websiteUrl?: string | null
+  emailType?: 'personal' | 'work' | 'generic' | null
+  isPredicted?: boolean
+  enrichmentSource?: string | null
+  allEmailsFound?: string[]
   enriching?: boolean
   enriched?: boolean
 }
@@ -173,6 +178,11 @@ export default function LinkedInFinderPage() {
                     ...l,
                     email: data.lead.email,
                     phone: data.lead.phone,
+                    websiteUrl: data.lead.enrichment?.websiteUrl ?? null,
+                    emailType: data.lead.enrichment?.emailType ?? null,
+                    isPredicted: data.lead.enrichment?.isPredicted ?? false,
+                    enrichmentSource: data.lead.enrichment?.source ?? null,
+                    allEmailsFound: data.lead.enrichment?.allEmailsFound ?? [],
                     enriching: false,
                     enriched: true,
                   }
@@ -518,14 +528,45 @@ export default function LinkedInFinderPage() {
 
                         {/* Contact details */}
                         <td className="px-4 py-3">
-                          {lead.email || lead.phone ? (
+                          {lead.email || lead.phone || lead.websiteUrl ? (
                             <div className="space-y-1">
                               {lead.email && (
-                                <div className="flex items-center gap-1.5 text-xs text-gray-800 dark:text-gray-200">
+                                <div className="flex items-center flex-wrap gap-1.5 text-xs text-gray-800 dark:text-gray-200">
                                   <Mail className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
-                                  <span className="font-mono text-[11px] truncate max-w-[170px]" title={lead.email}>
+                                  <span
+                                    className="font-mono text-[11px] truncate max-w-[170px]"
+                                    title={lead.allEmailsFound?.length ? lead.allEmailsFound.join(', ') : lead.email}
+                                  >
                                     {lead.email}
                                   </span>
+                                  {lead.isPredicted ? (
+                                    <span
+                                      title={`Pattern guessed (${lead.enrichmentSource || 'mx'})`}
+                                      className="px-1.5 py-0.2 rounded text-[10px] font-medium bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+                                    >
+                                      Predicted
+                                    </span>
+                                  ) : lead.enrichmentSource ? (
+                                    <span
+                                      title={`Real fetched via ${lead.enrichmentSource}`}
+                                      className="px-1.5 py-0.2 rounded text-[10px] font-medium bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                                    >
+                                      Fetched
+                                    </span>
+                                  ) : null}
+                                  {lead.emailType === 'personal' && (
+                                    <span className="px-1.5 py-0.2 rounded text-[10px] font-medium bg-purple-100 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300">
+                                      Personal
+                                    </span>
+                                  )}
+                                  {lead.allEmailsFound && lead.allEmailsFound.length > 1 && (
+                                    <span
+                                      title={lead.allEmailsFound.join('\n')}
+                                      className="text-[10px] text-gray-400 cursor-help"
+                                    >
+                                      +{lead.allEmailsFound.length - 1}
+                                    </span>
+                                  )}
                                 </div>
                               )}
                               {lead.phone && (
@@ -533,6 +574,18 @@ export default function LinkedInFinderPage() {
                                   <Phone className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 flex-shrink-0" />
                                   <span className="font-mono text-[11px]">{lead.phone}</span>
                                 </div>
+                              )}
+                              {lead.websiteUrl && (
+                                <a
+                                  href={lead.websiteUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-[11px] text-gray-500 hover:text-blue-500 truncate max-w-[200px]"
+                                  title={lead.websiteUrl}
+                                >
+                                  <Globe className="w-3 h-3 flex-shrink-0" />
+                                  {lead.websiteUrl.replace(/^https?:\/\/(www\.)?/, '')}
+                                </a>
                               )}
                             </div>
                           ) : lead.enriched ? (

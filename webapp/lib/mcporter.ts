@@ -30,6 +30,12 @@ export interface ParsedProfile {
 
 // ── Core: run mcporter CLI ─────────────────────────────────────────
 
+function sanitizePsQuery(query: string): string {
+  // Strip quotes/shell metacharacters that break PowerShell .cmd argument passing
+  const clean = query.replace(/["'`$\r\n]+/g, ' ').replace(/\s+/g, ' ').trim()
+  return `'${clean}'`
+}
+
 export async function runMcporter(command: string): Promise<string> {
   try {
     const { stdout, stderr } = await execAsync(command, {
@@ -54,10 +60,11 @@ function tryParseJson(raw: string): unknown | null {
   try { return JSON.parse(match[0]) } catch { return null }
 }
 
-// ── Text parser (Title: ... URL: ... --- blocks) ───────────────────
+// ── Text parser (Title: ... URL: ... blocks) ───────────────────────
 
 function parseTextOutput(raw: string): ExaResult[] {
-  return raw.split(/\n---\n/).reduce<ExaResult[]>((acc, block) => {
+  // Split at each "Title:" block boundary rather than "---" so markdown dividers inside Highlights stay intact
+  return raw.split(/(?:^|\r?\n)(?=Title:\s)/).reduce<ExaResult[]>((acc, block) => {
     const title = block.match(/^Title:\s*(.+)$/m)?.[1]?.trim()
     const url = block.match(/^URL:\s*(.+)$/m)?.[1]?.trim()
     if (!title || !url) return acc
@@ -149,19 +156,22 @@ function extractCompanyFromHeadline(headline: string): string | null {
 
 // ── Exa AI Search ──────────────────────────────────────────────────
 
-export async function searchExaForLeads(query: string, numResults = 10): Promise<ExaResult[]> {
-  const cmd = `mcporter call exa.web_search_exa query="${query.replace(/"/g, '\\"')} site:linkedin.com/in" numResults=${numResults}`
+export async function searchWebViaExa(query: string, numResults = 5): Promise<ExaResult[]> {
+  const safeArg = sanitizePsQuery(query)
+  const cmd = `mcporter call exa.web_search_exa query=${safeArg} numResults=${numResults}`
   const raw = await runMcporter(cmd)
 
-  // Try JSON first (array or { results: [...] })
   const parsed = tryParseJson(raw)
   if (Array.isArray(parsed)) return parsed.map(toExaResult)
   if (parsed && typeof parsed === 'object' && 'results' in (parsed as Record<string, unknown>)) {
     return ((parsed as Record<string, unknown>).results as Record<string, unknown>[]).map(toExaResult)
   }
 
-  // Fallback: structured text
   return parseTextOutput(raw)
+}
+
+export async function searchExaForLeads(query: string, numResults = 10): Promise<ExaResult[]> {
+  return searchWebViaExa(`${query} site:linkedin.com/in`, numResults)
 }
 
 // ── LinkedIn People Search ─────────────────────────────────────────
@@ -171,8 +181,8 @@ export async function searchLinkedInPeople(
   location?: string,
   limit = 10,
 ): Promise<LinkedInPerson[]> {
-  let cmd = `mcporter call linkedin.search_people keywords="${keywords.replace(/"/g, '\\"')}"`
-  if (location) cmd += ` location="${location.replace(/"/g, '\\"')}"`
+  let cmd = `mcporter call linkedin.search_people keywords=${sanitizePsQuery(keywords)}`
+  if (location) cmd += ` location=${sanitizePsQuery(location)}`
 
   const raw = await runMcporter(cmd)
   const parsed = tryParseJson(raw)
@@ -204,22 +214,89 @@ export async function searchLinkedInPeople(
 
 export async function getLinkedInProfile(username: string): Promise<Record<string, unknown> | null> {
   const raw = await runMcporter(
-    `mcporter call linkedin.get_person_profile linkedin_username="${username}" sections="experience,education,skills"`,
+    `mcporter call linkedin.get_person_profile linkedin_username=${sanitizePsQuery(username)} sections="experience,education,skills"`,
   )
   const parsed = tryParseJson(raw)
   return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
 }
 
-// ── Utilities ──────────────────────────────────────────────────────
+// ── Utilities & Safe Web Fetching ──────────────────────────────────
 
 export function extractLinkedInUsername(url: string): string | null {
   return url.match(/linkedin\.com\/in\/([^/?#]+)/)?.[1] ?? null
 }
 
-export async function readProfileViaJina(linkedinUrl: string): Promise<string> {
-  const res = await fetch(`https://r.jina.ai/${linkedinUrl}`, {
+export function isSafePublicUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl)
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false
+    const host = u.hostname.toLowerCase()
+    if (
+      host === 'localhost' ||
+      host.endsWith('.local') ||
+      host.startsWith('127.') ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      host === '::1' ||
+      host === '[::1]'
+    ) {
+      return false
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function readProfileViaJina(url: string): Promise<string> {
+  if (!isSafePublicUrl(url)) throw new Error('Blocked unsafe URL')
+  const res = await fetch(`https://r.jina.ai/${url}`, {
     headers: { Accept: 'text/plain' },
+    signal: AbortSignal.timeout(8_000),
   })
   if (!res.ok) throw new Error(`Jina reader failed: ${res.status}`)
-  return res.text()
+  return (await res.text()).slice(0, 200_000)
+}
+
+export async function fetchWebPage(url: string): Promise<{ html: string; text: string; finalUrl: string } | null> {
+  if (!isSafePublicUrl(url)) return null
+
+  try {
+    const res = await fetch(url, {
+      redirect: 'follow',
+      signal: AbortSignal.timeout(6_000),
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8',
+      },
+    })
+    if (!res.ok) return null
+    const contentType = res.headers.get('content-type') || ''
+    if (contentType && !/(text|html|xhtml|xml|json)/i.test(contentType)) return null
+
+    const html = (await res.text()).slice(0, 400_000)
+    const stripped = html
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<svg[\s\S]*?<\/svg>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+
+    // If JS SPA shell with almost no visible text and no email, try Jina Reader to render JS
+    if (stripped.length < 250 && !html.includes('@') && !html.includes('tel:')) {
+      try {
+        const jinaText = await readProfileViaJina(res.url || url)
+        return { html, text: jinaText, finalUrl: res.url || url }
+      } catch {
+        return { html, text: stripped, finalUrl: res.url || url }
+      }
+    }
+
+    return { html, text: stripped, finalUrl: res.url || url }
+  } catch {
+    return null
+  }
 }
