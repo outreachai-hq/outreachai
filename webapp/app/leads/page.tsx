@@ -5,7 +5,7 @@ import { HelpPanel } from '@/components/HelpPanel'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { Plus, Users, X, Check, Trash2 } from 'lucide-react'
+import { Plus, Users, X, Check, Trash2, UserSearch } from 'lucide-react'
 
 interface LeadList {
   id: string
@@ -71,13 +71,22 @@ export default function LeadsPage() {
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Lead Lists</h1>
           <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">Manage your prospect lists for campaigns.</p>
         </div>
-        <button
-          onClick={() => setShowForm(true)}
-          className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-colors"
-        >
-          <Plus className="w-4 h-4" />
-          New List
-        </button>
+        <div className="flex items-center gap-2">
+          <Link
+            href="/leads/linkedin-finder"
+            className="inline-flex items-center gap-2 bg-green-600 hover:bg-green-700 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-colors"
+          >
+            <UserSearch className="w-4 h-4" />
+            LinkedIn Finder
+          </Link>
+          <button
+            onClick={() => setShowForm(true)}
+            className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-colors"
+          >
+            <Plus className="w-4 h-4" />
+            New List
+          </button>
+        </div>
       </div>
 
       {/* New List inline form */}
