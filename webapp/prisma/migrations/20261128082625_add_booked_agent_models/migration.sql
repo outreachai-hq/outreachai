@@ -1,23 +1,23 @@
 -- DropForeignKey
-ALTER TABLE "Call" DROP CONSTRAINT "Call_userId_fkey";
+ALTER TABLE "Call" DROP CONSTRAINT IF EXISTS "Call_userId_fkey";
 
 -- DropForeignKey
-ALTER TABLE "Deal" DROP CONSTRAINT "Deal_stageId_fkey";
+ALTER TABLE "Deal" DROP CONSTRAINT IF EXISTS "Deal_stageId_fkey";
 
 -- DropForeignKey
-ALTER TABLE "DeliverabilityAlert" DROP CONSTRAINT "DeliverabilityAlert_userId_fkey";
+ALTER TABLE "DeliverabilityAlert" DROP CONSTRAINT IF EXISTS "DeliverabilityAlert_userId_fkey";
 
 -- DropForeignKey
-ALTER TABLE "PhoneNumber" DROP CONSTRAINT "PhoneNumber_userId_fkey";
+ALTER TABLE "PhoneNumber" DROP CONSTRAINT IF EXISTS "PhoneNumber_userId_fkey";
 
 -- DropForeignKey
-ALTER TABLE "Watchlist" DROP CONSTRAINT "Watchlist_userId_fkey";
+ALTER TABLE "Watchlist" DROP CONSTRAINT IF EXISTS "Watchlist_userId_fkey";
 
 -- DropForeignKey
-ALTER TABLE "WatchlistSignal" DROP CONSTRAINT "WatchlistSignal_watchlistId_fkey";
+ALTER TABLE "WatchlistSignal" DROP CONSTRAINT IF EXISTS "WatchlistSignal_watchlistId_fkey";
 
 -- DropIndex
-DROP INDEX "LinkedInPost_userId_idx";
+DROP INDEX IF EXISTS "LinkedInPost_userId_idx";
 
 -- AlterTable
 ALTER TABLE "Company" ALTER COLUMN "updatedAt" DROP DEFAULT;
