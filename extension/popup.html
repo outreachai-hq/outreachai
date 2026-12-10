@@ -122,15 +122,18 @@
         <select id="ai-provider">
           <option value="claude">Claude (Anthropic) — recommended</option>
           <option value="openai">OpenAI (GPT-4o mini)</option>
+          <option value="gemini">Gemini (Google)</option>
         </select>
         <label>API Key</label>
-        <input type="password" id="ai-key" placeholder="sk-ant-... or sk-...">
+        <input type="password" id="ai-key" placeholder="sk-ant-..., sk-..., or AIza...">
         <button class="btn btn-purple" id="save-btn">Save API Key</button>
         <div id="saved">✅ Saved!</div>
         <p style="margin-top:6px">
           <a href="https://console.anthropic.com/keys" target="_blank">Get Claude key →</a>
           &nbsp;·&nbsp;
           <a href="https://platform.openai.com/api-keys" target="_blank">Get OpenAI key →</a>
+          &nbsp;·&nbsp;
+          <a href="https://aistudio.google.com/apikey" target="_blank">Get Gemini key →</a>
         </p>
       </div>
     </div>
