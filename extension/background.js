@@ -41,6 +41,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const data = await res.json();
         if (data.error) throw new Error(data.error.message);
         text = data.content[0].text.trim();
+      } else if (provider === 'gemini') {
+        const res = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+          method: 'POST',
+          headers: {
+            'x-goog-api-key': apiKey,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: 'gemini-3.8-flash',
+            input: prompt,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || data.error) {
+          throw new Error(data.error?.message || `Gemini error (${res.status})`);
+        }
+        const outputStep = [...(data.steps || [])].reverse().find(s => s.type === 'model_output');
+        const textPart = (outputStep?.content || []).find(c => c.type === 'text');
+        text = (textPart?.text || '').trim();
       } else {
         // OpenAI
         const res = await fetch('https://api.openai.com/v1/chat/completions', {
@@ -59,7 +78,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (data.error) throw new Error(data.error.message);
         text = data.choices[0].message.content.trim();
       }
-
       sendResponse({ ok: true, text });
     } catch (err) {
       sendResponse({ ok: false, error: err.message });
