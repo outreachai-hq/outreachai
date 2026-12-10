@@ -41,7 +41,7 @@ export async function runMcporter(command: string): Promise<string> {
     const { stdout, stderr } = await execAsync(command, {
       timeout: 30_000,
       maxBuffer: 1024 * 1024,
-      shell: 'powershell.exe',
+      shell: process.platform === 'win32' ? 'powershell.exe' : '/bin/sh',
     })
     if (stderr && !stdout) console.error('[mcporter stderr]', stderr)
     return stdout.trim()
@@ -51,7 +51,40 @@ export async function runMcporter(command: string): Promise<string> {
     throw new Error(`mcporter command failed: ${err.stderr || err.message}`)
   }
 }
+async function callExaMcpHttp(query: string, numResults: number): Promise<string> {
+  const res = await fetch('https://mcp.exa.ai/mcp', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json, text/event-stream',
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: {
+        name: 'web_search_exa',
+        arguments: { query: query.trim(), numResults },
+      },
+    }),
+    signal: AbortSignal.timeout(15_000),
+  })
 
+  if (!res.ok) throw new Error(`Exa MCP HTTP failed: ${res.status}`)
+
+  const raw = await res.text()
+  // SSE response ("data: {...}") ya normal JSON dono handle karta hai
+  const dataLine = raw.split(/\r?\n/).reverse().find(l => l.startsWith('data:'))
+  const payload = JSON.parse(dataLine ? dataLine.slice(5).trim() : raw)
+
+  if (payload?.error) throw new Error(payload.error.message || 'Exa MCP error')
+
+  const content = payload?.result?.content
+  if (Array.isArray(content)) {
+    return content.map((c: { text?: string }) => c?.text ?? '').filter(Boolean).join('\n')
+  }
+  return typeof content === 'string' ? content : raw
+}
 // ── JSON parser (extracts JSON from mixed output) ──────────────────
 
 function tryParseJson(raw: string): unknown | null {
@@ -157,9 +190,7 @@ function extractCompanyFromHeadline(headline: string): string | null {
 // ── Exa AI Search ──────────────────────────────────────────────────
 
 export async function searchWebViaExa(query: string, numResults = 5): Promise<ExaResult[]> {
-  const safeArg = sanitizePsQuery(query)
-  const cmd = `mcporter call exa.web_search_exa query=${safeArg} numResults=${numResults}`
-  const raw = await runMcporter(cmd)
+  const raw = await callExaMcpHttp(query, numResults)
 
   const parsed = tryParseJson(raw)
   if (Array.isArray(parsed)) return parsed.map(toExaResult)
@@ -184,7 +215,22 @@ export async function searchLinkedInPeople(
   let cmd = `mcporter call linkedin.search_people keywords=${sanitizePsQuery(keywords)}`
   if (location) cmd += ` location=${sanitizePsQuery(location)}`
 
-  const raw = await runMcporter(cmd)
+  let raw: string
+  try {
+    raw = await runMcporter(cmd)
+  } catch {
+    const exaFallback = await searchExaForLeads(location ? `${keywords} ${location}` : keywords, limit)
+    return exaFallback.map(r => {
+      const profile = extractProfileFromSnippet(r.snippet)
+      return {
+        fullName: r.title.split(/\s*[-–|•]\s*/)[0]?.trim() || r.title,
+        headline: profile.headline,
+        location: profile.location,
+        profileUrl: r.url,
+        snippet: r.snippet.substring(0, 300),
+      }
+    })
+  }
   const parsed = tryParseJson(raw)
 
   if (Array.isArray(parsed)) {
