@@ -18,6 +18,87 @@ interface SavedLead {
     headline: string | null; company: string | null; location: string | null; about: string | null
 }
 
+function getTier(score: number): 'hot' | 'warm' | 'cold' {
+    return score >= 70 ? 'hot' : score >= 40 ? 'warm' : 'cold'
+}
+
+export async function GET(req: NextRequest) {
+    const userId = await getUserId(req)
+    if (!userId) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
+    const listName = 'Auto-Prospect Leads'
+    const leadList = await prisma.leadList.findFirst({
+        where: { userId, name: listName },
+        include: {
+            leads: {
+                orderBy: { createdAt: 'desc' },
+                take: 50,
+            },
+        },
+    })
+
+    if (!leadList) {
+        return NextResponse.json({
+            message: '',
+            leads: [],
+            stats: { total: 0, saved: 0, duplicates: 0, hot: 0, warm: 0, cold: 0 },
+            listId: '',
+            listName,
+        })
+    }
+
+    const leads = leadList.leads.map((lead) => {
+        const custom =
+            lead.customFields && typeof lead.customFields === 'object' && !Array.isArray(lead.customFields)
+                ? (lead.customFields as Record<string, unknown>)
+                : {}
+        const meta =
+            custom._enrichment && typeof custom._enrichment === 'object' && !Array.isArray(custom._enrichment)
+                ? (custom._enrichment as Record<string, unknown>)
+                : null
+
+        const parsed = extractProfileFromSnippet(lead.linkedinSnippet ?? '')
+        const tier = getTier(lead.score)
+
+        return {
+            id: lead.id,
+            name: `${lead.firstName} ${lead.lastName ?? ''}`.trim(),
+            score: lead.score,
+            tier,
+            headline: lead.headline ?? lead.linkedinHeadline ?? null,
+            company: lead.company ?? null,
+            location: parsed.location || null,
+            about: lead.linkedinAbout ?? lead.aboutSection ?? null,
+            email: lead.email ?? null,
+            phone: lead.phone ?? null,
+            websiteUrl: typeof meta?.websiteUrl === 'string' ? meta.websiteUrl : null,
+            emailType: (meta?.emailType as 'personal' | 'work' | 'generic' | undefined) ?? null,
+            isPredicted: typeof meta?.isPredicted === 'boolean' ? meta.isPredicted : false,
+            enrichmentSource: typeof meta?.source === 'string' ? meta.source : lead.enrichmentSource,
+            allEmailsFound: Array.isArray(meta?.emails) ? (meta.emails as string[]) : lead.email ? [lead.email] : [],
+            allPhonesFound: Array.isArray(meta?.phones) ? (meta.phones as string[]) : lead.phone ? [lead.phone] : [],
+            enriched: Boolean(meta) || Boolean(lead.enrichmentSource?.startsWith('free-')),
+        }
+    })
+
+    return NextResponse.json({
+        message: `Loaded ${leads.length} saved leads from "${listName}".`,
+        leads,
+        stats: {
+            total: leads.length,
+            saved: leads.length,
+            duplicates: 0,
+            hot: leads.filter(l => l.tier === 'hot').length,
+            warm: leads.filter(l => l.tier === 'warm').length,
+            cold: leads.filter(l => l.tier === 'cold').length,
+        },
+        listId: leadList.id,
+        listName,
+    })
+}
+
 
 export async function POST(req: NextRequest) {
     const userId = await getUserId(req)

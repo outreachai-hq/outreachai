@@ -46,6 +46,7 @@ export async function PATCH(
       ...(body.firstName   !== undefined && { firstName:   body.firstName }),
       ...(body.lastName    !== undefined && { lastName:    body.lastName    ?? null }),
       ...(body.email       !== undefined && { email:       body.email       ?? null }),
+      ...(body.phone       !== undefined && { phone:       body.phone       ?? null }),
       ...(body.company     !== undefined && { company:     body.company     ?? null }),
       ...(body.linkedinUrl !== undefined && { linkedinUrl: body.linkedinUrl ?? null }),
       ...(body.headline    !== undefined && { headline:    body.headline    ?? null }),

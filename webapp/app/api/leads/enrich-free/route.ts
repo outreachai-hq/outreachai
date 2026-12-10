@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import { getUserId } from '@/lib/getUserId'
 import { enrichLeadFree } from '@/lib/freeEnrichment'
@@ -36,6 +37,38 @@ export async function POST(req: NextRequest) {
       linkedinSnippet: lead.linkedinSnippet,
     })
 
+    const existingCustomFields =
+      lead.customFields && typeof lead.customFields === 'object' && !Array.isArray(lead.customFields)
+        ? (lead.customFields as Record<string, unknown>)
+        : {}
+
+    const mergedEmails = Array.from(
+      new Set([
+        ...enrichment.allEmailsFound,
+        ...(lead.email ? [lead.email] : []),
+      ]),
+    )
+    const mergedPhones = Array.from(
+      new Set([
+        ...enrichment.allPhonesFound,
+        ...(lead.phone ? [lead.phone] : []),
+      ]),
+    )
+
+    const updatedCustomFields: Record<string, unknown> = {
+      ...existingCustomFields,
+      _enrichment: {
+        emails: mergedEmails,
+        phones: mergedPhones,
+        websiteUrl: enrichment.websiteUrl,
+        emailType: enrichment.emailType,
+        isPredicted: enrichment.isPredicted,
+        source: enrichment.source,
+        confidence: enrichment.confidence,
+        enrichedAt: new Date().toISOString(),
+      },
+    }
+
     const updatedLead = await prisma.lead.update({
       where: { id: leadId },
       data: {
@@ -43,6 +76,7 @@ export async function POST(req: NextRequest) {
         phone: enrichment.phone ?? lead.phone,
         enrichedAt: new Date(),
         enrichmentSource: enrichment.source ? `free-${enrichment.source}` : lead.enrichmentSource,
+        customFields: updatedCustomFields as Prisma.InputJsonValue,
       },
     })
 
@@ -52,14 +86,18 @@ export async function POST(req: NextRequest) {
         id: updatedLead.id,
         email: updatedLead.email,
         phone: updatedLead.phone,
-        enrichment,
+        enrichment: {
+          ...enrichment,
+          allEmailsFound: mergedEmails,
+          allPhonesFound: mergedPhones,
+        },
       },
     })
   } catch (err: unknown) {
     const error = err as Error
     return NextResponse.json(
       { error: `Enrichment failed: ${error.message}` },
-      { status: 500 }
+      { status: 500 },
     )
   }
 }
