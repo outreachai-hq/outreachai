@@ -41,7 +41,7 @@ export async function runMcporter(command: string): Promise<string> {
     const { stdout, stderr } = await execAsync(command, {
       timeout: 30_000,
       maxBuffer: 1024 * 1024,
-      shell: 'powershell.exe',
+      shell: process.platform === 'win32' ? 'powershell.exe' : '/bin/sh',
     })
     if (stderr && !stdout) console.error('[mcporter stderr]', stderr)
     return stdout.trim()
