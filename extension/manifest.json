@@ -3,11 +3,16 @@
   "name": "OutreachAI for LinkedIn",
   "version": "1.5",
   "description": "Send templated outreach messages and follow-ups on LinkedIn",
-  "permissions": ["storage", "alarms", "notifications"],
+  "permissions": [
+    "storage",
+    "alarms",
+    "notifications"
+  ],
   "host_permissions": [
     "https://www.linkedin.com/*",
     "https://api.anthropic.com/*",
     "https://api.openai.com/*",
+    "https://generativelanguage.googleapis.com/*",
     "https://outreachai.in/*"
   ],
   "background": {
@@ -15,9 +20,15 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://www.linkedin.com/*"],
-      "js": ["content.js"],
-      "css": ["styles.css"],
+      "matches": [
+        "https://www.linkedin.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "css": [
+        "styles.css"
+      ],
       "run_at": "document_idle"
     }
   ],

@@ -645,8 +645,8 @@ export default function LinkedInFinderPage() {
       {!results && !loading && !error && (
         <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 py-16 text-center shadow-sm">
           <UserSearch className="w-12 h-12 text-gray-300 dark:text-gray-600 mx-auto mb-3" />
-          <p className="text-sm font-medium text-gray-600 dark:text-gray-300">Enter your target criteria above and click "Find Leads"</p>
-          <p className="text-xs text-gray-400 mt-1">Leads will be scored against your ICP and saved to your "Auto-Prospect Leads" list.</p>
+          <p className="text-sm font-medium text-gray-600 dark:text-gray-300">Enter your target criteria above and click &ldquo;Find Leads&rdquo;</p>
+          <p className="text-xs text-gray-400 mt-1">Leads will be scored against your ICP and saved to your &ldquo;Auto-Prospect Leads&rdquo; list.</p>
         </div>
       )}
     </div>

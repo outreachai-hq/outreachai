@@ -765,15 +765,18 @@ window.addEventListener('unhandledrejection', (e) => {
             <select id="lia-settings-provider" class="lia-select">
               <option value="claude">Claude (Anthropic) — recommended</option>
               <option value="openai">OpenAI (GPT-4o mini)</option>
+              <option value="gemini">Gemini (Google)</option>
             </select>
             <div class="lia-label">API Key</div>
-            <input type="password" id="lia-settings-key" class="lia-input" placeholder="sk-ant-... or sk-...">
+            <input type="password" id="lia-settings-key" class="lia-input" placeholder="sk-ant-..., sk-..., or AIza...">
             <button class="lia-btn" id="lia-settings-save-key" style="background:#7c3aed;color:white;margin-top:6px;font-size:11px">Save API Key</button>
             <div id="lia-settings-key-saved" style="display:none;color:#16a34a;font-size:11px;text-align:center;margin-top:4px">✅ Saved!</div>
             <p style="font-size:10px;margin-top:6px">
               <a href="https://console.anthropic.com/keys" target="_blank" style="color:#7c3aed">Get Claude key →</a>
               &nbsp;·&nbsp;
               <a href="https://platform.openai.com/api-keys" target="_blank" style="color:#7c3aed">Get OpenAI key →</a>
+              &nbsp;·&nbsp;
+              <a href="https://aistudio.google.com/apikey" target="_blank" style="color:#7c3aed">Get Gemini key →</a>
             </p>
           </div>
         </div>
