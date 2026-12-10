@@ -27,6 +27,7 @@ interface FoundLead {
   isPredicted?: boolean
   enrichmentSource?: string | null
   allEmailsFound?: string[]
+  allPhonesFound?: string[]
   enriching?: boolean
   enriched?: boolean
 }
@@ -109,6 +110,21 @@ export default function LinkedInFinderPage() {
   const [error, setError] = useState<string | null>(null)
   const [enrichingAll, setEnrichingAll] = useState(false)
 
+  // Restore saved Auto-Prospect leads when returning to this page
+  useEffect(() => {
+    if (status !== 'authenticated') return
+    let active = true
+    fetch('/api/leads/auto-prospect')
+      .then(r => (r.ok ? r.json() : null))
+      .then((data: SearchResponse | null) => {
+        if (active && data && data.leads.length > 0) {
+          setResults(data)
+        }
+      })
+      .catch(() => {})
+    return () => { active = false }
+  }, [status])
+
   if (status === 'unauthenticated') {
     router.replace('/login')
     return null
@@ -183,6 +199,7 @@ export default function LinkedInFinderPage() {
                     isPredicted: data.lead.enrichment?.isPredicted ?? false,
                     enrichmentSource: data.lead.enrichment?.source ?? null,
                     allEmailsFound: data.lead.enrichment?.allEmailsFound ?? [],
+                    allPhonesFound: data.lead.enrichment?.allPhonesFound ?? [],
                     enriching: false,
                     enriched: true,
                   }
@@ -572,7 +589,20 @@ export default function LinkedInFinderPage() {
                               {lead.phone && (
                                 <div className="flex items-center gap-1.5 text-xs text-gray-800 dark:text-gray-200">
                                   <Phone className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 flex-shrink-0" />
-                                  <span className="font-mono text-[11px]">{lead.phone}</span>
+                                  <span
+                                    className="font-mono text-[11px]"
+                                    title={lead.allPhonesFound?.length ? lead.allPhonesFound.join(', ') : lead.phone}
+                                  >
+                                    {lead.phone}
+                                  </span>
+                                  {lead.allPhonesFound && lead.allPhonesFound.length > 1 && (
+                                    <span
+                                      title={lead.allPhonesFound.join('\n')}
+                                      className="text-[10px] text-gray-400 cursor-help"
+                                    >
+                                      +{lead.allPhonesFound.length - 1}
+                                    </span>
+                                  )}
                                 </div>
                               )}
                               {lead.websiteUrl && (

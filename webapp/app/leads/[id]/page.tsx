@@ -6,7 +6,7 @@ import { useRouter, useParams } from 'next/navigation'
 import Link from 'next/link'
 import {
   ArrowLeft, Search, SlidersHorizontal, Plus, Sparkles,
-  ChevronDown, ExternalLink, CheckCircle2, XCircle, HelpCircle, X,
+  ChevronDown, ExternalLink, CheckCircle2, XCircle, HelpCircle, X, Phone, Globe,
 } from 'lucide-react'
 import { ActivityTimeline, type ActivityRow } from '@/components/ActivityTimeline'
 import { CustomFieldsPanel } from '@/components/CustomFieldsPanel'
@@ -16,6 +16,7 @@ interface Lead {
   firstName: string
   lastName: string | null
   email: string | null
+  phone?: string | null
   company: string | null
   linkedinUrl: string | null
   headline: string | null
@@ -24,6 +25,19 @@ interface Lead {
   createdAt: string
   customFields?: Record<string, unknown>
   aiColumnRuns?: Record<string, { status?: string; lastRunAt?: string; error?: string | null }>
+}
+
+function getEnrichmentMeta(lead: Lead): { emails: string[]; phones: string[]; websiteUrl: string | null } {
+  const raw = lead.customFields?._enrichment
+  const meta = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null
+  const extraEmails = Array.isArray(meta?.emails) ? (meta.emails as string[]) : []
+  const extraPhones = Array.isArray(meta?.phones) ? (meta.phones as string[]) : []
+
+  const emails = Array.from(new Set([...(lead.email ? [lead.email] : []), ...extraEmails].filter(Boolean)))
+  const phones = Array.from(new Set([...(lead.phone ? [lead.phone] : []), ...extraPhones].filter(Boolean)))
+  const websiteUrl = typeof meta?.websiteUrl === 'string' ? meta.websiteUrl : null
+
+  return { emails, phones, websiteUrl }
 }
 
 interface LeadList {
@@ -101,7 +115,7 @@ export default function LeadListDetailPage() {
 
   // Lead editing
   const [editingLeadId, setEditingLeadId] = useState<string | null>(null)
-  const [editForm, setEditForm] = useState({ firstName: '', lastName: '', email: '', company: '', linkedinUrl: '', headline: '' })
+  const [editForm, setEditForm] = useState({ firstName: '', lastName: '', email: '', phone: '', company: '', linkedinUrl: '', headline: '' })
   const [editSaving, setEditSaving] = useState(false)
 
   const loadActivities = useCallback(async (leadId: string) => {
@@ -129,6 +143,7 @@ export default function LeadListDetailPage() {
         firstName: editForm.firstName || undefined,
         lastName: editForm.lastName || undefined,
         email: editForm.email || undefined,
+        phone: editForm.phone || undefined,
         company: editForm.company || undefined,
         linkedinUrl: editForm.linkedinUrl || undefined,
         headline: editForm.headline || undefined,
@@ -149,6 +164,7 @@ export default function LeadListDetailPage() {
         firstName: lead.firstName,
         lastName: lead.lastName ?? '',
         email: lead.email ?? '',
+        phone: lead.phone ?? '',
         company: lead.company ?? '',
         linkedinUrl: lead.linkedinUrl ?? '',
         headline: lead.headline ?? '',
@@ -217,10 +233,12 @@ export default function LeadListDetailPage() {
   const filteredLeads = list.leads.filter((l) => {
     if (!search) return true
     const q = search.toLowerCase()
+    const meta = getEnrichmentMeta(l)
     return (
       l.firstName.toLowerCase().includes(q) ||
       (l.lastName ?? '').toLowerCase().includes(q) ||
-      (l.email ?? '').toLowerCase().includes(q) ||
+      meta.emails.some(em => em.toLowerCase().includes(q)) ||
+      meta.phones.some(ph => ph.toLowerCase().includes(q)) ||
       (l.company ?? '').toLowerCase().includes(q)
     )
   })
@@ -327,6 +345,9 @@ export default function LeadListDetailPage() {
                   Email
                 </th>
                 <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide">
+                  Phone
+                </th>
+                <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide">
                   Company
                 </th>
                 <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide">
@@ -344,6 +365,11 @@ export default function LeadListDetailPage() {
               {filteredLeads.map((lead) => {
                 const fullName = `${lead.firstName} ${lead.lastName ?? ''}`.trim()
                 const s = STATUS_STYLES[lead.status] ?? STATUS_STYLES.pending
+                const meta = getEnrichmentMeta(lead)
+                const primaryEmail = meta.emails[0] ?? null
+                const extraEmails = meta.emails.slice(1)
+                const primaryPhone = meta.phones[0] ?? null
+                const extraPhones = meta.phones.slice(1)
                 return (
                   <tr key={lead.id} className="border-b border-gray-50 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors group">
                     <td className="px-4 py-3">
@@ -367,27 +393,58 @@ export default function LeadListDetailPage() {
                       </div>
                     </td>
                     <td className="px-4 py-3 text-sm text-gray-600 dark:text-gray-400">
-                      {lead.email ? (
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate max-w-[160px]">{lead.email}</span>
-                          {verifyResults[lead.id] ? (
-                            verifyResults[lead.id].status === 'valid' ? (
-                              <CheckCircle2 className="w-3.5 h-3.5 text-green-500 flex-shrink-0" aria-label="Valid" />
-                            ) : verifyResults[lead.id].status === 'invalid' ? (
-                              <XCircle className="w-3.5 h-3.5 text-red-500 flex-shrink-0" aria-label="Invalid" />
+                      {primaryEmail ? (
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate max-w-[170px]" title={meta.emails.join('\n')}>{primaryEmail}</span>
+                            {extraEmails.length > 0 && (
+                              <span
+                                title={extraEmails.join('\n')}
+                                className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 flex-shrink-0 cursor-help"
+                              >
+                                +{extraEmails.length}
+                              </span>
+                            )}
+                            {verifyResults[lead.id] ? (
+                              verifyResults[lead.id].status === 'valid' ? (
+                                <CheckCircle2 className="w-3.5 h-3.5 text-green-500 flex-shrink-0" aria-label="Valid" />
+                              ) : verifyResults[lead.id].status === 'invalid' ? (
+                                <XCircle className="w-3.5 h-3.5 text-red-500 flex-shrink-0" aria-label="Invalid" />
+                              ) : (
+                                <HelpCircle className="w-3.5 h-3.5 text-gray-400 flex-shrink-0" aria-label="Unknown" />
+                              )
+                            ) : verifyErrors[lead.id] ? (
+                              <span title={verifyErrors[lead.id]} className="flex-shrink-0"><XCircle className="w-3.5 h-3.5 text-red-400" aria-label={verifyErrors[lead.id]} /></span>
                             ) : (
-                              <HelpCircle className="w-3.5 h-3.5 text-gray-400 flex-shrink-0" aria-label="Unknown" />
-                            )
-                          ) : verifyErrors[lead.id] ? (
-                            <span title={verifyErrors[lead.id]} className="flex-shrink-0"><XCircle className="w-3.5 h-3.5 text-red-400" aria-label={verifyErrors[lead.id]} /></span>
-                          ) : (
-                            <button
-                              onClick={() => verifyEmail(lead.id, lead.email!)}
-                              disabled={verifying[lead.id]}
-                              className="text-[10px] text-teal-600 hover:text-teal-700 font-medium opacity-0 group-hover:opacity-100 transition-opacity disabled:opacity-50 flex-shrink-0"
+                              <button
+                                onClick={() => verifyEmail(lead.id, primaryEmail)}
+                                disabled={verifying[lead.id]}
+                                className="text-[10px] text-teal-600 hover:text-teal-700 font-medium opacity-0 group-hover:opacity-100 transition-opacity disabled:opacity-50 flex-shrink-0"
+                              >
+                                {verifying[lead.id] ? '…' : 'Verify'}
+                              </button>
+                            )}
+                          </div>
+                          {extraEmails.length > 0 && (
+                            <p className="text-[11px] text-gray-400 truncate max-w-[200px]" title={extraEmails.join(', ')}>
+                              {extraEmails.join(', ')}
+                            </p>
+                          )}
+                        </div>
+                      ) : '—'}
+                    </td>
+                    <td className="px-4 py-3 text-sm text-gray-600 dark:text-gray-400">
+                      {primaryPhone ? (
+                        <div className="flex items-center gap-1.5">
+                          <Phone className="w-3.5 h-3.5 text-blue-500 flex-shrink-0" />
+                          <span className="font-mono text-xs whitespace-nowrap" title={meta.phones.join('\n')}>{primaryPhone}</span>
+                          {extraPhones.length > 0 && (
+                            <span
+                              title={extraPhones.join('\n')}
+                              className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300 cursor-help"
                             >
-                              {verifying[lead.id] ? '…' : 'Verify'}
-                            </button>
+                              +{extraPhones.length}
+                            </span>
                           )}
                         </div>
                       ) : '—'}
@@ -514,6 +571,13 @@ export default function LeadListDetailPage() {
                           />
                           <input
                             type="text"
+                            placeholder="Phone"
+                            value={editForm.phone}
+                            onChange={(e) => setEditForm(f => ({ ...f, phone: e.target.value }))}
+                            className="w-full text-xs px-2.5 py-1.5 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
+                          />
+                          <input
+                            type="text"
                             placeholder="Company"
                             value={editForm.company}
                             onChange={(e) => setEditForm(f => ({ ...f, company: e.target.value }))}
@@ -541,32 +605,72 @@ export default function LeadListDetailPage() {
                             {editSaving ? 'Saving…' : 'Save'}
                           </button>
                         </div>
-                      ) : (
-                        <dl className="space-y-2 text-xs">
-                          <div>
-                            <dt className="text-gray-500 dark:text-gray-400">Email</dt>
-                            <dd className="text-gray-900 dark:text-white break-all">{lead.email || '—'}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-gray-500 dark:text-gray-400">Company</dt>
-                            <dd className="text-gray-900 dark:text-white">{lead.company || '—'}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-gray-500 dark:text-gray-400">Title</dt>
-                            <dd className="text-gray-900 dark:text-white">{lead.headline || '—'}</dd>
-                          </div>
-                          {lead.linkedinUrl && (
+                      ) : (() => {
+                        const meta = getEnrichmentMeta(lead)
+                        return (
+                          <dl className="space-y-2 text-xs">
                             <div>
-                              <dt className="text-gray-500 dark:text-gray-400">LinkedIn</dt>
-                              <dd>
-                                <a href={lead.linkedinUrl} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:text-blue-700 dark:text-blue-400 break-all">
-                                  {lead.linkedinUrl}
-                                </a>
+                              <dt className="text-gray-500 dark:text-gray-400">
+                                {meta.emails.length > 1 ? `Emails (${meta.emails.length})` : 'Email'}
+                              </dt>
+                              <dd className="text-gray-900 dark:text-white break-all space-y-1 mt-0.5">
+                                {meta.emails.length > 0 ? meta.emails.map((em, i) => (
+                                  <div key={em} className="flex items-center gap-1.5">
+                                    <span>{em}</span>
+                                    {i === 0 && meta.emails.length > 1 && (
+                                      <span className="px-1 py-0.2 rounded text-[10px] bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300">Primary</span>
+                                    )}
+                                  </div>
+                                )) : '—'}
                               </dd>
                             </div>
-                          )}
-                        </dl>
-                      )}
+                            <div>
+                              <dt className="text-gray-500 dark:text-gray-400">
+                                {meta.phones.length > 1 ? `Phones (${meta.phones.length})` : 'Phone'}
+                              </dt>
+                              <dd className="text-gray-900 dark:text-white space-y-0.5 mt-0.5 font-mono">
+                                {meta.phones.length > 0 ? meta.phones.map((ph, i) => (
+                                  <div key={ph} className="flex items-center gap-1.5">
+                                    <span>{ph}</span>
+                                    {i === 0 && meta.phones.length > 1 && (
+                                      <span className="px-1 py-0.2 rounded text-[10px] bg-gray-200 text-gray-700 dark:bg-gray-700 dark:text-gray-300 font-sans">Primary</span>
+                                    )}
+                                  </div>
+                                )) : <span className="font-sans">—</span>}
+                              </dd>
+                            </div>
+                            <div>
+                              <dt className="text-gray-500 dark:text-gray-400">Company</dt>
+                              <dd className="text-gray-900 dark:text-white">{lead.company || '—'}</dd>
+                            </div>
+                            <div>
+                              <dt className="text-gray-500 dark:text-gray-400">Title</dt>
+                              <dd className="text-gray-900 dark:text-white">{lead.headline || '—'}</dd>
+                            </div>
+                            {meta.websiteUrl && (
+                              <div>
+                                <dt className="text-gray-500 dark:text-gray-400">Website</dt>
+                                <dd>
+                                  <a href={meta.websiteUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-blue-600 hover:text-blue-700 dark:text-blue-400 break-all">
+                                    <Globe className="w-3 h-3 flex-shrink-0" />
+                                    {meta.websiteUrl}
+                                  </a>
+                                </dd>
+                              </div>
+                            )}
+                            {lead.linkedinUrl && (
+                              <div>
+                                <dt className="text-gray-500 dark:text-gray-400">LinkedIn</dt>
+                                <dd>
+                                  <a href={lead.linkedinUrl} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:text-blue-700 dark:text-blue-400 break-all">
+                                    {lead.linkedinUrl}
+                                  </a>
+                                </dd>
+                              </div>
+                            )}
+                          </dl>
+                        )
+                      })()}
                     </div>
 
                     <CustomFieldsPanel
