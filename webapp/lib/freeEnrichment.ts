@@ -368,14 +368,18 @@ export async function checkEmailValidity(
   email: string,
 ): Promise<{ isValid: boolean; hasMx: boolean; isSmtpValid: boolean }> {
   try {
-    const res = await validate({
+    const checkPromise = validate({
       email,
       validateRegex: true,
       validateMx: true,
       validateTypo: true,
       validateDisposable: true,
-      validateSMTP: true,
+      validateSMTP: !process.env.VERCEL, // Cloud/Vercel port 25 block karta hai, wahan fast MX check chalega
     })
+
+    const timeout = new Promise<null>(resolve => setTimeout(() => resolve(null), 2500))
+    const res = await Promise.race([checkPromise, timeout])
+    if (!res) return { isValid: false, hasMx: true, isSmtpValid: false }
 
     return {
       isValid: res.valid === true,
