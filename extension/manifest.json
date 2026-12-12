@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "OutreachAI for LinkedIn",
-  "version": "1.5",
-  "description": "Send templated outreach messages and follow-ups on LinkedIn",
+  "version": "1.6",
+  "description": "1-click automated LinkedIn DMs, AI personalization, and reply sync",
   "permissions": [
     "storage",
     "alarms",
@@ -13,7 +13,8 @@
     "https://api.anthropic.com/*",
     "https://api.openai.com/*",
     "https://generativelanguage.googleapis.com/*",
-    "https://outreachai.in/*"
+    "https://outreachai.in/*",
+    "http://localhost:*/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -33,8 +34,8 @@
     },
     {
       "matches": [
-        "https://outreachai.in/welcome-extension*",
-        "http://localhost:3000/welcome-extension*"
+        "https://outreachai.in/*",
+        "http://localhost:*/*"
       ],
       "js": [
         "auth-bridge.js"

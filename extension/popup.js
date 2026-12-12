@@ -144,6 +144,48 @@ document.addEventListener('DOMContentLoaded', () => {
     showLogin()
   })
 
+  // ── 1-Click Autopilot controls in popup ──────────────────────────────────────
+  function syncPopupAutopilotUi(state) {
+    const startBtn = el('autopilot-start-btn')
+    const stopBtn = el('autopilot-stop-btn')
+    const statusMsg = el('autopilot-status-msg')
+    if (!startBtn || !stopBtn || !statusMsg) return
+    if (state?.active) {
+      const total = Array.isArray(state.queue) ? state.queue.length : 0
+      const idx = Math.min(total, (state.currentIndex || 0) + 1)
+      startBtn.textContent = `⚡ Sending (${idx}/${total})…`
+      startBtn.disabled = true
+      stopBtn.style.display = 'block'
+      statusMsg.textContent = `Delivered ${state.sent || 0} of ${total} DMs`
+      statusMsg.style.display = 'block'
+    } else {
+      startBtn.textContent = '⚡ Auto-Send Queued DMs'
+      startBtn.disabled = false
+      stopBtn.style.display = 'none'
+    }
+  }
+
+  chrome.storage.local.get(['autopilotState'], (res) => syncPopupAutopilotUi(res.autopilotState))
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.autopilotState) {
+      syncPopupAutopilotUi(changes.autopilotState.newValue)
+    }
+  })
+
+  el('autopilot-start-btn')?.addEventListener('click', () => {
+    const statusMsg = el('autopilot-status-msg')
+    if (statusMsg) { statusMsg.textContent = 'Checking OutreachAI queue…'; statusMsg.style.display = 'block' }
+    chrome.runtime.sendMessage({ type: 'START_LINKEDIN_AUTOPILOT', actions: [] }, (res) => {
+      if (!res?.ok && statusMsg) {
+        statusMsg.textContent = res?.error || 'No queued DMs — click 1-Click Auto-Send on Lead Finder!'
+      }
+    })
+  })
+
+  el('autopilot-stop-btn')?.addEventListener('click', () => {
+    chrome.runtime.sendMessage({ type: 'STOP_LINKEDIN_AUTOPILOT' })
+  })
+
   // ── AI API key save ──────────────────────────────────────────────────────────
   el('save-btn')?.addEventListener('click', () => {
     const provider = el('ai-provider')?.value

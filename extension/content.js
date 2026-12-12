@@ -1558,13 +1558,433 @@ window.addEventListener('unhandledrejection', (e) => {
         },
         body: JSON.stringify({ threads }),
       });
+      // If any prospect replied, check after 4s for newly drafted AI replies to auto-deliver
+      if (threads.some(t => !t.lastSenderIsMe)) {
+        setTimeout(() => {
+          safeRuntimeSendMessage({ type: 'START_LINKEDIN_AUTOPILOT', actions: [], background: true });
+        }, 4000);
+      }
     } catch { /* non-fatal */ }
+  }
+
+  // ─── Hands-Free 1-Click LinkedIn Autopilot Executor ─────────────────────────
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  let activeAutopilotAid = null;
+
+  function trimForConnectionNote(message) {
+    const clean = String(message || '').trim();
+    if (clean.length <= 300) return clean;
+    // Preserve /meet/... booking link at the end if present
+    const urlMatch = clean.match(/https?:\/\/[^\s]+\/meet\/[^\s]+/i);
+    if (urlMatch) {
+      const link = urlMatch[0];
+      const withoutLink = clean.replace(link, '').replace(/\s+/g, ' ').trim();
+      const budget = Math.max(40, 300 - link.length - 5);
+      return `${withoutLink.slice(0, budget).trimEnd()}… ${link}`.slice(0, 300);
+    }
+    return `${clean.slice(0, 297).trimEnd()}...`;
+  }
+
+  function renderAutopilotHud(text, showStop = true, tone = '#0A66C2') {
+    let hud = document.getElementById('lia-autopilot-hud');
+    if (!hud) {
+      hud = document.createElement('div');
+      hud.id = 'lia-autopilot-hud';
+      document.body.appendChild(hud);
+    }
+    hud.style.cssText = `position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:2147483647;background:${tone};color:#fff;padding:10px 16px;border-radius:999px;box-shadow:0 12px 28px rgba(0,0,0,0.28);display:flex;align-items:center;gap:12px;font-family:system-ui,-apple-system,sans-serif;font-size:12.5px;font-weight:600;max-width:92vw;`;
+    hud.innerHTML = `
+      <span>${text}</span>
+      ${showStop ? '<button id="lia-autopilot-stop-btn" style="background:rgba(255,255,255,0.2);color:#fff;border:1px solid rgba(255,255,255,0.45);border-radius:999px;padding:4px 10px;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap">Stop</button>' : ''}
+    `;
+    const stopBtn = document.getElementById('lia-autopilot-stop-btn');
+    if (stopBtn) {
+      stopBtn.onclick = async () => {
+        await safeRuntimeSendMessage({ type: 'STOP_LINKEDIN_AUTOPILOT' });
+        hud.remove();
+      };
+    }
+  }
+
+  function getTopCardRoot() {
+    const h1 =
+      document.querySelector('main h1') ||
+      document.querySelector('.pv-top-card h1') ||
+      [...document.querySelectorAll('h1')].find((el) => el.offsetParent !== null);
+    if (h1) {
+      const section = h1.closest('section');
+      if (section) return section;
+    }
+    return document.querySelector('main section') || document.querySelector('main') || document.body;
+  }
+
+  function isVisibleElement(el) {
+    if (!el || el.closest('aside')) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  function getCleanLabel(el) {
+    return ((el.innerText || el.textContent || '') + ' ' + (el.getAttribute('aria-label') || ''))
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  async function waitForProfileReady(timeoutMs = 11000) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if (/\/(login|authwall|checkpoint|uas\/login)/i.test(location.pathname)) {
+        return { ready: false, loggedOut: true };
+      }
+      const bodyText = document.body?.innerText || '';
+      if (bodyText.includes("This page doesn't exist") || location.pathname.includes('/404/')) {
+        return { ready: false, notFound: true };
+      }
+      const root = getTopCardRoot();
+      const h1 = root?.querySelector('h1');
+      const btns = root ? [...root.querySelectorAll('button, a[role="button"]')] : [];
+      if (h1 && btns.length >= 1) {
+        await sleep(1100);
+        return { ready: true };
+      }
+      await sleep(350);
+    }
+    return { ready: true };
+  }
+
+  function closeOpenModalsQuietly() {
+    for (const sel of [
+      'button[aria-label="Dismiss"]',
+      '.artdeco-modal__dismiss',
+      '.msg-overlay-bubble-header__control--close-btn',
+      'button[data-control-name="overlay.close_conversation_window"]',
+    ]) {
+      const btn = document.querySelector(sel);
+      if (btn && btn.offsetParent !== null) {
+        try { btn.click(); } catch {}
+      }
+    }
+  }
+
+  async function trySendDirectMessage(messageText) {
+    const root = getTopCardRoot();
+    const candidates = [...root.querySelectorAll('button, a')].filter(isVisibleElement);
+
+    const msgBtn = candidates.find((el) => {
+      const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      const aria = (el.getAttribute('aria-label') || '').trim();
+      const isMsg = /^message$/i.test(txt) || /^message\s+/i.test(aria);
+      if (!isMsg) return false;
+      const hasLock =
+        !!el.querySelector('svg[data-test-icon*="lock"], [class*="lock"], li-icon[type*="lock"]') ||
+        /inmail|locked|premium|upgrade/i.test(aria);
+      return !hasLock;
+    });
+
+    if (!msgBtn) return { sent: false, reason: 'no_unlocked_message_button' };
+
+    msgBtn.click();
+
+    // Wait up to 3.5s for an unlocked regular DM compose box (abort if InMail / Premium upsell opens)
+    let box = null;
+    const waitStart = Date.now();
+    while (Date.now() - waitStart < 3500) {
+      await sleep(250);
+      const upsell = document.querySelector(
+        '.msg-inmail-upsell, [data-test-modal-id*="upsell"], .premium-upsell-link'
+      );
+      const inmailSubject = document.querySelector('input.msg-form__subject, input[name="subject"]');
+      const modalHeading = document.querySelector('.artdeco-modal h2, .artdeco-modal h1');
+      if (
+        upsell ||
+        (inmailSubject && inmailSubject.offsetParent !== null) ||
+        (modalHeading && /premium|inmail|sales navigator/i.test(modalHeading.textContent || ''))
+      ) {
+        closeOpenModalsQuietly();
+        return { sent: false, reason: 'inmail_locked' };
+      }
+
+      for (const sel of [
+        '.msg-form__contenteditable[contenteditable="true"]',
+        '.msg-form__msg-content-container [contenteditable="true"]',
+        'div[role="textbox"][contenteditable="true"]',
+      ]) {
+        const el = document.querySelector(sel);
+        if (el && el.isContentEditable && el.offsetParent !== null) {
+          box = el;
+          break;
+        }
+      }
+      if (box) break;
+    }
+
+    if (!box) return { sent: false, reason: 'compose_box_not_opened' };
+
+    // Inject text cleanly into LinkedIn's Ember/React contenteditable editor
+    box.click();
+    box.focus();
+    let filled = false;
+    try {
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(box);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.execCommand('delete', false, null);
+      filled = document.execCommand('insertText', false, messageText);
+    } catch {}
+
+    if (!filled || !(box.innerText || '').trim()) {
+      box.innerHTML = '';
+      const p = document.createElement('p');
+      p.textContent = messageText;
+      box.appendChild(p);
+    }
+
+    box.dispatchEvent(
+      new InputEvent('input', {
+        bubbles: true,
+        cancelable: true,
+        inputType: 'insertText',
+        data: messageText,
+      })
+    );
+    box.dispatchEvent(new Event('change', { bubbles: true }));
+
+    // Wait up to 2.8s for Send button to enable, then click it automatically!
+    const sendStart = Date.now();
+    while (Date.now() - sendStart < 2800) {
+      await sleep(250);
+      const sendBtn =
+        document.querySelector('button.msg-form__send-button:not([disabled])') ||
+        document.querySelector('.msg-form button[type="submit"]:not([disabled])') ||
+        [...document.querySelectorAll('.msg-overlay-conversation-bubble button, .msg-form button')].find(
+          (b) => !b.disabled && /^send$/i.test((b.innerText || b.textContent || '').trim())
+        );
+
+      if (sendBtn && sendBtn.getAttribute('aria-disabled') !== 'true') {
+        sendBtn.click();
+        await sleep(1200);
+        return { sent: true, method: 'dm' };
+      }
+    }
+
+    return { sent: false, reason: 'send_button_disabled' };
+  }
+
+  async function trySendConnectWithNote(messageText) {
+    const root = getTopCardRoot();
+    const candidates = [...root.querySelectorAll('button, a[role="button"]')].filter(isVisibleElement);
+
+    // Already invited previously? Treat as smooth pass so batch keeps flowing.
+    const alreadyPending = candidates.find((el) => {
+      const lbl = getCleanLabel(el);
+      return /\bpending\b/i.test(lbl);
+    });
+    if (alreadyPending) {
+      return { sent: true, method: 'already_pending' };
+    }
+
+    let connectBtn = candidates.find((el) => {
+      const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      const aria = (el.getAttribute('aria-label') || '').trim();
+      return /^connect$/i.test(txt) || /invite\s+.+\s+to\s+connect/i.test(aria);
+    });
+
+    // Creator-mode profiles tuck "Connect" inside the "More" / "More actions" dropdown
+    if (!connectBtn) {
+      const moreBtn = candidates.find((el) => {
+        const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        const aria = (el.getAttribute('aria-label') || '').trim();
+        return /^more$/i.test(txt) || /more actions/i.test(aria);
+      });
+      if (moreBtn) {
+        moreBtn.click();
+        await sleep(650);
+        const dropdownItems = [
+          ...document.querySelectorAll(
+            '.artdeco-dropdown__content:not([aria-hidden="true"]) div[role="button"], .artdeco-dropdown__content:not([aria-hidden="true"]) button, .artdeco-dropdown__content:not([aria-hidden="true"]) li'
+          ),
+        ];
+        connectBtn = dropdownItems.find((el) => {
+          const lbl = getCleanLabel(el);
+          return /\bconnect\b/i.test(lbl) && !/\bdisconnect\b/i.test(lbl);
+        });
+      }
+    }
+
+    if (!connectBtn) {
+      return { sent: false, reason: 'no_connect_or_unlocked_dm_on_profile' };
+    }
+
+    connectBtn.click();
+
+    // Wait up to 3.5s for LinkedIn's invitation dialog
+    let modal = null;
+    const modalStart = Date.now();
+    while (Date.now() - modalStart < 3500) {
+      await sleep(250);
+      modal = document.querySelector('.artdeco-modal, [role="dialog"].send-invite, div[role="dialog"]');
+      if (modal && modal.offsetParent !== null) break;
+      modal = null;
+    }
+
+    if (!modal) {
+      await sleep(900);
+      return { sent: true, method: 'connect_direct' };
+    }
+
+    const modalBtns = () => [...modal.querySelectorAll('button')];
+    const addNoteBtn = modalBtns().find((b) => {
+      const lbl = getCleanLabel(b);
+      return /add a note/i.test(lbl) && !b.disabled;
+    });
+
+    const noteText = trimForConnectionNote(messageText);
+
+    if (addNoteBtn && noteText) {
+      addNoteBtn.click();
+      await sleep(550);
+
+      const ta =
+        modal.querySelector('textarea[name="message"]') ||
+        modal.querySelector('#custom-message') ||
+        modal.querySelector('textarea');
+
+      if (ta && !ta.disabled) {
+        ta.focus();
+        const nativeSetter = Object.getOwnPropertyDescriptor(
+          window.HTMLTextAreaElement.prototype,
+          'value'
+        )?.set;
+        if (nativeSetter) nativeSetter.call(ta, noteText);
+        else ta.value = noteText;
+
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        ta.dispatchEvent(new Event('change', { bubbles: true }));
+        await sleep(500);
+
+        const sendNoteBtn = modalBtns().find((b) => {
+          const lbl = getCleanLabel(b);
+          return !b.disabled && b.getAttribute('aria-disabled') !== 'true' && /\bsend\b/i.test(lbl) && !/without/i.test(lbl);
+        });
+
+        if (sendNoteBtn) {
+          sendNoteBtn.click();
+          await sleep(1200);
+          return { sent: true, method: 'connect_with_note' };
+        }
+      }
+    }
+
+    // Fallback if LinkedIn Free monthly personalized-note quota is reached: still send connection!
+    const sendWithoutBtn = modalBtns().find((b) => {
+      const lbl = getCleanLabel(b);
+      return !b.disabled && (/send without a note/i.test(lbl) || /^send$/i.test((b.innerText || '').trim()));
+    });
+    if (sendWithoutBtn) {
+      sendWithoutBtn.click();
+      await sleep(1100);
+      return { sent: true, method: 'connect_without_note' };
+    }
+
+    closeOpenModalsQuietly();
+    return { sent: false, reason: 'invite_modal_send_unavailable' };
+  }
+
+  async function runHandsFreeAutopilot() {
+    if (!isContextValid()) return;
+    if (!location.search.includes('outreachai_auto=1')) return;
+
+    const params = new URLSearchParams(location.search);
+    const aidParam = params.get('aid');
+    if (aidParam && activeAutopilotAid === aidParam) return;
+    activeAutopilotAid = aidParam || location.href;
+
+    const { autopilotState } = await safeStorageGet(['autopilotState']);
+    if (!autopilotState || !autopilotState.active) return;
+
+    const queue = Array.isArray(autopilotState.queue) ? autopilotState.queue : [];
+    const matchedIdx = aidParam ? queue.findIndex((a) => a.id === aidParam) : -1;
+    const idx = matchedIdx >= 0 ? matchedIdx : (autopilotState.currentIndex || 0);
+    const currentAction = queue[idx];
+    if (!currentAction) return;
+
+    renderAutopilotHud(
+      `⚡ OutReachAI Autopilot (${idx + 1}/${queue.length}): Sending DM to ${currentAction.name || currentAction.profileId}…`
+    );
+
+    const readyCheck = await waitForProfileReady();
+    if (readyCheck.loggedOut) {
+      renderAutopilotHud('⚠️ Please sign in to LinkedIn first, then click 1-Click Auto-Send again.', false, '#dc2626');
+      await safeRuntimeSendMessage({
+        type: 'AUTOPILOT_STEP_DONE',
+        actionId: currentAction.id,
+        ok: false,
+        error: 'Not signed in to LinkedIn in browser',
+        stopAll: true,
+      });
+      return;
+    }
+
+    if (readyCheck.notFound) {
+      renderAutopilotHud(`⚠️ Profile unavailable — skipping to next lead…`, true, '#d97706');
+      await safeRuntimeSendMessage({
+        type: 'AUTOPILOT_STEP_DONE',
+        actionId: currentAction.id,
+        ok: false,
+        error: 'LinkedIn profile 404 / unavailable',
+      });
+      return;
+    }
+
+    let outcome = { sent: false, reason: 'not_attempted' };
+
+    if (currentAction.actionType !== 'connection_request') {
+      outcome = await trySendDirectMessage(currentAction.message);
+    }
+
+    if (!outcome.sent) {
+      outcome = await trySendConnectWithNote(currentAction.message);
+    }
+
+    if (outcome.sent) {
+      renderAutopilotHud(
+        `✅ Sent (${idx + 1}/${queue.length})! Next lead opens automatically in ~7s…`,
+        true,
+        '#059669'
+      );
+      await safeRuntimeSendMessage({
+        type: 'AUTOPILOT_STEP_DONE',
+        actionId: currentAction.id,
+        ok: true,
+      });
+    } else {
+      renderAutopilotHud(
+        `⚠️ Could not message ${currentAction.name || currentAction.profileId} (${outcome.reason}) — moving to next…`,
+        true,
+        '#d97706'
+      );
+      await safeRuntimeSendMessage({
+        type: 'AUTOPILOT_STEP_DONE',
+        actionId: currentAction.id,
+        ok: false,
+        error: outcome.reason || 'Could not auto-send on profile',
+      });
+    }
   }
 
   // ─── Bulk LinkedIn Queue Runner (polls /api/linkedin-actions) ───────────────
   async function checkAndApplyQueuedActions() {
     if (!isContextValid()) return;
-    const { dashToken, dashUrl, pendingLiQueue } = await safeStorageGet(['dashToken', 'dashUrl', 'pendingLiQueue']);
+    if (location.search.includes('outreachai_auto=1')) return;
+    const { dashToken, dashUrl, pendingLiQueue, autopilotState } = await safeStorageGet([
+      'dashToken',
+      'dashUrl',
+      'pendingLiQueue',
+      'autopilotState',
+    ]);
+    if (autopilotState?.active) return;
     if (!dashToken || !dashUrl) return;
 
     let queue = Array.isArray(pendingLiQueue) ? pendingLiQueue : [];
@@ -1647,7 +2067,11 @@ window.addEventListener('unhandledrejection', (e) => {
   // ─── Init ────────────────────────────────────────────────────────────────────
   updateProfileInfo();
   renderTemplateEditor();
-  setTimeout(checkAndApplyQueuedActions, 1800);
+  if (location.search.includes('outreachai_auto=1')) {
+    setTimeout(runHandsFreeAutopilot, 900);
+  } else {
+    setTimeout(checkAndApplyQueuedActions, 1800);
+  }
 
   // Re-detect profile on navigation (LinkedIn is a SPA)
   let lastUrl = location.href;
@@ -1655,6 +2079,10 @@ window.addEventListener('unhandledrejection', (e) => {
     if (location.href !== lastUrl) {
       lastUrl = location.href;
       setTimeout(updateProfileInfo, 1500);
+
+      if (location.search.includes('outreachai_auto=1')) {
+        setTimeout(runHandsFreeAutopilot, 900);
+      }
 
       // Reply detection + profile info on thread pages
       if (location.pathname.includes('/messaging/thread/')) {

@@ -1,14 +1,255 @@
-// Background service worker — handles follow-up alarms, notifications, and AI API calls
+// Background service worker — handles 1-Click LinkedIn Autopilot, follow-up alarms, notifications, and AI API calls
 
-// ─── Open welcome page on first install ──────────────────────────────────────
+// ─── Open welcome page on first install + schedule periodic reply queue check ──
 chrome.runtime.onInstalled.addListener((details) => {
+  chrome.alarms.create('autopilot_reply_check', { periodInMinutes: 2 })
   if (details.reason === 'install') {
     chrome.tabs.create({ url: 'https://outreachai.in/welcome-extension' })
   }
 })
 
-// ─── AI Personalization ───────────────────────────────────────────────────────
+chrome.runtime.onStartup?.addListener(() => {
+  chrome.alarms.create('autopilot_reply_check', { periodInMinutes: 2 })
+})
+
+// ─── Helpers for 1-Click LinkedIn Autopilot ───────────────────────────────────
+function normalizeActionItem(item) {
+  if (!item) return null
+  const id = item.actionId || item.id
+  const profileId = (item.profileId || '').trim()
+  const message = (item.message || '').trim()
+  if (!id || !profileId || !message) return null
+  const rawUrl = item.linkedinUrl || item.profileUrl || `https://www.linkedin.com/in/${profileId}`
+  return {
+    id,
+    profileId,
+    linkedinUrl: rawUrl,
+    message,
+    actionType: item.actionType === 'connection_request' ? 'connection_request' : 'chat_message',
+    name: item.name || profileId,
+  }
+}
+
+async function openOrUpdateWorkerTab(tabId, url, makeActive) {
+  if (typeof tabId === 'number') {
+    try {
+      const updated = await chrome.tabs.update(tabId, {
+        url,
+        ...(makeActive ? { active: true } : {}),
+      })
+      if (updated?.id) return updated.id
+    } catch {
+      // Tab was closed by user — fall through and open a fresh one
+    }
+  }
+  const created = await chrome.tabs.create({ url, active: makeActive !== false })
+  return created.id ?? null
+}
+
+async function dispatchCurrentAutopilotLead() {
+  const { autopilotState } = await chrome.storage.local.get(['autopilotState'])
+  if (!autopilotState || !autopilotState.active) return
+
+  const queue = Array.isArray(autopilotState.queue) ? autopilotState.queue : []
+  const idx = autopilotState.currentIndex || 0
+
+  if (idx >= queue.length) {
+    // Queue finished! Mark inactive, notify user, and open LinkedIn Messaging so replies sync automatically.
+    await chrome.alarms.clear('autopilot_next')
+    await chrome.alarms.clear('autopilot_watchdog')
+
+    const finishedState = {
+      ...autopilotState,
+      active: false,
+      completedAt: Date.now(),
+    }
+    await chrome.storage.local.set({ autopilotState: finishedState })
+
+    try {
+      chrome.notifications.create(`autopilot_done_${Date.now()}`, {
+        type: 'basic',
+        iconUrl: 'icons/icon48.png',
+        title: 'OutReachAI: LinkedIn DMs Sent!',
+        message: `Automatically delivered ${finishedState.sent || 0} of ${queue.length} LinkedIn messages. Watching Inbox for replies!`,
+        priority: 2,
+      })
+    } catch { /* ignore notification errors */ }
+
+    if (typeof finishedState.workerTabId === 'number') {
+      try {
+        await chrome.tabs.update(finishedState.workerTabId, {
+          url: 'https://www.linkedin.com/messaging/',
+        })
+      } catch { /* tab closed */ }
+    }
+    return
+  }
+
+  const currentItem = queue[idx]
+  const cleanBase = String(currentItem.linkedinUrl || `https://www.linkedin.com/in/${currentItem.profileId}`).split('#')[0]
+  const sep = cleanBase.includes('?') ? '&' : '?'
+  const targetUrl = `${cleanBase}${sep}outreachai_auto=1&aid=${encodeURIComponent(currentItem.id)}`
+
+  const workerTabId = await openOrUpdateWorkerTab(
+    autopilotState.workerTabId,
+    targetUrl,
+    idx === 0,
+  )
+
+  await chrome.storage.local.set({
+    autopilotState: {
+      ...autopilotState,
+      workerTabId,
+      lastDispatchedAt: Date.now(),
+    },
+  })
+
+  // 32-second safety watchdog so a broken profile never stalls the rest of the batch
+  await chrome.alarms.create('autopilot_watchdog', { when: Date.now() + 32000 })
+}
+
+async function startAutopilotQueue(passedActions, makeFirstTabActive = true) {
+  const { dashToken, dashUrl } = await chrome.storage.local.get(['dashToken', 'dashUrl'])
+  let rawList = Array.isArray(passedActions) ? passedActions : []
+
+  if (rawList.length === 0 && dashToken && dashUrl) {
+    try {
+      const res = await fetch(`${dashUrl.replace(/\/$/, '')}/api/linkedin-actions?limit=100`, {
+        headers: { Authorization: `Bearer ${dashToken}` },
+      })
+      if (res.ok) {
+        const data = await res.json()
+        if (Array.isArray(data.actions)) rawList = data.actions
+      }
+    } catch { /* ignore network errors */ }
+  }
+
+  const queue = rawList.map(normalizeActionItem).filter(Boolean)
+  if (queue.length === 0) {
+    return { ok: false, count: 0, error: 'No pending LinkedIn messages found in queue.' }
+  }
+
+  await chrome.alarms.clear('autopilot_next')
+  await chrome.alarms.clear('autopilot_watchdog')
+  await chrome.alarms.create('autopilot_reply_check', { periodInMinutes: 2 })
+
+  let workerTabId = null
+  if (!makeFirstTabActive) {
+    const created = await chrome.tabs.create({ url: 'about:blank', active: false })
+    workerTabId = created.id ?? null
+  }
+
+  await chrome.storage.local.set({
+    autopilotState: {
+      active: true,
+      queue,
+      currentIndex: 0,
+      sent: 0,
+      failed: 0,
+      workerTabId,
+      startedAt: Date.now(),
+    },
+  })
+
+  await dispatchCurrentAutopilotLead()
+  return { ok: true, count: queue.length }
+}
+
+async function stopAutopilotQueue() {
+  await chrome.alarms.clear('autopilot_next')
+  await chrome.alarms.clear('autopilot_watchdog')
+  const { autopilotState } = await chrome.storage.local.get(['autopilotState'])
+  if (autopilotState) {
+    await chrome.storage.local.set({
+      autopilotState: { ...autopilotState, active: false, stoppedAt: Date.now() },
+    })
+  }
+  return { ok: true }
+}
+
+async function handleAutopilotStepDone({ actionId, ok, error, stopAll }) {
+  await chrome.alarms.clear('autopilot_watchdog')
+  const { autopilotState, dashToken, dashUrl } = await chrome.storage.local.get([
+    'autopilotState',
+    'dashToken',
+    'dashUrl',
+  ])
+
+  if (actionId && dashToken && dashUrl) {
+    try {
+      await fetch(`${dashUrl.replace(/\/$/, '')}/api/linkedin-actions/${encodeURIComponent(actionId)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${dashToken}`,
+        },
+        body: JSON.stringify({
+          status: ok ? 'done' : 'failed',
+          ...(error ? { error } : {}),
+        }),
+      })
+    } catch { /* non-fatal */ }
+  }
+
+  if (!autopilotState || !autopilotState.active) return { ok: true }
+
+  if (stopAll) {
+    await stopAutopilotQueue()
+    return { ok: false, stopped: true }
+  }
+
+  const queue = Array.isArray(autopilotState.queue) ? autopilotState.queue : []
+  const currentItem = queue[autopilotState.currentIndex || 0]
+  // Ignore duplicate callbacks from the same step
+  if (currentItem && actionId && currentItem.id !== actionId) {
+    return { ok: true, duplicate: true }
+  }
+
+  const nextIndex = (autopilotState.currentIndex || 0) + 1
+  const nextState = {
+    ...autopilotState,
+    currentIndex: nextIndex,
+    sent: (autopilotState.sent || 0) + (ok ? 1 : 0),
+    failed: (autopilotState.failed || 0) + (ok ? 0 : 1),
+  }
+  await chrome.storage.local.set({ autopilotState: nextState })
+
+  if (nextIndex >= queue.length) {
+    await chrome.alarms.create('autopilot_next', { when: Date.now() + 2000 })
+  } else {
+    // Human-like 6s – 9.5s pacing between LinkedIn DMs to keep account safe
+    const jitterMs = 6000 + Math.floor(Math.random() * 3500)
+    await chrome.alarms.create('autopilot_next', { when: Date.now() + jitterMs })
+  }
+
+  return { ok: true, nextIndex, total: queue.length }
+}
+
+// ─── Runtime Message Router (Autopilot + AI Personalization) ──────────────────
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || typeof msg.type !== 'string') return false
+
+  if (msg.type === 'START_LINKEDIN_AUTOPILOT') {
+    startAutopilotQueue(msg.actions, msg.background !== true)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || 'Failed to start autopilot' }))
+    return true
+  }
+
+  if (msg.type === 'STOP_LINKEDIN_AUTOPILOT') {
+    stopAutopilotQueue()
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err?.message }))
+    return true
+  }
+
+  if (msg.type === 'AUTOPILOT_STEP_DONE') {
+    handleAutopilotStepDone(msg)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err?.message }))
+    return true
+  }
+
   if (msg.type !== 'AI_PERSONALIZE') return false;
 
   (async () => {
@@ -89,6 +330,45 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name === 'autopilot_next') {
+    await dispatchCurrentAutopilotLead()
+    return
+  }
+
+  if (alarm.name === 'autopilot_watchdog') {
+    const { autopilotState } = await chrome.storage.local.get(['autopilotState'])
+    if (autopilotState?.active) {
+      const currentItem = (autopilotState.queue || [])[autopilotState.currentIndex || 0]
+      await handleAutopilotStepDone({
+        actionId: currentItem?.id,
+        ok: false,
+        error: 'Timed out waiting for LinkedIn profile to respond',
+      })
+    }
+    return
+  }
+
+  if (alarm.name === 'autopilot_reply_check') {
+    const { autopilotState, dashToken, dashUrl } = await chrome.storage.local.get([
+      'autopilotState',
+      'dashToken',
+      'dashUrl',
+    ])
+    if (autopilotState?.active || !dashToken || !dashUrl) return
+    try {
+      const res = await fetch(`${dashUrl.replace(/\/$/, '')}/api/linkedin-actions?limit=50`, {
+        headers: { Authorization: `Bearer ${dashToken}` },
+      })
+      if (res.ok) {
+        const data = await res.json()
+        if (Array.isArray(data.actions) && data.actions.length > 0) {
+          await startAutopilotQueue(data.actions, false)
+        }
+      }
+    } catch { /* non-fatal */ }
+    return
+  }
+
   if (!alarm.name.startsWith('followup_')) return;
 
   const profileId = alarm.name.replace('followup_', '');

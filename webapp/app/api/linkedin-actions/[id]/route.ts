@@ -27,6 +27,21 @@ export async function PATCH(
     data: { status, doneAt: new Date(), error: error ?? null },
   })
 
+  if (status === 'done' && action.leadId) {
+    await prisma.lead.update({
+      where: { id: action.leadId },
+      data: { status: 'completed' },
+    }).catch(() => {})
+
+    if (!action.campaignLeadId) {
+      Activity.linkedInDone({
+        userId,
+        leadId: action.leadId,
+        actionType: action.actionType,
+      }).catch(() => {})
+    }
+  }
+
   // On success, advance the campaign lead to the next step
   if (status === 'done' && action.campaignLeadId) {
     const cl = await prisma.campaignLead.findUnique({

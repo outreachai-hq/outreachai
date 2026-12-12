@@ -6,11 +6,18 @@ import { useRouter, useParams } from 'next/navigation'
 import Link from 'next/link'
 import {
   ArrowLeft, Search, SlidersHorizontal, Plus, Sparkles,
-  ChevronDown, ExternalLink, CheckCircle2, XCircle, HelpCircle, X, Phone, Globe, Send,
+  ChevronDown, ExternalLink, CheckCircle2, XCircle, HelpCircle, X, Phone, Globe, Send, Loader2, Pencil,
 } from 'lucide-react'
 import { ActivityTimeline, type ActivityRow } from '@/components/ActivityTimeline'
 import { CustomFieldsPanel } from '@/components/CustomFieldsPanel'
 import { BulkLinkedInModal } from '@/components/BulkLinkedInModal'
+import { LinkedInAutopilotBanner } from '@/components/LinkedInAutopilotBanner'
+import { useToast } from '@/components/ToastProvider'
+import {
+  type AutopilotBatchState,
+  loadAutopilotBatchFromSession,
+  startOneClickLinkedInAutopilot,
+} from '@/lib/linkedinAutopilotClient'
 
 interface Lead {
   id: string
@@ -105,6 +112,13 @@ export default function LeadListDetailPage() {
   const [enriching, setEnriching] = useState(false)
   const [selectedLeadIds, setSelectedLeadIds] = useState<Set<string>>(new Set())
   const [bulkModalOpen, setBulkModalOpen] = useState(false)
+  const [oneClickSending, setOneClickSending] = useState(false)
+  const [autopilotBatch, setAutopilotBatch] = useState<AutopilotBatchState | null>(null)
+  const { toast } = useToast()
+
+  useEffect(() => {
+    setAutopilotBatch(loadAutopilotBatchFromSession())
+  }, [])
 
   // Email verification per-lead
   const [verifying, setVerifying] = useState<Record<string, boolean>>({})
@@ -228,6 +242,40 @@ export default function LeadListDetailPage() {
     setEnriching(false)
   }
 
+  async function handleOneClickAutoSend() {
+    if (!list || oneClickSending) return
+    const targets = selectedLeadIds.size > 0
+      ? list.leads.filter((l) => selectedLeadIds.has(l.id))
+      : list.leads
+    if (targets.length === 0) return
+
+    setOneClickSending(true)
+    try {
+      const batch = await startOneClickLinkedInAutopilot({
+        leadIds: targets.map((l) => l.id),
+      })
+      setAutopilotBatch(batch)
+      fetchList()
+      toast({
+        title: batch.extensionStarted
+          ? `Sending DMs to ${batch.queuedItems.length} leads automatically!`
+          : `${batch.queuedItems.length} LinkedIn DMs prepared!`,
+        description: batch.extensionStarted
+          ? 'Your LinkedIn tab is auto-delivering each message hands-free.'
+          : 'Enable Chrome Extension v1.6 once in the banner below to auto-send.',
+        variant: 'success',
+      })
+    } catch (err) {
+      toast({
+        title: 'Could not start LinkedIn Auto-Send',
+        description: err instanceof Error ? err.message : 'Please try again.',
+        variant: 'error',
+      })
+    } finally {
+      setOneClickSending(false)
+    }
+  }
+
   if (status === 'loading' || loading) {
     return <div className="p-4 md:p-8 text-center text-gray-400 text-sm">Loading lead list…</div>
   }
@@ -301,18 +349,39 @@ export default function LeadListDetailPage() {
           <ChevronDown className="w-3.5 h-3.5" />
         </Link>
 
-        {/* Bulk LinkedIn Outreach */}
+        {/* 1-Click Bulk LinkedIn Auto-DM */}
         {list.leads.length > 0 && (
-          <button
-            type="button"
-            onClick={() => setBulkModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors shadow-sm"
-          >
-            <Send className="w-3.5 h-3.5" />
-            {selectedLeadIds.size > 0
-              ? `Message on LinkedIn (${selectedLeadIds.size})`
-              : `Message All on LinkedIn (${list.leads.length})`}
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={handleOneClickAutoSend}
+              disabled={oneClickSending}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-lg transition-colors shadow-sm"
+            >
+              {oneClickSending ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Launching…
+                </>
+              ) : (
+                <>
+                  <Send className="w-3.5 h-3.5" />
+                  {selectedLeadIds.size > 0
+                    ? `⚡ 1-Click Auto-Send DMs (${selectedLeadIds.size})`
+                    : `⚡ 1-Click Auto-Send DMs (${list.leads.length})`}
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setBulkModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
+              title="Customize message template"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+              Customize Msg
+            </button>
+          </>
         )}
 
         {/* Enrich */}
@@ -326,6 +395,16 @@ export default function LeadListDetailPage() {
           {!enriching && <ChevronDown className="w-3.5 h-3.5" />}
         </button>
       </div>
+
+      {autopilotBatch && (
+        <div className="px-4 sm:px-6 py-2.5 border-b border-gray-100 dark:border-gray-800 flex-shrink-0">
+          <LinkedInAutopilotBanner
+            batch={autopilotBatch}
+            onBatchChange={setAutopilotBatch}
+            onComplete={() => fetchList()}
+          />
+        </div>
+      )}
 
       {/* Table */}
       <div className="flex-1 overflow-auto">
@@ -752,6 +831,7 @@ export default function LeadListDetailPage() {
           headline: l.headline,
           linkedinUrl: l.linkedinUrl,
         }))}
+        onAutopilotStarted={(batch) => setAutopilotBatch(batch)}
         onQueued={() => fetchList()}
       />
     </div>

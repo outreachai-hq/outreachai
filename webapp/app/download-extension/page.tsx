@@ -10,7 +10,7 @@ const FEATURES = [
 ]
 
 // Manual-install fallback (latest build; may be newer than the store version while in review).
-const EXTENSION_VERSION = '1.5'
+const EXTENSION_VERSION = '1.6'
 const EXTENSION_ZIP_URL = `/outreachai-extension-v${EXTENSION_VERSION}.zip`
 
 const INSTALL_STEPS = [
