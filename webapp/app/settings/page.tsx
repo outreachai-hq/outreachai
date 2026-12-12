@@ -11,13 +11,10 @@ import { SchedulesSection } from '@/components/SchedulesSection'
 import { ConversationLabelsSection } from '@/components/ConversationLabelsSection'
 import { CustomFieldsSection } from '@/components/CustomFieldsSection'
 import { AutoDraftSection } from '@/components/AutoDraftSection'
-<<<<<<< Updated upstream
 import { useToast } from '@/components/ToastProvider'
 import { useConfirm } from '@/components/ConfirmDialogProvider'
-=======
 import { BillingCreditsSection } from '@/components/BillingCreditsSection'
 import { DeleteAccountSection } from '@/components/DeleteAccountSection'
->>>>>>> Stashed changes
 
 interface LinkedInAccount {
   id: string
@@ -785,6 +782,7 @@ export default function SettingsPage() {
         { id: 'billing', label: 'Billing' },
         { id: 'password', label: 'Password' },
         { id: 'account', label: 'Profile' },
+        { id: 'danger-zone', label: 'Delete Account' },
       ],
     },
   ]
@@ -1663,29 +1661,9 @@ export default function SettingsPage() {
           )}
         </div>
 
-<<<<<<< Updated upstream
-        {/* Billing */}
-        <section id="billing" hidden={!isSectionVisible('billing')} className={cn('bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-4 sm:p-6', !isSectionVisible('billing') && 'hidden')}>
-          <h2 className="text-base font-semibold text-gray-900 dark:text-white mb-4">Billing</h2>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="text-sm text-gray-700 dark:text-gray-300">Current plan</p>
-              <p className="text-xs text-gray-400 mt-0.5">Free plan — upgrade to unlock unlimited campaigns</p>
-            </div>
-            <button
-              onClick={handleManageBilling}
-              disabled={billingLoading}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 disabled:opacity-50 transition-colors"
-            >
-              {billingLoading ? 'Loading…' : 'Manage billing'}
-            </button>
-          </div>
-        </section>
-=======
         {/* Billing & Credits */}
-        <BillingCreditsSection />
-        <DeleteAccountSection />
->>>>>>> Stashed changes
+        <BillingCreditsSection hidden={!isSectionVisible('billing')} />
+        <DeleteAccountSection hidden={!isSectionVisible('danger-zone')} />
 
         {/* Account */}
         {/* AI Providers */}

@@ -8,13 +8,10 @@ import {
   Search, Loader2, UserSearch, Flame, ThermometerSun, Snowflake,
   ArrowLeft, ExternalLink, ChevronDown, Zap, Mail, Phone, CheckCircle2, Trash2, Globe,
 } from 'lucide-react'
-<<<<<<< Updated upstream
 import { useConfirm } from '@/components/ConfirmDialogProvider'
 import { useToast } from '@/components/ToastProvider'
-=======
 import { buildQueryShards } from '@/lib/prospectShards'
 import { cn } from '@/lib/cn'
->>>>>>> Stashed changes
 
 // ── Types ────────────────────────────────────────────────────────────
 

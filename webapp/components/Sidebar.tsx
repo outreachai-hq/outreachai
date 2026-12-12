@@ -12,7 +12,7 @@ import {
   BarChart2, Shield, Flame, Activity,
   Settings, LogOut, Download, UserSearch, Bug, Newspaper, ShieldCheck,
   TrendingUp, Zap, Building2, GitBranch, Phone, ListChecks,
-  FileText, Mail, CalendarClock, Sparkles,
+  FileText, Mail, CalendarClock, CalendarDays, Sparkles,
 } from 'lucide-react'
 
 // ── Types ────────────────────────────────────────────────────────────────────

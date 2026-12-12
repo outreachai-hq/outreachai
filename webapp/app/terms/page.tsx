@@ -32,9 +32,6 @@ const termsJsonLd = {
 
 export default function TermsPage() {
   return (
-    <div className="max-w-3xl mx-auto px-6 py-16 font-sans text-gray-800">
-      <h1 className="text-3xl font-bold mb-2">Terms of Service</h1>
-      <p className="text-sm text-gray-500 mb-10">Last updated: December 12, 2026</p>
     <div className="min-h-screen bg-white font-sans antialiased overflow-x-clip">
       <script
         type="application/ld+json"
@@ -61,7 +58,7 @@ export default function TermsPage() {
 
       <div className="max-w-3xl mx-auto px-4 sm:px-6 py-10 sm:py-16 text-gray-800 break-words">
         <h1 className="text-2xl sm:text-3xl font-bold mb-2">Terms of Service</h1>
-        <p className="text-sm text-gray-500 mb-8 sm:mb-10">Last updated: June 21, 2026</p>
+        <p className="text-sm text-gray-500 mb-8 sm:mb-10">Last updated: December 12, 2026</p>
 
       <section className="mb-8">
         <h2 className="text-xl font-semibold mb-3">1. Acceptance of Terms</h2>

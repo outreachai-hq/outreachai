@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { CreditCard, ExternalLink, Loader2, RefreshCw, AlertCircle, CheckCircle2 } from 'lucide-react'
+import { cn } from '@/lib/cn'
 
 interface LedgerEntry {
   id: string
@@ -45,7 +46,7 @@ function formatUsd(cents: number): string {
   return `${cents < 0 ? '-' : ''}$${abs.toFixed(2)}`
 }
 
-export function BillingCreditsSection() {
+export function BillingCreditsSection({ hidden = false }: { hidden?: boolean } = {}) {
   const [data, setData] = useState<BillingState | null>(null)
   const [loading, setLoading] = useState(true)
   const [checkoutPack, setCheckoutPack] = useState<number | null>(null)
@@ -176,7 +177,8 @@ export function BillingCreditsSection() {
   return (
     <section
       id="billing"
-      className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-6 space-y-5"
+      hidden={hidden}
+      className={cn('bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-4 sm:p-6 space-y-5', hidden && 'hidden')}
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
