@@ -18,7 +18,15 @@ export default defineConfig({
   },
 
   projects: [
-    { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
+    {
+      name: 'chromium',
+      use: {
+        ...devices['Desktop Chrome'],
+        launchOptions: process.env.PLAYWRIGHT_CHROME_PATH
+          ? { executablePath: process.env.PLAYWRIGHT_CHROME_PATH }
+          : undefined,
+      },
+    },
   ],
 
   // Test user credentials: set TEST_USER_EMAIL / TEST_USER_PASSWORD in the environment
