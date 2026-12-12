@@ -10,6 +10,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getUserId } from '@/lib/getUserId'
 import { dualWriteLinkedInThreads } from '@/lib/conversationSync'
+import { handleLinkedInInboundReplies } from '@/lib/linkedinAutoReply'
 
 export async function POST(req: NextRequest) {
   const userId = await getUserId(req)
@@ -57,6 +58,14 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     console.error('[/api/inbox/sync] conversation write top-level failed', err)
     errors = threads.length
+  }
+
+  // Classify inbound replies and auto-draft next conversational reply + meeting link when enabled
+  if (repliedProfileIds.length > 0) {
+    const origin = (req.nextUrl ?? new URL(req.url)).origin
+    handleLinkedInInboundReplies(userId, repliedProfileIds, origin).catch((err) => {
+      console.error('[/api/inbox/sync] auto-reply draft error', err)
+    })
   }
 
   return NextResponse.json({ synced: threads.length, written, errors })

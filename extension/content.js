@@ -1561,9 +1561,93 @@ window.addEventListener('unhandledrejection', (e) => {
     } catch { /* non-fatal */ }
   }
 
+  // ─── Bulk LinkedIn Queue Runner (polls /api/linkedin-actions) ───────────────
+  async function checkAndApplyQueuedActions() {
+    if (!isContextValid()) return;
+    const { dashToken, dashUrl, pendingLiQueue } = await safeStorageGet(['dashToken', 'dashUrl', 'pendingLiQueue']);
+    if (!dashToken || !dashUrl) return;
+
+    let queue = Array.isArray(pendingLiQueue) ? pendingLiQueue : [];
+
+    // Fetch newly queued actions from dashboard when local queue is empty or ?outreachai_queue=1
+    if (queue.length === 0 || location.search.includes('outreachai_queue=1')) {
+      try {
+        const res = await fetch(`${dashUrl.replace(/\/$/, '')}/api/linkedin-actions`, {
+          headers: { 'Authorization': `Bearer ${dashToken}` },
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data.actions) && data.actions.length > 0) {
+            const existingIds = new Set(queue.map(a => a.id));
+            for (const act of data.actions) {
+              if (!existingIds.has(act.id)) queue.push(act);
+            }
+            await safeStorageSet({ pendingLiQueue: queue });
+          }
+        }
+      } catch { /* non-fatal */ }
+    }
+
+    if (queue.length === 0) return;
+
+    // Match current profile slug if user is on /in/<slug>
+    const currentSlugMatch = location.pathname.match(/\/in\/([^/?#]+)/i);
+    const currentSlug = currentSlugMatch ? decodeURIComponent(currentSlugMatch[1]).toLowerCase() : null;
+    const matchedIdx = currentSlug
+      ? queue.findIndex(a => String(a.profileId || '').toLowerCase() === currentSlug)
+      : -1;
+    const activeAction = matchedIdx >= 0 ? queue[matchedIdx] : queue[0];
+
+    let bar = document.getElementById('lia-queue-runner-bar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'lia-queue-runner-bar';
+      bar.style.cssText = 'position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:999999;background:#0A66C2;color:#fff;padding:10px 16px;border-radius:12px;box-shadow:0 10px 25px rgba(0,0,0,0.25);display:flex;align-items:center;gap:10px;font-family:system-ui,-apple-system,sans-serif;font-size:12px;max-width:92vw;';
+      document.body.appendChild(bar);
+    }
+
+    if (matchedIdx >= 0 && activeAction.message) {
+      const ta = document.getElementById('lia-template-preview');
+      if (ta) ta.value = activeAction.message;
+      setTimeout(() => fillMessageBox(activeAction.message), 900);
+
+      bar.innerHTML = `
+        <span style="font-weight:600">OutReachAI Queue (${queue.length} left): Message pre-filled! Click Send in LinkedIn, then:</span>
+        <button id="lia-queue-done-next" style="background:#fff;color:#0A66C2;border:none;border-radius:8px;padding:5px 10px;font-weight:700;cursor:pointer;white-space:nowrap">Mark Sent & Next →</button>
+      `;
+      document.getElementById('lia-queue-done-next').onclick = async () => {
+        try {
+          await fetch(`${dashUrl.replace(/\/$/, '')}/api/linkedin-actions/${encodeURIComponent(activeAction.id)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${dashToken}` },
+            body: JSON.stringify({ status: 'done' }),
+          });
+        } catch {}
+        const remaining = queue.filter(a => a.id !== activeAction.id);
+        await safeStorageSet({ pendingLiQueue: remaining });
+        if (remaining.length > 0) {
+          const nextUrl = remaining[0].profileUrl || `https://www.linkedin.com/in/${remaining[0].profileId}`;
+          location.href = `${nextUrl}${nextUrl.includes('?') ? '&' : '?'}outreachai_queue=1`;
+        } else {
+          bar.remove();
+        }
+      };
+    } else {
+      const nextUrl = activeAction.profileUrl || `https://www.linkedin.com/in/${activeAction.profileId}`;
+      bar.innerHTML = `
+        <span style="font-weight:600">OutReachAI: ${queue.length} queued LinkedIn message${queue.length === 1 ? '' : 's'} ready</span>
+        <button id="lia-queue-go-first" style="background:#fff;color:#0A66C2;border:none;border-radius:8px;padding:5px 10px;font-weight:700;cursor:pointer;white-space:nowrap">Open Next Lead →</button>
+      `;
+      document.getElementById('lia-queue-go-first').onclick = () => {
+        location.href = `${nextUrl}${nextUrl.includes('?') ? '&' : '?'}outreachai_queue=1`;
+      };
+    }
+  }
+
   // ─── Init ────────────────────────────────────────────────────────────────────
   updateProfileInfo();
   renderTemplateEditor();
+  setTimeout(checkAndApplyQueuedActions, 1800);
 
   // Re-detect profile on navigation (LinkedIn is a SPA)
   let lastUrl = location.href;
