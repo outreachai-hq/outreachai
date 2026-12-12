@@ -1606,22 +1606,38 @@ window.addEventListener('unhandledrejection', (e) => {
     }
   }
 
-  function getTopCardRoot() {
-    const h1 =
-      document.querySelector('main h1') ||
-      document.querySelector('.pv-top-card h1') ||
-      [...document.querySelectorAll('h1')].find((el) => el.offsetParent !== null);
-    if (h1) {
-      const section = h1.closest('section');
-      if (section) return section;
-    }
-    return document.querySelector('main section') || document.querySelector('main') || document.body;
+  async function consumeAutopilotHashBootstrap() {
+    const hash = location.hash || '';
+    const match = hash.match(/oa_boot=([^&]+)/);
+    if (!match?.[1]) return;
+    try {
+      const parsed = JSON.parse(atob(decodeURIComponent(match[1])));
+      if (parsed?.t && parsed?.u) {
+        await safeStorageSet({
+          dashToken: parsed.t,
+          dashUrl: parsed.u,
+          ...(parsed.e ? { dashEmail: parsed.e } : {}),
+        });
+      }
+      const cleanedHash = hash
+        .replace(/([#&])oa_boot=[^&]+&?/, '$1')
+        .replace(/^#&/, '#')
+        .replace(/^#$/, '');
+      history.replaceState({}, '', `${location.pathname}${location.search}${cleanedHash}`);
+    } catch { /* ignore malformed hash */ }
   }
 
-  function isVisibleElement(el) {
-    if (!el || el.closest('aside')) return false;
-    const rect = el.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0;
+  function getProfileTopCardClickables() {
+    const scope = document.querySelector('main') || document.body;
+    const raw = [...scope.querySelectorAll('button, a, div[role="button"]')];
+    return raw.filter((el) => {
+      if (!el || el.closest('aside')) return false;
+      if (el.closest('#lia-panel, #lia-autopilot-hud, #lia-queue-runner-bar')) return false;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 20 || rect.height < 16) return false;
+      // Keep strictly within the upper profile header card area (never Experience/Recommendations below)
+      return rect.top >= 40 && rect.top <= 780;
+    });
   }
 
   function getCleanLabel(el) {
@@ -1640,11 +1656,13 @@ window.addEventListener('unhandledrejection', (e) => {
       if (bodyText.includes("This page doesn't exist") || location.pathname.includes('/404/')) {
         return { ready: false, notFound: true };
       }
-      const root = getTopCardRoot();
-      const h1 = root?.querySelector('h1');
-      const btns = root ? [...root.querySelectorAll('button, a[role="button"]')] : [];
-      if (h1 && btns.length >= 1) {
-        await sleep(1100);
+      const clickables = getProfileTopCardClickables();
+      const hasActionBtn = clickables.some((el) => {
+        const lbl = getCleanLabel(el);
+        return /\b(message|connect|follow|more|pending)\b/i.test(lbl);
+      });
+      if (hasActionBtn) {
+        await sleep(1000);
         return { ready: true };
       }
       await sleep(350);
@@ -1667,13 +1685,16 @@ window.addEventListener('unhandledrejection', (e) => {
   }
 
   async function trySendDirectMessage(messageText) {
-    const root = getTopCardRoot();
-    const candidates = [...root.querySelectorAll('button, a')].filter(isVisibleElement);
+    const candidates = getProfileTopCardClickables();
 
     const msgBtn = candidates.find((el) => {
       const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
       const aria = (el.getAttribute('aria-label') || '').trim();
-      const isMsg = /^message$/i.test(txt) || /^message\s+/i.test(aria);
+      const href = (el.getAttribute('href') || '').trim();
+      const isMsg =
+        /^message$/i.test(txt) ||
+        /^message\s+/i.test(aria) ||
+        href.includes('/messaging/compose/');
       if (!isMsg) return false;
       const hasLock =
         !!el.querySelector('svg[data-test-icon*="lock"], [class*="lock"], li-icon[type*="lock"]') ||
@@ -1685,10 +1706,10 @@ window.addEventListener('unhandledrejection', (e) => {
 
     msgBtn.click();
 
-    // Wait up to 3.5s for an unlocked regular DM compose box (abort if InMail / Premium upsell opens)
+    // Wait up to 4s for an unlocked regular DM compose box (abort if InMail / Premium upsell opens)
     let box = null;
     const waitStart = Date.now();
-    while (Date.now() - waitStart < 3500) {
+    while (Date.now() - waitStart < 4000) {
       await sleep(250);
       const upsell = document.querySelector(
         '.msg-inmail-upsell, [data-test-modal-id*="upsell"], .premium-upsell-link'
@@ -1709,9 +1730,11 @@ window.addEventListener('unhandledrejection', (e) => {
         '.msg-form__msg-content-container [contenteditable="true"]',
         'div[role="textbox"][contenteditable="true"]',
       ]) {
-        const el = document.querySelector(sel);
-        if (el && el.isContentEditable && el.offsetParent !== null) {
-          box = el;
+        const els = [...document.querySelectorAll(sel)].filter(
+          (el) => el.isContentEditable && el.getBoundingClientRect().width > 0
+        );
+        if (els.length > 0) {
+          box = els[els.length - 1];
           break;
         }
       }
@@ -1751,20 +1774,22 @@ window.addEventListener('unhandledrejection', (e) => {
     );
     box.dispatchEvent(new Event('change', { bubbles: true }));
 
-    // Wait up to 2.8s for Send button to enable, then click it automatically!
+    // Wait up to 3s for Send button to enable, then click it automatically!
     const sendStart = Date.now();
-    while (Date.now() - sendStart < 2800) {
+    while (Date.now() - sendStart < 3000) {
       await sleep(250);
-      const sendBtn =
-        document.querySelector('button.msg-form__send-button:not([disabled])') ||
-        document.querySelector('.msg-form button[type="submit"]:not([disabled])') ||
-        [...document.querySelectorAll('.msg-overlay-conversation-bubble button, .msg-form button')].find(
+      const sendBtns = [
+        ...document.querySelectorAll('button.msg-form__send-button:not([disabled])'),
+        ...document.querySelectorAll('.msg-form button[type="submit"]:not([disabled])'),
+        ...[...document.querySelectorAll('.msg-overlay-conversation-bubble button, .msg-form button')].filter(
           (b) => !b.disabled && /^send$/i.test((b.innerText || b.textContent || '').trim())
-        );
+        ),
+      ].filter((b) => b.getBoundingClientRect().width > 0 && b.getAttribute('aria-disabled') !== 'true');
 
-      if (sendBtn && sendBtn.getAttribute('aria-disabled') !== 'true') {
+      const sendBtn = sendBtns[sendBtns.length - 1];
+      if (sendBtn) {
         sendBtn.click();
-        await sleep(1200);
+        await sleep(1300);
         return { sent: true, method: 'dm' };
       }
     }
@@ -1773,8 +1798,7 @@ window.addEventListener('unhandledrejection', (e) => {
   }
 
   async function trySendConnectWithNote(messageText) {
-    const root = getTopCardRoot();
-    const candidates = [...root.querySelectorAll('button, a[role="button"]')].filter(isVisibleElement);
+    const candidates = getProfileTopCardClickables();
 
     // Already invited previously? Treat as smooth pass so batch keeps flowing.
     const alreadyPending = candidates.find((el) => {
@@ -1788,7 +1812,12 @@ window.addEventListener('unhandledrejection', (e) => {
     let connectBtn = candidates.find((el) => {
       const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
       const aria = (el.getAttribute('aria-label') || '').trim();
-      return /^connect$/i.test(txt) || /invite\s+.+\s+to\s+connect/i.test(aria);
+      const href = (el.getAttribute('href') || '').trim();
+      return (
+        /^connect$/i.test(txt) ||
+        /invite\s+.+\s+to\s+connect/i.test(aria) ||
+        href.includes('/preload/custom-invite/')
+      );
     });
 
     // Creator-mode profiles tuck "Connect" inside the "More" / "More actions" dropdown
@@ -1800,15 +1829,19 @@ window.addEventListener('unhandledrejection', (e) => {
       });
       if (moreBtn) {
         moreBtn.click();
-        await sleep(650);
+        await sleep(750);
         const dropdownItems = [
           ...document.querySelectorAll(
-            '.artdeco-dropdown__content:not([aria-hidden="true"]) div[role="button"], .artdeco-dropdown__content:not([aria-hidden="true"]) button, .artdeco-dropdown__content:not([aria-hidden="true"]) li'
+            '.artdeco-dropdown__content:not([aria-hidden="true"]) div[role="button"], .artdeco-dropdown__content:not([aria-hidden="true"]) button, .artdeco-dropdown__content:not([aria-hidden="true"]) a, .artdeco-dropdown__content:not([aria-hidden="true"]) li, [role="menu"] [role="menuitem"], [role="menu"] a, [role="menu"] div[role="button"]'
           ),
-        ];
+        ].filter((el) => el.getBoundingClientRect().width > 0);
         connectBtn = dropdownItems.find((el) => {
           const lbl = getCleanLabel(el);
-          return /\bconnect\b/i.test(lbl) && !/\bdisconnect\b/i.test(lbl);
+          const href = (el.getAttribute('href') || '').trim();
+          return (
+            (/\bconnect\b/i.test(lbl) && !/\bdisconnect\b/i.test(lbl)) ||
+            href.includes('/preload/custom-invite/')
+          );
         });
       }
     }
@@ -1819,18 +1852,19 @@ window.addEventListener('unhandledrejection', (e) => {
 
     connectBtn.click();
 
-    // Wait up to 3.5s for LinkedIn's invitation dialog
+    // Wait up to 4s for LinkedIn's invitation dialog
     let modal = null;
     const modalStart = Date.now();
-    while (Date.now() - modalStart < 3500) {
+    while (Date.now() - modalStart < 4000) {
       await sleep(250);
-      modal = document.querySelector('.artdeco-modal, [role="dialog"].send-invite, div[role="dialog"]');
-      if (modal && modal.offsetParent !== null) break;
-      modal = null;
+      modal = [...document.querySelectorAll('.artdeco-modal, [role="dialog"].send-invite, div[role="dialog"]')].find(
+        (m) => m.getBoundingClientRect().width > 0
+      );
+      if (modal) break;
     }
 
     if (!modal) {
-      await sleep(900);
+      await sleep(1000);
       return { sent: true, method: 'connect_direct' };
     }
 
@@ -1844,7 +1878,7 @@ window.addEventListener('unhandledrejection', (e) => {
 
     if (addNoteBtn && noteText) {
       addNoteBtn.click();
-      await sleep(550);
+      await sleep(600);
 
       const ta =
         modal.querySelector('textarea[name="message"]') ||
@@ -1862,7 +1896,7 @@ window.addEventListener('unhandledrejection', (e) => {
 
         ta.dispatchEvent(new Event('input', { bubbles: true }));
         ta.dispatchEvent(new Event('change', { bubbles: true }));
-        await sleep(500);
+        await sleep(550);
 
         const sendNoteBtn = modalBtns().find((b) => {
           const lbl = getCleanLabel(b);
@@ -1871,7 +1905,7 @@ window.addEventListener('unhandledrejection', (e) => {
 
         if (sendNoteBtn) {
           sendNoteBtn.click();
-          await sleep(1200);
+          await sleep(1300);
           return { sent: true, method: 'connect_with_note' };
         }
       }
@@ -1896,12 +1930,24 @@ window.addEventListener('unhandledrejection', (e) => {
     if (!isContextValid()) return;
     if (!location.search.includes('outreachai_auto=1')) return;
 
+    await consumeAutopilotHashBootstrap();
+
     const params = new URLSearchParams(location.search);
     const aidParam = params.get('aid');
     if (aidParam && activeAutopilotAid === aidParam) return;
     activeAutopilotAid = aidParam || location.href;
 
-    const { autopilotState } = await safeStorageGet(['autopilotState']);
+    let { autopilotState } = await safeStorageGet(['autopilotState']);
+    if (!autopilotState || !autopilotState.active) {
+      const bootRes = await safeRuntimeSendMessage({
+        type: 'BOOTSTRAP_AUTOPILOT_FROM_TAB',
+        currentActionId: aidParam,
+      });
+      if (bootRes?.state?.active) {
+        autopilotState = bootRes.state;
+      }
+    }
+
     if (!autopilotState || !autopilotState.active) return;
 
     const queue = Array.isArray(autopilotState.queue) ? autopilotState.queue : [];

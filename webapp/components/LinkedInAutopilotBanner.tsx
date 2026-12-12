@@ -6,6 +6,7 @@ import {
   Calendar,
   CheckCircle2,
   Download,
+  ExternalLink,
   Loader2,
   Puzzle,
   Square,
@@ -67,7 +68,7 @@ export function LinkedInAutopilotBanner({
         }
         setSummary(nextSummary)
 
-        // If extension started delivering in background even after initial timeout, flip extensionStarted=true
+        // If extension started delivering via #oa_boot on LinkedIn tab, automatically switch banner to active progress!
         if (nextSummary.sent > 0 && batch && !batch.extensionStarted) {
           const updated = { ...batch, extensionStarted: true, extensionError: null }
           saveAutopilotBatchToSession(updated)
@@ -108,6 +109,7 @@ export function LinkedInAutopilotBanner({
     const updated: AutopilotBatchState = {
       ...batch,
       extensionStarted: handoff.extensionStarted,
+      tabLaunchedDirectly: handoff.tabLaunchedDirectly,
       extensionError: handoff.error ?? null,
     }
     saveAutopilotBatchToSession(updated)
@@ -163,18 +165,19 @@ export function LinkedInAutopilotBanner({
 
   if (!batch.extensionStarted) {
     return (
-      <div className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/90 dark:bg-amber-950/30 p-4 space-y-3 shadow-sm">
+      <div className="rounded-xl border border-blue-200 dark:border-blue-800/70 bg-blue-50/80 dark:bg-blue-950/30 p-4 space-y-3 shadow-sm">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-2.5">
-            <Puzzle className="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
+            <Puzzle className="w-5 h-5 text-blue-600 dark:text-blue-400 flex-shrink-0 mt-0.5" />
             <div>
               <p className="text-sm font-bold text-gray-900 dark:text-white">
-                {total} Personalized LinkedIn DMs Ready — Enable Chrome Extension (v1.6) Once for 1-Click Auto-Send
+                LinkedIn Opened ({sent}/{total} Sent) — Message Copied &amp; Autopilot Ready
               </p>
-              <p className="text-xs text-gray-600 dark:text-gray-300 mt-0.5">
-                LinkedIn requires DMs to send from your signed-in browser session. Download &amp; load{' '}
-                <strong>OutReachAI Extension v1.6</strong> in <code className="font-mono">chrome://extensions</code>{' '}
-                (or reload it if already installed), refresh this page, and click <strong>Start Auto-Sending Now</strong>!
+              <p className="text-xs text-gray-700 dark:text-gray-300 mt-0.5 leading-relaxed">
+                If LinkedIn is already auto-sending in the opened tab, sit back — progress updates here live!{' '}
+                <strong>If it is not auto-clicking Send yet:</strong> you likely have the older Chrome Web Store extension (v1.5) installed.{' '}
+                In <code className="font-mono">chrome://extensions</code>, <strong>turn OFF the old Web Store copy</strong> and click{' '}
+                <strong>Load unpacked</strong> with <strong>Extension v1.7</strong> below!
               </p>
             </div>
           </div>
@@ -196,21 +199,21 @@ export function LinkedInAutopilotBanner({
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-60 transition-colors shadow-sm"
           >
             {retrying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
-            Start Auto-Sending Now ({total})
+            Launch LinkedIn Auto-Send ({total}) <ExternalLink className="w-3 h-3" />
           </button>
           <a
-            href="/outreachai-extension-v1.6.zip"
+            href="/outreachai-extension-v1.7.zip"
             download
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 text-gray-800 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
           >
             <Download className="w-3.5 h-3.5 text-blue-600" />
-            Download Extension v1.6 (.zip)
+            Download Autopilot v1.7 (.zip)
           </a>
           <Link
             href="/download-extension"
             className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline px-1.5 py-1"
           >
-            30-sec Install Guide →
+            30-sec Setup Steps →
           </Link>
         </div>
       </div>

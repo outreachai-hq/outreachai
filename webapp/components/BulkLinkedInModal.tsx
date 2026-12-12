@@ -359,12 +359,12 @@ export function BulkLinkedInModal({
                     Start Auto-Sending Now
                   </button>
                   <a
-                    href="/outreachai-extension-v1.6.zip"
+                    href="/outreachai-extension-v1.7.zip"
                     download
                     className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-white dark:bg-gray-900 border border-blue-200 dark:border-blue-700 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-gray-800 whitespace-nowrap transition-colors"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    Download Extension v1.6 (.zip)
+                    Download Extension v1.7 (.zip)
                   </a>
                 </div>
               </div>

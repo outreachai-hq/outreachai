@@ -17,6 +17,7 @@ interface Tab {
 const TABS: Tab[] = [
   { label: 'AI Agent', href: '/agent' },
   { label: 'Hot Leads', href: '/hot-leads', showBadge: true },
+  { label: 'Billing & Plans', href: '/billing' },
 ]
 
 interface WorkspaceEntry {

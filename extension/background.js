@@ -236,6 +236,69 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true
   }
 
+  if (msg.type === 'BOOTSTRAP_AUTOPILOT_FROM_TAB') {
+    ;(async () => {
+      try {
+        const { dashToken, dashUrl, autopilotState } = await chrome.storage.local.get([
+          'dashToken',
+          'dashUrl',
+          'autopilotState',
+        ])
+        if (autopilotState?.active && Array.isArray(autopilotState.queue) && autopilotState.queue.length > 0) {
+          sendResponse({ ok: true, state: autopilotState })
+          return
+        }
+        if (!dashToken || !dashUrl) {
+          sendResponse({ ok: false, error: 'Missing dashboard token' })
+          return
+        }
+
+        const res = await fetch(`${dashUrl.replace(/\/$/, '')}/api/linkedin-actions?limit=100`, {
+          headers: { Authorization: `Bearer ${dashToken}` },
+        })
+        if (!res.ok) {
+          sendResponse({ ok: false, error: `Queue fetch failed (${res.status})` })
+          return
+        }
+        const data = await res.json()
+        const queue = (Array.isArray(data.actions) ? data.actions : [])
+          .map(normalizeActionItem)
+          .filter(Boolean)
+
+        if (queue.length === 0) {
+          sendResponse({ ok: false, error: 'No pending LinkedIn actions found' })
+          return
+        }
+
+        // Reorder so the currently opened profile/action is index 0
+        const aid = msg.currentActionId
+        const matchIdx = aid ? queue.findIndex((q) => q.id === aid) : -1
+        if (matchIdx > 0) {
+          const [matched] = queue.splice(matchIdx, 1)
+          queue.unshift(matched)
+        }
+
+        const state = {
+          active: true,
+          queue,
+          currentIndex: 0,
+          sent: 0,
+          failed: 0,
+          workerTabId: sender?.tab?.id ?? null,
+          startedAt: Date.now(),
+        }
+        await chrome.alarms.clear('autopilot_next')
+        await chrome.alarms.create('autopilot_watchdog', { when: Date.now() + 32000 })
+        await chrome.alarms.create('autopilot_reply_check', { periodInMinutes: 2 })
+        await chrome.storage.local.set({ autopilotState: state })
+        sendResponse({ ok: true, state })
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || 'Bootstrap failed' })
+      }
+    })()
+    return true
+  }
+
   if (msg.type === 'STOP_LINKEDIN_AUTOPILOT') {
     stopAutopilotQueue()
       .then((res) => sendResponse(res))

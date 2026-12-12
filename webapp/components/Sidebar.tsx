@@ -32,6 +32,7 @@ const NAV_TOP: NavItemDef[] = [
   { href: '/dashboard', label: 'Home', icon: Home },
   { href: '/booked', label: 'Booked Agent', icon: CalendarDays, badge: { kind: 'live' } },
   { href: '/agent', label: 'OutReach Agent', icon: Bot, badge: { kind: 'beta' } },
+  { href: '/billing', label: 'Billing & Plans', icon: CreditCard, badge: { kind: 'live' } },
 ]
 
 const NAV_FIND: NavItemDef[] = [
