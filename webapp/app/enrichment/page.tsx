@@ -126,12 +126,12 @@ export default function EnrichmentPage() {
 
   const withEmail = results?.filter(l => l.email) ?? []
 
-  if (status === 'loading') return <div className="p-8 text-sm text-gray-400">Loading…</div>
+  if (status === 'loading') return <div className="p-4 md:p-8 text-sm text-gray-400">Loading…</div>
 
   const noKeys = !keysLoading && !hasApollo && !hasHunter
 
   return (
-    <div className="p-8 max-w-4xl">
+    <div className="p-4 md:p-8 max-w-4xl">
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Contact Finder</h1>
         <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
@@ -141,7 +141,7 @@ export default function EnrichmentPage() {
 
       {/* Inline key setup — shown when no keys configured */}
       {noKeys && (
-        <div className="bg-amber-50 dark:bg-amber-950 border border-amber-200 dark:border-amber-800 rounded-xl p-6 mb-6">
+        <div className="bg-amber-50 dark:bg-amber-950 border border-amber-200 dark:border-amber-800 rounded-xl p-4 sm:p-6 mb-6">
           <div className="flex items-start gap-3 mb-4">
             <Key className="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
             <div>
@@ -197,7 +197,7 @@ export default function EnrichmentPage() {
               {hasHunter && <p className="text-xs text-green-600 mt-1">✓ Hunter key saved</p>}
             </div>
           </div>
-          <div className="flex items-center gap-3 mt-4">
+          <div className="flex flex-wrap items-center gap-3 mt-4">
             <button
               onClick={saveKeys}
               disabled={savingKeys || (!apolloInput.trim() && !hunterInput.trim())}
@@ -222,9 +222,9 @@ export default function EnrichmentPage() {
       )}
 
       {/* Search form */}
-      <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6 mb-6">
+      <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-4 sm:p-6 mb-6">
         {/* Provider info */}
-        <div className="flex items-center gap-2 mb-5">
+        <div className="flex flex-wrap items-center gap-2 mb-5">
           <span className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide">Provider:</span>
           <span className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800">
             Auto (Apollo → Hunter fallback)
@@ -286,7 +286,7 @@ export default function EnrichmentPage() {
           <select
             value={listId}
             onChange={e => setListId(e.target.value)}
-            className="px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-2 focus:ring-teal-500"
+            className="w-full sm:w-auto px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-2 focus:ring-teal-500"
           >
             <option value="">Import to list… (optional)</option>
             {lists.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
@@ -294,7 +294,7 @@ export default function EnrichmentPage() {
           <button
             onClick={handleSearch}
             disabled={loading || !title.trim()}
-            className="flex items-center gap-2 px-4 py-2 bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-sm font-semibold rounded-lg transition-colors"
+            className="w-full sm:w-auto flex items-center justify-center gap-2 px-4 py-2 bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-sm font-semibold rounded-lg transition-colors"
           >
             {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
             {loading ? 'Searching…' : 'Search'}
@@ -309,7 +309,7 @@ export default function EnrichmentPage() {
       {/* Results */}
       {results !== null && (
         <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden">
-          <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100 dark:border-gray-800">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-4 border-b border-gray-100 dark:border-gray-800">
             <div className="flex items-center gap-2">
               <UserSearch className="w-4 h-4 text-teal-600" />
               <span className="text-sm font-semibold text-gray-900 dark:text-white">

@@ -208,7 +208,7 @@ export default function SequenceDetailPage() {
   const selectedStep = steps.find((s) => s.id === selectedStepId) ?? null
 
   if (status === 'loading' || loading) {
-    return <div className="p-8 text-center text-gray-400 text-sm">Loading sequence…</div>
+    return <div className="p-4 md:p-8 text-center text-gray-400 text-sm">Loading sequence…</div>
   }
 
   if (!sequence) return null
@@ -216,22 +216,22 @@ export default function SequenceDetailPage() {
   return (
     <div className="flex flex-col h-full">
       {/* Top bar */}
-      <div className="flex items-center justify-between px-8 py-4 border-b border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900">
-        <div className="flex items-center gap-3">
-          <Link href="/sequences" className="p-2 text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-colors">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-5 lg:px-8 py-3 sm:py-4 border-b border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900">
+        <div className="flex items-center gap-2 sm:gap-3 flex-1 min-w-0">
+          <Link href="/sequences" className="p-2 text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-colors flex-shrink-0">
             <ArrowLeft className="w-4 h-4" />
           </Link>
           <input
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            className="text-xl font-bold text-gray-900 dark:text-white bg-transparent border-b-2 border-transparent focus:border-blue-500 focus:outline-none px-1 py-0.5 transition-colors min-w-[200px]"
+            className="text-lg sm:text-xl font-bold text-gray-900 dark:text-white bg-transparent border-b-2 border-transparent focus:border-blue-500 focus:outline-none px-1 py-0.5 transition-colors flex-1 min-w-0 w-full"
           />
         </div>
         <button
           onClick={save}
           disabled={saving}
-          className={`inline-flex items-center gap-2 text-sm font-semibold px-4 py-2 rounded-lg transition-colors ${
+          className={`inline-flex items-center gap-2 text-sm font-semibold px-4 py-2 rounded-lg transition-colors flex-shrink-0 ${
             saved
               ? 'bg-green-50 text-green-700 border border-green-200'
               : 'bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white'
@@ -241,9 +241,9 @@ export default function SequenceDetailPage() {
         </button>
       </div>
 
-      <div className="flex flex-1 overflow-hidden">
+      <div className="flex flex-col lg:flex-row flex-1 overflow-y-auto lg:overflow-hidden">
         {/* Sequence builder */}
-        <div className="flex-1 overflow-y-auto p-4 md:p-8">
+        <div className="flex-1 lg:overflow-y-auto p-4 md:p-8">
           <div className="max-w-md mx-auto">
             {/* Sequence start node */}
             <div className="flex flex-col items-center mb-2">
@@ -330,7 +330,7 @@ export default function SequenceDetailPage() {
 
         {/* Right panel: step config */}
         {selectedStep && (
-          <div className="w-80 flex-shrink-0 border-l border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 overflow-y-auto p-5">
+          <div className="w-full lg:w-80 flex-shrink-0 border-t lg:border-t-0 lg:border-l border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 lg:overflow-y-auto p-4 sm:p-5">
             <div className="flex items-center justify-between mb-5">
               <h3 className="text-sm font-semibold text-gray-900 dark:text-white">Step Config</h3>
               <button onClick={() => setSelectedStepId(null)} className="text-gray-400 hover:text-gray-600">

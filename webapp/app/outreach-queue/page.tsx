@@ -483,7 +483,7 @@ export default function OutreachQueuePage() {
             <ListOrdered className="w-4 h-4 text-blue-600" />
             <h1 className="text-sm font-bold text-gray-900 dark:text-white">Outreach Queue</h1>
           </div>
-          <div className="flex items-center gap-2 overflow-x-auto">
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar max-w-full">
             <div className="flex gap-0.5 bg-gray-200/70 dark:bg-gray-800 rounded-lg p-0.5 flex-shrink-0">
               {STATUS_TABS.map((t) => (
                 <button
@@ -700,7 +700,7 @@ export default function OutreachQueuePage() {
                   </div>
 
                   {/* Action buttons */}
-                  <div className="flex items-center gap-2 flex-shrink-0 flex-wrap">
+                  <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
                     {/* Schedule button + inline popover */}
                     <div className="relative" ref={schedulePopoverRef}>
                       <button
@@ -717,7 +717,7 @@ export default function OutreachQueuePage() {
                       </button>
 
                       {scheduleOpen && (
-                        <div className="absolute right-0 top-full mt-2 w-72 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-xl p-3.5 z-30">
+                        <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-2 w-[calc(100vw-2rem)] sm:w-72 max-w-[18rem] rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-xl p-3.5 z-30">
                           <div className="flex items-center justify-between mb-2.5">
                             <span className="text-xs font-semibold text-gray-900 dark:text-white flex items-center gap-1.5">
                               <Clock className="w-3.5 h-3.5 text-blue-600" />

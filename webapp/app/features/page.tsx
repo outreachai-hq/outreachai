@@ -10,8 +10,32 @@ import {
 import type { Metadata } from 'next'
 
 export const metadata: Metadata = {
-  title: 'Features — OutreachAI',
-  description: 'Cold email sequences, LinkedIn outreach, lead enrichment, email warmup, deliverability, analytics, and more. One free platform — bring your own keys.',
+  title: 'Features — Cold Email, LinkedIn Automation & CRM',
+  description: 'Explore all OutreachAI features: cold email sequences, LinkedIn outreach automation, lead enrichment (BYOK), email warmup, deliverability checker, CRM pipeline, and campaign analytics — free during beta.',
+  keywords: [
+    'outreachai features',
+    'cold email sequences',
+    'linkedin outreach automation',
+    'email warmup tool',
+    'free sales crm',
+    'b2b lead enrichment',
+    'lemlist alternative features',
+  ],
+  alternates: { canonical: '/features' },
+  openGraph: {
+    type: 'website',
+    url: 'https://outreachai.in/features',
+    siteName: 'OutreachAI',
+    title: 'Features — Cold Email, LinkedIn Automation & CRM | OutreachAI',
+    description: 'Cold email sequences, LinkedIn automation, lead enrichment, email warmup, deliverability, analytics, and CRM — all in one free platform.',
+    images: [{ url: '/og-image.png', width: 1200, height: 630, alt: 'OutreachAI Features' }],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: 'Features — Cold Email, LinkedIn Automation & CRM | OutreachAI',
+    description: 'Cold email sequences, LinkedIn automation, lead enrichment, email warmup, deliverability, analytics, and CRM — all free.',
+    images: ['/og-image.png'],
+  },
 }
 
 // ─── Feature categories ───────────────────────────────────────────────────────
@@ -399,63 +423,101 @@ function Cell({ value }: { value: boolean | string }) {
   return <span className="text-xs font-semibold text-amber-600 dark:text-amber-400 block text-center">{value}</span>
 }
 
+const featuresJsonLd = {
+  '@context': 'https://schema.org',
+  '@graph': [
+    {
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        { '@type': 'ListItem', position: 1, name: 'Home', item: 'https://outreachai.in' },
+        { '@type': 'ListItem', position: 2, name: 'Features', item: 'https://outreachai.in/features' },
+      ],
+    },
+    {
+      '@type': 'ItemList',
+      name: 'OutreachAI Platform Features',
+      description: 'Complete list of cold email, LinkedIn outreach, lead management, warmup, marketing, and analytics features included free in OutreachAI.',
+      numberOfItems: allFeatureCount,
+      itemListElement: categories
+        .flatMap((c) => c.features)
+        .map((f, idx) => ({
+          '@type': 'ListItem',
+          position: idx + 1,
+          name: f.title,
+          description: f.description,
+          url: `https://outreachai.in${f.href}`,
+        })),
+    },
+  ],
+}
+
 // ─── Page ────────────────────────────────────────────────────────────────────
 
 export default function FeaturesPage() {
   return (
-    <div className="min-h-screen bg-white dark:bg-gray-950 font-sans antialiased">
+    <div className="min-h-screen bg-white dark:bg-gray-950 font-sans antialiased overflow-x-clip">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(featuresJsonLd) }}
+      />
 
       {/* ── Nav ── */}
       <nav className="sticky top-0 z-50 bg-white/90 dark:bg-gray-950/90 backdrop-blur border-b border-gray-100 dark:border-gray-800">
-        <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between">
-          <Link href="/" className="flex items-center gap-2">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2">
+          <Link href="/" className="flex items-center gap-2 shrink-0">
             <div className="flex items-center justify-center w-8 h-8 rounded-lg shadow-sm" style={{ backgroundColor: '#0A66C2' }}>
               <span className="text-white font-black text-[13px] leading-none" style={{ fontFamily: 'Georgia, serif' }}>in</span>
             </div>
-            <span className="text-lg font-extrabold text-gray-900 dark:text-white tracking-tight">
+            <span className="text-base sm:text-lg font-extrabold text-gray-900 dark:text-white tracking-tight">
               OutReachAI<span style={{ color: '#0A66C2' }}>.in</span>
             </span>
           </Link>
           <div className="hidden md:flex items-center gap-6 text-sm font-medium text-gray-500 dark:text-gray-400">
             <Link href="/features" className="text-blue-600 dark:text-blue-400 font-semibold">Features</Link>
+            <Link href="/vs/lemlist" className="hover:text-gray-900 dark:hover:text-white transition-colors">Compare</Link>
             <Link href="/#pricing" className="hover:text-gray-900 dark:hover:text-white transition-colors">Pricing</Link>
             <Link href="/login" className="hover:text-gray-900 dark:hover:text-white transition-colors">Log in</Link>
           </div>
-          <Link href="/signup"
-            className="text-sm font-semibold text-white bg-gradient-to-r from-blue-600 to-violet-600 px-4 py-2 rounded-lg shadow-sm hover:from-blue-700 hover:to-violet-700 transition-all">
-            Start free
-          </Link>
+          <div className="flex items-center gap-2 shrink-0">
+            <Link href="/login" className="md:hidden inline-flex items-center min-h-[40px] text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-300 hover:text-gray-900 px-2 py-2 whitespace-nowrap">
+              Log in
+            </Link>
+            <Link href="/signup"
+              className="inline-flex items-center justify-center min-h-[40px] text-xs sm:text-sm font-semibold text-white bg-gradient-to-r from-blue-600 to-violet-600 px-3 sm:px-4 py-2 rounded-lg shadow-sm hover:from-blue-700 hover:to-violet-700 transition-all whitespace-nowrap">
+              Start free
+            </Link>
+          </div>
         </div>
       </nav>
 
       {/* ── Hero ── */}
-      <section className="bg-gradient-to-b from-gray-950 to-gray-900 py-24 px-6 text-center">
+      <section className="bg-gradient-to-b from-gray-950 to-gray-900 py-14 sm:py-24 px-4 sm:px-6 text-center">
         <div className="max-w-3xl mx-auto">
-          <div className="inline-flex items-center gap-2 bg-blue-500/10 text-blue-400 text-xs font-bold px-4 py-2 rounded-full mb-6 border border-blue-500/20">
-            <Sparkles className="w-3.5 h-3.5" />
+          <div className="inline-flex items-center gap-2 bg-blue-500/10 text-blue-400 text-xs font-bold px-3.5 sm:px-4 py-2 rounded-full mb-6 border border-blue-500/20 max-w-full leading-snug">
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
             Everything included — no paywalls, no per-seat fees
           </div>
-          <h1 className="text-5xl md:text-6xl font-extrabold text-white tracking-tight leading-[1.05] mb-6">
+          <h1 className="text-3xl sm:text-5xl md:text-6xl font-extrabold text-white tracking-tight leading-[1.08] sm:leading-[1.05] mb-5 sm:mb-6">
             {allFeatureCount} features.<br />
             <span className="bg-gradient-to-r from-blue-400 to-violet-400 bg-clip-text text-transparent">
               Zero credit card required.
             </span>
           </h1>
-          <p className="text-xl text-gray-400 leading-relaxed mb-10 max-w-2xl mx-auto">
+          <p className="text-base sm:text-xl text-gray-400 leading-relaxed mb-8 sm:mb-10 max-w-2xl mx-auto">
             Cold outreach, LinkedIn automation, lead enrichment, email warmup, deliverability, marketing broadcasts, analytics, and more — all free, all in one place.
           </p>
-          <div className="flex items-center justify-center gap-4 flex-wrap">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3 sm:gap-4">
             <Link href="/signup"
-              className="inline-flex items-center gap-2 bg-gradient-to-r from-blue-600 to-violet-600 hover:from-blue-700 hover:to-violet-700 text-white font-bold px-6 py-3 rounded-xl transition-all shadow-lg">
+              className="inline-flex items-center justify-center gap-2 w-full sm:w-auto min-h-[48px] bg-gradient-to-r from-blue-600 to-violet-600 hover:from-blue-700 hover:to-violet-700 text-white font-bold px-6 py-3.5 rounded-xl transition-all shadow-lg">
               Get started free <ArrowRight className="w-4 h-4" />
             </Link>
           </div>
 
           {/* Category pills */}
-          <div className="flex flex-wrap items-center justify-center gap-2 mt-10">
+          <div className="flex flex-wrap items-center justify-center gap-2 mt-8 sm:mt-10">
             {categories.map(c => (
               <a key={c.id} href={`#${c.id}`}
-                className="text-xs font-semibold px-3 py-1.5 rounded-full bg-white/10 text-gray-300 hover:bg-white/20 border border-white/10 transition-all">
+                className="inline-flex items-center min-h-[36px] text-xs font-semibold px-3 py-1.5 rounded-full bg-white/10 text-gray-300 hover:bg-white/20 border border-white/10 transition-all">
                 {c.label}
               </a>
             ))}
@@ -464,21 +526,21 @@ export default function FeaturesPage() {
       </section>
 
       {/* ── Feature sections ── */}
-      <div className="py-8 px-6">
-        <div className="max-w-7xl mx-auto space-y-20">
+      <div className="py-8 sm:py-12 px-4 sm:px-6">
+        <div className="max-w-7xl mx-auto space-y-14 sm:space-y-20">
           {categories.map((cat) => (
             <section key={cat.id} id={cat.id}>
               {/* Section header */}
-              <div className="flex items-center gap-3 mb-8">
+              <div className="flex items-center gap-3 mb-6 sm:mb-8">
                 <div className={`w-2 h-8 rounded-full ${cat.color}`} />
-                <h2 className="text-2xl font-extrabold text-gray-900 dark:text-white">{cat.label}</h2>
-                <span className="text-sm text-gray-400 font-medium">{cat.features.length} feature{cat.features.length !== 1 ? 's' : ''}</span>
+                <h2 className="text-xl sm:text-2xl font-extrabold text-gray-900 dark:text-white">{cat.label}</h2>
+                <span className="text-xs sm:text-sm text-gray-400 font-medium">{cat.features.length} feature{cat.features.length !== 1 ? 's' : ''}</span>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
                 {cat.features.map((f) => (
                   <div key={f.tag}
-                    className={`rounded-2xl border ${cat.border} ${cat.lightBg} p-7 hover:shadow-md transition-all`}>
+                    className={`rounded-2xl border ${cat.border} ${cat.lightBg} p-5 sm:p-7 hover:shadow-md transition-all`}>
                     {/* Header */}
                     <div className="flex items-start gap-4 mb-4">
                       <div className={`flex items-center justify-center w-10 h-10 ${f.color} rounded-xl flex-shrink-0`}>
@@ -520,22 +582,22 @@ export default function FeaturesPage() {
       </div>
 
       {/* ── BYOK callout ── */}
-      <section className="bg-gray-50 dark:bg-gray-900 py-20 px-6 mt-16">
+      <section className="bg-gray-50 dark:bg-gray-900 py-14 sm:py-20 px-4 sm:px-6 mt-12 sm:mt-16">
         <div className="max-w-5xl mx-auto">
-          <div className="bg-gradient-to-r from-gray-900 to-gray-800 rounded-3xl p-10 md:p-14">
-            <div className="grid md:grid-cols-2 gap-10 items-center">
+          <div className="bg-gradient-to-r from-gray-900 to-gray-800 rounded-2xl sm:rounded-3xl p-6 sm:p-10 md:p-14">
+            <div className="grid md:grid-cols-2 gap-8 md:gap-10 items-center">
               <div>
                 <div className="inline-flex items-center gap-2 bg-teal-500/10 text-teal-400 text-xs font-bold px-3 py-1.5 rounded-full mb-5 border border-teal-500/20">
                   <Zap className="w-3 h-3" /> BYOK — Bring Your Own Key
                 </div>
-                <h2 className="text-3xl md:text-4xl font-extrabold text-white leading-tight mb-4">
+                <h2 className="text-2xl sm:text-3xl md:text-4xl font-extrabold text-white leading-tight mb-4">
                   You own the keys.<br />We own nothing.
                 </h2>
-                <p className="text-gray-400 leading-relaxed mb-6">
+                <p className="text-gray-400 text-sm sm:text-base leading-relaxed mb-6">
                   OutReachAI never marks up API costs. Your emails go through your SMTP. Your AI calls go to your Anthropic or OpenAI account. Your enrichment credits go to your Apollo or Hunter plan.
                 </p>
                 <Link href="/settings"
-                  className="inline-flex items-center gap-2 bg-teal-500 hover:bg-teal-600 text-white font-bold px-5 py-2.5 rounded-xl transition-all text-sm">
+                  className="inline-flex items-center justify-center gap-2 w-full sm:w-auto min-h-[44px] bg-teal-500 hover:bg-teal-600 text-white font-bold px-5 py-2.5 rounded-xl transition-all text-sm">
                   Configure your keys <ArrowRight className="w-4 h-4" />
                 </Link>
               </div>
@@ -551,7 +613,7 @@ export default function FeaturesPage() {
                     <div className="w-8 h-8 bg-teal-500/10 rounded-lg flex items-center justify-center flex-shrink-0">
                       <Icon className="w-4 h-4 text-teal-400" />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <p className="text-sm font-semibold text-white">{label}</p>
                       <p className="text-xs text-gray-400">{detail}</p>
                     </div>
@@ -564,31 +626,31 @@ export default function FeaturesPage() {
       </section>
 
       {/* ── Comparison table ── */}
-      <section className="py-24 px-6">
+      <section className="py-14 sm:py-24 px-4 sm:px-6">
         <div className="max-w-4xl mx-auto">
-          <div className="text-center mb-12">
-            <h2 className="text-4xl font-extrabold text-gray-900 dark:text-white tracking-tight mb-4">
+          <div className="text-center mb-8 sm:mb-12">
+            <h2 className="text-2xl sm:text-4xl font-extrabold text-gray-900 dark:text-white tracking-tight mb-4">
               How we compare
             </h2>
-            <p className="text-gray-500 dark:text-gray-400">
+            <p className="text-sm sm:text-base text-gray-500 dark:text-gray-400">
               The only free platform that does cold outreach, LinkedIn automation, <em>and</em> marketing emails.
             </p>
           </div>
 
           <div className="overflow-x-auto rounded-2xl border border-gray-200 dark:border-gray-800">
-            <table className="w-full text-sm">
+            <table className="w-full min-w-[540px] text-sm">
               <thead>
                 <tr className="bg-gray-50 dark:bg-gray-900 border-b border-gray-200 dark:border-gray-800">
-                  <th className="text-left px-6 py-4 font-semibold text-gray-500 dark:text-gray-400 w-52">Feature</th>
-                  <th className="px-6 py-4 text-center">
+                  <th className="text-left px-4 sm:px-6 py-4 font-semibold text-gray-500 dark:text-gray-400 w-52">Feature</th>
+                  <th className="px-4 sm:px-6 py-4 text-center">
                     <span className="font-extrabold text-blue-600 dark:text-blue-400">OutReachAI</span>
                     <span className="block text-xs text-gray-400 font-normal">Free forever</span>
                   </th>
-                  <th className="px-6 py-4 text-center">
+                  <th className="px-4 sm:px-6 py-4 text-center">
                     <span className="font-semibold text-gray-700 dark:text-gray-300">Instantly</span>
                     <span className="block text-xs text-gray-400 font-normal">$37+/month</span>
                   </th>
-                  <th className="px-6 py-4 text-center">
+                  <th className="px-4 sm:px-6 py-4 text-center">
                     <span className="font-semibold text-gray-700 dark:text-gray-300">Mailchimp</span>
                     <span className="block text-xs text-gray-400 font-normal">$13+/contacts</span>
                   </th>
@@ -598,18 +660,18 @@ export default function FeaturesPage() {
                 {comparison.map((row, i) => (
                   <tr key={row.feature}
                     className={`border-b border-gray-100 dark:border-gray-800 last:border-0 ${i % 2 === 0 ? 'bg-white dark:bg-gray-950' : 'bg-gray-50/50 dark:bg-gray-900/50'}`}>
-                    <td className="px-6 py-3.5 font-medium text-gray-700 dark:text-gray-300">{row.feature}</td>
-                    <td className="px-6 py-3.5 text-center">
+                    <td className="px-4 sm:px-6 py-3.5 font-medium text-gray-700 dark:text-gray-300">{row.feature}</td>
+                    <td className="px-4 sm:px-6 py-3.5 text-center">
                       {row.feature === 'Price'
                         ? <span className="font-extrabold text-green-600 dark:text-green-400">{row.outreach}</span>
                         : <Cell value={row.outreach} />}
                     </td>
-                    <td className="px-6 py-3.5 text-center">
+                    <td className="px-4 sm:px-6 py-3.5 text-center">
                       {row.feature === 'Price'
                         ? <span className="text-gray-500 dark:text-gray-400 text-xs font-medium">{row.instantly}</span>
                         : <Cell value={row.instantly} />}
                     </td>
-                    <td className="px-6 py-3.5 text-center">
+                    <td className="px-4 sm:px-6 py-3.5 text-center">
                       {row.feature === 'Price'
                         ? <span className="text-gray-500 dark:text-gray-400 text-xs font-medium">{row.mailchimp}</span>
                         : <Cell value={row.mailchimp} />}
@@ -627,19 +689,19 @@ export default function FeaturesPage() {
       </section>
 
       {/* ── CTA ── */}
-      <section className="bg-gradient-to-r from-blue-600 to-violet-600 py-20 px-6 text-center">
+      <section className="bg-gradient-to-r from-blue-600 to-violet-600 py-14 sm:py-20 px-4 sm:px-6 text-center">
         <div className="max-w-2xl mx-auto">
-          <h2 className="text-4xl font-extrabold text-white mb-4">
+          <h2 className="text-2xl sm:text-4xl font-extrabold text-white mb-4">
             Replace your $200/month outreach stack — for free.
           </h2>
-          <p className="text-blue-100 text-lg mb-8">Set up in 5 minutes. No credit card. No per-seat fees.</p>
-          <div className="flex items-center justify-center gap-4 flex-wrap">
+          <p className="text-blue-100 text-base sm:text-lg mb-8">Set up in 5 minutes. No credit card. No per-seat fees.</p>
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3 sm:gap-4">
             <Link href="/signup"
-              className="inline-flex items-center gap-2 bg-white text-blue-600 font-bold px-8 py-3.5 rounded-xl hover:bg-blue-50 transition-all shadow-lg text-base">
+              className="inline-flex items-center justify-center gap-2 w-full sm:w-auto min-h-[48px] bg-white text-blue-600 font-bold px-8 py-3.5 rounded-xl hover:bg-blue-50 transition-all shadow-lg text-base">
               Start for free <ArrowRight className="w-4 h-4" />
             </Link>
             <Link href="/download-extension"
-              className="inline-flex items-center gap-2 bg-white/10 text-white font-semibold px-6 py-3.5 rounded-xl border border-white/20 hover:bg-white/20 transition-all text-base">
+              className="inline-flex items-center justify-center gap-2 w-full sm:w-auto min-h-[48px] bg-white/10 text-white font-semibold px-6 py-3.5 rounded-xl border border-white/20 hover:bg-white/20 transition-all text-base">
               <Globe className="w-4 h-4" /> Get the extension
             </Link>
           </div>
@@ -647,7 +709,7 @@ export default function FeaturesPage() {
       </section>
 
       {/* ── Footer ── */}
-      <footer className="bg-gray-950 py-10 px-6 text-center">
+      <footer className="bg-gray-950 py-10 px-4 sm:px-6 text-center">
         <div className="flex items-center justify-center gap-2 mb-4">
           <div className="flex items-center justify-center w-7 h-7 rounded-lg" style={{ backgroundColor: '#0A66C2' }}>
             <span className="text-white font-black text-[11px]" style={{ fontFamily: 'Georgia, serif' }}>in</span>

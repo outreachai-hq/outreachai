@@ -1,5 +1,25 @@
 import type { MetadataRoute } from 'next'
 
+const AI_CRAWLERS = [
+  'GPTBot',
+  'OAI-SearchBot',
+  'ChatGPT-User',
+  'Google-Extended',
+  'GoogleOther',
+  'ClaudeBot',
+  'Claude-Web',
+  'anthropic-ai',
+  'PerplexityBot',
+  'Perplexity-User',
+  'Applebot',
+  'Applebot-Extended',
+  'DuckAssistBot',
+  'YouBot',
+  'CCBot',
+  'Meta-ExternalAgent',
+  'Amazonbot',
+]
+
 export default function robots(): MetadataRoute.Robots {
   return {
     rules: [
@@ -8,16 +28,14 @@ export default function robots(): MetadataRoute.Robots {
         allow: '/',
         disallow: ['/api/', '/admin/'],
       },
-      // Explicitly allow AI crawlers
-      { userAgent: 'GPTBot',          allow: '/' },
-      { userAgent: 'Google-Extended', allow: '/' },
-      { userAgent: 'CCBot',           allow: '/' },
-      { userAgent: 'anthropic-ai',    allow: '/' },
-      { userAgent: 'Claude-Web',      allow: '/' },
-      { userAgent: 'PerplexityBot',   allow: '/' },
-      { userAgent: 'YouBot',          allow: '/' },
-      { userAgent: 'Applebot',        allow: '/' },
+      // Explicitly allow major AI & Answer Engine crawlers
+      ...AI_CRAWLERS.map((userAgent) => ({
+        userAgent,
+        allow: '/',
+        disallow: ['/api/', '/admin/'],
+      })),
     ],
+    host: 'https://outreachai.in',
     sitemap: 'https://outreachai.in/sitemap.xml',
   }
 }

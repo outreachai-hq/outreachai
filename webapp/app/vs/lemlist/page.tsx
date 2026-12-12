@@ -1,10 +1,33 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
-import { Check, X, Minus, ArrowRight, Star } from 'lucide-react'
+import { Check, ArrowRight, Star } from 'lucide-react'
 
 export const metadata: Metadata = {
   title: 'OutreachAI vs Lemlist — Free Alternative Comparison',
-  description: 'OutreachAI vs Lemlist: feature-by-feature comparison. OutreachAI is free and includes CRM pipeline, workflow automation, and meeting scheduler that Lemlist charges $800+/month for.',
+  description: 'OutreachAI vs Lemlist: feature-by-feature comparison. OutreachAI is free and includes email warmup, CRM pipeline, workflow automation, and meeting scheduler that Lemlist charges $63–$159/seat/month for.',
+  keywords: [
+    'lemlist alternative',
+    'free lemlist alternative',
+    'outreachai vs lemlist',
+    'lemlist pricing alternative',
+    'cold email linkedin automation free',
+    'lemlist competitor',
+  ],
+  alternates: { canonical: '/vs/lemlist' },
+  openGraph: {
+    type: 'website',
+    url: 'https://outreachai.in/vs/lemlist',
+    siteName: 'OutreachAI',
+    title: 'OutreachAI vs Lemlist — Free Alternative Comparison',
+    description: 'Compare OutreachAI vs Lemlist side by side: sequences, LinkedIn automation, email warmup, CRM pipeline, workflows, and pricing ($0 vs $63–$159/seat/mo).',
+    images: [{ url: '/og-image.png', width: 1200, height: 630, alt: 'OutreachAI vs Lemlist Comparison' }],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: 'OutreachAI vs Lemlist — Free Alternative Comparison',
+    description: 'Everything Lemlist does plus CRM pipeline, workflows, and free warmup — $0 during beta vs $63–$159/seat/mo.',
+    images: ['/og-image.png'],
+  },
 }
 
 const rows = [
@@ -78,24 +101,70 @@ function Cell({ value }: { value: boolean | string }) {
   return null
 }
 
+const faqs = [
+  {
+    q: 'Is OutreachAI a good free alternative to Lemlist?',
+    a: 'Yes. OutreachAI covers Lemlist\'s core multichannel outreach workflow — cold email sequences, LinkedIn automation, A/B testing, conditional steps, auto-stop on reply, and Liquid variables — while adding a built-in Kanban CRM pipeline, workflow automation engine, and free email warmup during beta.',
+  },
+  {
+    q: 'How much does OutreachAI cost vs Lemlist?',
+    a: 'Lemlist costs $63 to $159 per seat per month (up to $1,908/year per seat), plus extra add-on fees for warmup and scheduling. OutreachAI is $0 during beta with all features unlocked, no credit card required, and BYOK (Bring Your Own Key) AI with zero markup.',
+  },
+  {
+    q: 'What features does OutreachAI include that Lemlist charges extra for?',
+    a: 'OutreachAI includes email warmup (Lemwarm is a separate paid add-on), a public meeting scheduler, and website visitor tracking for free — plus features Lemlist does not offer at all, like a full Kanban CRM deal pipeline, a 13-trigger workflow automation engine, marketing broadcasts, and deliverability alerts.',
+  },
+  {
+    q: 'How hard is it to migrate from Lemlist to OutreachAI?',
+    a: 'Most teams switch in under 15 minutes: export your leads as CSV from Lemlist, import them into an OutreachAI lead list, connect your SMTP/IMAP inbox and Chrome extension, and recreate your multi-step sequences with the same Liquid variables.',
+  },
+]
+
+const vsLemlistJsonLd = {
+  '@context': 'https://schema.org',
+  '@graph': [
+    {
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        { '@type': 'ListItem', position: 1, name: 'Home', item: 'https://outreachai.in' },
+        { '@type': 'ListItem', position: 2, name: 'Compare', item: 'https://outreachai.in/features' },
+        { '@type': 'ListItem', position: 3, name: 'OutreachAI vs Lemlist', item: 'https://outreachai.in/vs/lemlist' },
+      ],
+    },
+    {
+      '@type': 'FAQPage',
+      mainEntity: faqs.map(({ q, a }) => ({
+        '@type': 'Question',
+        name: q,
+        acceptedAnswer: { '@type': 'Answer', text: a },
+      })),
+    },
+  ],
+}
+
 export default function VsLemlistPage() {
   return (
-    <div className="min-h-screen bg-white font-sans antialiased">
+    <div className="min-h-screen bg-white font-sans antialiased overflow-x-clip">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(vsLemlistJsonLd) }}
+      />
 
       {/* Nav */}
       <nav className="sticky top-0 z-50 bg-white/90 backdrop-blur border-b border-gray-100">
-        <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between">
-          <Link href="/" className="flex items-center gap-2">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2">
+          <Link href="/" className="flex items-center gap-2 shrink-0">
             <div className="flex items-center justify-center w-8 h-8 rounded-lg shadow-sm" style={{ backgroundColor: '#0A66C2' }}>
               <span className="text-white font-black text-[13px] leading-none" style={{ fontFamily: 'Georgia, serif' }}>in</span>
             </div>
-            <span className="text-lg font-extrabold text-gray-900 tracking-tight">
+            <span className="text-base sm:text-lg font-extrabold text-gray-900 tracking-tight">
               OutReachAI<span style={{ color: '#0A66C2' }}>.in</span>
             </span>
           </Link>
-          <div className="flex items-center gap-3">
-            <Link href="/login" className="text-sm font-medium text-gray-600 hover:text-gray-900 px-3 py-2">Log in</Link>
-            <Link href="/signup" className="text-sm font-semibold text-white bg-gradient-to-r from-blue-600 to-violet-600 px-4 py-2 rounded-lg shadow-sm hover:from-blue-700 hover:to-violet-700 transition-all">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <Link href="/features" className="hidden sm:inline-flex items-center min-h-[40px] text-sm font-medium text-gray-600 hover:text-gray-900 px-3 py-2">Features</Link>
+            <Link href="/login" className="inline-flex items-center min-h-[40px] text-xs sm:text-sm font-medium text-gray-600 hover:text-gray-900 px-2.5 sm:px-3 py-2 whitespace-nowrap">Log in</Link>
+            <Link href="/signup" className="inline-flex items-center justify-center min-h-[40px] text-xs sm:text-sm font-semibold text-white bg-gradient-to-r from-blue-600 to-violet-600 px-3 sm:px-4 py-2 rounded-lg shadow-sm hover:from-blue-700 hover:to-violet-700 transition-all whitespace-nowrap">
               Start free
             </Link>
           </div>
@@ -103,30 +172,30 @@ export default function VsLemlistPage() {
       </nav>
 
       {/* Hero */}
-      <section className="bg-gray-950 pt-20 pb-24 text-center px-6">
+      <section className="bg-gray-950 pt-14 sm:pt-20 pb-16 sm:pb-24 text-center px-4 sm:px-6">
         <div className="max-w-4xl mx-auto">
-          <div className="inline-flex items-center gap-2 bg-blue-500/20 text-blue-300 text-xs font-semibold px-4 py-2 rounded-full mb-8 border border-blue-500/30">
+          <div className="inline-flex items-center gap-2 bg-blue-500/20 text-blue-300 text-xs font-semibold px-4 py-2 rounded-full mb-6 sm:mb-8 border border-blue-500/30">
             OutreachAI vs Lemlist
           </div>
-          <h1 className="text-4xl md:text-6xl font-extrabold text-white tracking-tight leading-[1.05] mb-6">
+          <h1 className="text-3xl sm:text-4xl md:text-6xl font-extrabold text-white tracking-tight leading-[1.08] sm:leading-[1.05] mb-5 sm:mb-6">
             The complete outreach platform —<br />
             <span className="bg-gradient-to-r from-blue-400 to-violet-400 bg-clip-text text-transparent">
               without the $800/month bill.
             </span>
           </h1>
-          <p className="text-xl text-gray-400 max-w-2xl mx-auto mb-10 leading-relaxed">
+          <p className="text-base sm:text-xl text-gray-400 max-w-2xl mx-auto mb-8 sm:mb-10 leading-relaxed">
             Lemlist charges $63–$159/seat/month.<br />
             OutreachAI gives you everything (and more) for free.
           </p>
-          <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3 sm:gap-4">
             <Link
               href="/signup"
-              className="inline-flex items-center gap-2 bg-gradient-to-r from-blue-500 to-violet-600 hover:from-blue-600 hover:to-violet-700 text-white font-bold px-8 py-4 rounded-xl transition-all shadow-lg shadow-blue-500/25 text-base"
+              className="inline-flex items-center justify-center gap-2 w-full sm:w-auto min-h-[48px] bg-gradient-to-r from-blue-500 to-violet-600 hover:from-blue-600 hover:to-violet-700 text-white font-bold px-8 py-4 rounded-xl transition-all shadow-lg shadow-blue-500/25 text-base"
             >
               Start free
               <ArrowRight className="w-4 h-4" />
             </Link>
-            <a href="#comparison" className="text-gray-400 hover:text-white text-sm font-medium transition-colors">
+            <a href="#comparison" className="inline-flex items-center justify-center min-h-[44px] text-gray-400 hover:text-white text-sm font-medium transition-colors">
               See all features
             </a>
           </div>
@@ -134,7 +203,7 @@ export default function VsLemlistPage() {
       </section>
 
       {/* Price banner */}
-      <section className="bg-amber-50 border-y border-amber-200 py-8 px-6">
+      <section className="bg-amber-50 border-y border-amber-200 py-6 sm:py-8 px-4 sm:px-6">
         <div className="max-w-3xl mx-auto">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-center">
             <div className="p-4 rounded-xl bg-red-50 border border-red-100">
@@ -157,33 +226,33 @@ export default function VsLemlistPage() {
       </section>
 
       {/* Comparison table */}
-      <section id="comparison" className="py-20 px-6">
+      <section id="comparison" className="py-14 sm:py-20 px-4 sm:px-6">
         <div className="max-w-4xl mx-auto">
-          <div className="text-center mb-12">
-            <h2 className="text-3xl font-extrabold text-gray-900 tracking-tight mb-3">Feature-by-feature comparison</h2>
-            <p className="text-gray-500">Every feature you care about, side by side.</p>
+          <div className="text-center mb-8 sm:mb-12">
+            <h2 className="text-2xl sm:text-3xl font-extrabold text-gray-900 tracking-tight mb-3">Feature-by-feature comparison</h2>
+            <p className="text-sm sm:text-base text-gray-500">Every feature you care about, side by side.</p>
           </div>
           <div className="overflow-x-auto rounded-2xl border border-gray-200 shadow-sm">
-            <table className="w-full text-sm">
+            <table className="w-full min-w-[520px] text-sm">
               <thead>
                 <tr className="bg-gray-50 border-b border-gray-200">
-                  <th className="text-left px-6 py-4 font-semibold text-gray-700 w-1/2">Feature</th>
-                  <th className="text-center px-6 py-4 font-bold text-blue-700 w-1/4">OutreachAI</th>
-                  <th className="text-center px-6 py-4 font-semibold text-gray-500 w-1/4">Lemlist</th>
+                  <th className="text-left px-4 sm:px-6 py-4 font-semibold text-gray-700 w-1/2">Feature</th>
+                  <th className="text-center px-4 sm:px-6 py-4 font-bold text-blue-700 w-1/4">OutreachAI</th>
+                  <th className="text-center px-4 sm:px-6 py-4 font-semibold text-gray-500 w-1/4">Lemlist</th>
                 </tr>
               </thead>
               <tbody>
                 {rows.map((row, i) => (
                   <tr key={row.feature} className={`border-b border-gray-100 ${i % 2 === 0 ? 'bg-white' : 'bg-gray-50/50'}`}>
-                    <td className="px-6 py-3.5 text-gray-700">{row.feature}</td>
-                    <td className="px-6 py-3.5"><Cell value={row.outreach} /></td>
-                    <td className="px-6 py-3.5"><Cell value={row.lemlist} /></td>
+                    <td className="px-4 sm:px-6 py-3 sm:py-3.5 text-gray-700">{row.feature}</td>
+                    <td className="px-4 sm:px-6 py-3 sm:py-3.5"><Cell value={row.outreach} /></td>
+                    <td className="px-4 sm:px-6 py-3 sm:py-3.5"><Cell value={row.lemlist} /></td>
                   </tr>
                 ))}
                 <tr className="bg-blue-50 border-b border-gray-100">
-                  <td className="px-6 py-4 font-bold text-gray-900">Price</td>
-                  <td className="px-6 py-4 text-center font-bold text-emerald-600">Free</td>
-                  <td className="px-6 py-4 text-center font-semibold text-gray-500">$63–$159/seat/mo</td>
+                  <td className="px-4 sm:px-6 py-4 font-bold text-gray-900">Price</td>
+                  <td className="px-4 sm:px-6 py-4 text-center font-bold text-emerald-600">Free</td>
+                  <td className="px-4 sm:px-6 py-4 text-center font-semibold text-gray-500">$63–$159/seat/mo</td>
                 </tr>
               </tbody>
             </table>
@@ -192,14 +261,14 @@ export default function VsLemlistPage() {
       </section>
 
       {/* Why switch */}
-      <section className="bg-gray-50 py-20 px-6">
+      <section className="bg-gray-50 py-14 sm:py-20 px-4 sm:px-6">
         <div className="max-w-5xl mx-auto">
-          <div className="text-center mb-12">
-            <h2 className="text-3xl font-extrabold text-gray-900 tracking-tight mb-3">Why teams switch to OutreachAI</h2>
+          <div className="text-center mb-8 sm:mb-12">
+            <h2 className="text-2xl sm:text-3xl font-extrabold text-gray-900 tracking-tight mb-3">Why teams switch to OutreachAI</h2>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6 md:gap-8">
             {whySwitchCards.map((card) => (
-              <div key={card.title} className="bg-white rounded-2xl border border-gray-200 p-8 shadow-sm hover:shadow-md transition-shadow">
+              <div key={card.title} className="bg-white rounded-2xl border border-gray-200 p-5 sm:p-8 shadow-sm hover:shadow-md transition-shadow">
                 <div className="text-3xl mb-4">{card.icon}</div>
                 <h3 className="text-lg font-bold text-gray-900 mb-4">{card.title}</h3>
                 <ul className="space-y-2">
@@ -217,14 +286,14 @@ export default function VsLemlistPage() {
       </section>
 
       {/* Testimonials */}
-      <section className="py-20 px-6 bg-white">
+      <section className="py-14 sm:py-20 px-4 sm:px-6 bg-white">
         <div className="max-w-5xl mx-auto">
-          <div className="text-center mb-12">
-            <h2 className="text-3xl font-extrabold text-gray-900 tracking-tight mb-3">Teams who made the switch</h2>
+          <div className="text-center mb-8 sm:mb-12">
+            <h2 className="text-2xl sm:text-3xl font-extrabold text-gray-900 tracking-tight mb-3">Teams who made the switch</h2>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6 md:gap-8">
             {testimonials.map((t) => (
-              <div key={t.name} className="bg-gray-50 rounded-2xl p-8 border border-gray-100">
+              <div key={t.name} className="bg-gray-50 rounded-2xl p-5 sm:p-8 border border-gray-100">
                 <div className="flex gap-1 mb-4">
                   {Array.from({ length: 5 }).map((_, i) => (
                     <Star key={i} className="w-4 h-4 fill-amber-400 text-amber-400" />
@@ -246,14 +315,31 @@ export default function VsLemlistPage() {
         </div>
       </section>
 
+      {/* FAQ */}
+      <section className="py-14 sm:py-20 px-4 sm:px-6 bg-gray-50 border-t border-gray-100">
+        <div className="max-w-3xl mx-auto">
+          <div className="text-center mb-8 sm:mb-12">
+            <h2 className="text-2xl sm:text-3xl font-extrabold text-gray-900 tracking-tight mb-3">OutreachAI vs Lemlist — FAQ</h2>
+          </div>
+          <div className="space-y-4">
+            {faqs.map(({ q, a }) => (
+              <div key={q} className="bg-white rounded-2xl border border-gray-200 p-5 sm:p-6">
+                <h3 className="text-base font-bold text-gray-900 mb-2">{q}</h3>
+                <p className="text-sm text-gray-600 leading-relaxed">{a}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
       {/* CTA */}
-      <section className="bg-gray-950 py-24 px-6 text-center">
+      <section className="bg-gray-950 py-16 sm:py-24 px-4 sm:px-6 text-center">
         <div className="max-w-2xl mx-auto">
-          <h2 className="text-4xl font-extrabold text-white tracking-tight mb-4">Ready to switch?</h2>
-          <p className="text-gray-400 text-lg mb-8">Import your Lemlist sequences in minutes.</p>
+          <h2 className="text-2xl sm:text-4xl font-extrabold text-white tracking-tight mb-4">Ready to switch?</h2>
+          <p className="text-gray-400 text-base sm:text-lg mb-8">Import your Lemlist sequences in minutes.</p>
           <Link
             href="/signup"
-            className="inline-flex items-center gap-2 bg-gradient-to-r from-blue-500 to-violet-600 hover:from-blue-600 hover:to-violet-700 text-white font-bold px-10 py-4 rounded-xl transition-all shadow-lg shadow-blue-500/25 text-lg"
+            className="inline-flex items-center justify-center gap-2 w-full sm:w-auto min-h-[48px] bg-gradient-to-r from-blue-500 to-violet-600 hover:from-blue-600 hover:to-violet-700 text-white font-bold px-8 sm:px-10 py-4 rounded-xl transition-all shadow-lg shadow-blue-500/25 text-base sm:text-lg"
           >
             Create free account
             <ArrowRight className="w-5 h-5" />
@@ -264,11 +350,14 @@ export default function VsLemlistPage() {
 
       {/* Footer */}
       <footer className="bg-black border-t border-white/5 py-8">
-        <div className="max-w-7xl mx-auto px-6 flex flex-col md:flex-row items-center justify-between gap-4">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 flex flex-col md:flex-row items-center justify-between gap-4">
           <p className="text-xs text-gray-600">© 2026 OutreachAI.in · Made with love in India</p>
-          <div className="flex items-center gap-6 text-xs text-gray-500">
+          <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-gray-500">
             <Link href="/vs/hubspot" className="hover:text-gray-300 transition-colors">vs HubSpot</Link>
-            <Link href="/changelog" className="hover:text-gray-300 transition-colors">Changelog</Link>
+            <Link href="/vs/instantly" className="hover:text-gray-300 transition-colors">vs Instantly</Link>
+            <Link href="/vs/apollo" className="hover:text-gray-300 transition-colors">vs Apollo</Link>
+            <Link href="/vs/saleshandy" className="hover:text-gray-300 transition-colors">vs Saleshandy</Link>
+            <Link href="/vs/webengage" className="hover:text-gray-300 transition-colors">vs WebEngage</Link>
             <Link href="/privacy" className="hover:text-gray-300 transition-colors">Privacy</Link>
             <Link href="/terms" className="hover:text-gray-300 transition-colors">Terms</Link>
           </div>

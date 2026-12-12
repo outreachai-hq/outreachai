@@ -1,8 +1,64 @@
+import type { Metadata } from 'next'
+import Link from 'next/link'
+
+export const metadata: Metadata = {
+  title: 'Terms of Service',
+  description: 'OutreachAI Terms of Service — acceptable use, LinkedIn compliance, BYOK AI keys, MCP server access, and governing law.',
+  alternates: { canonical: '/terms' },
+  openGraph: {
+    type: 'website',
+    url: 'https://outreachai.in/terms',
+    siteName: 'OutreachAI',
+    title: 'Terms of Service | OutreachAI',
+    description: 'Terms governing use of the OutreachAI web dashboard, Chrome extension, email campaign tools, and MCP server.',
+    images: [{ url: '/og-image.png', width: 1200, height: 630, alt: 'OutreachAI Terms of Service' }],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: 'Terms of Service | OutreachAI',
+    description: 'Terms governing use of OutreachAI — acceptable use, LinkedIn compliance, BYOK AI keys, and MCP server.',
+    images: ['/og-image.png'],
+  },
+}
+
+const termsJsonLd = {
+  '@context': 'https://schema.org',
+  '@type': 'BreadcrumbList',
+  itemListElement: [
+    { '@type': 'ListItem', position: 1, name: 'Home', item: 'https://outreachai.in' },
+    { '@type': 'ListItem', position: 2, name: 'Terms of Service', item: 'https://outreachai.in/terms' },
+  ],
+}
+
 export default function TermsPage() {
   return (
-    <div className="max-w-3xl mx-auto px-6 py-16 font-sans text-gray-800">
-      <h1 className="text-3xl font-bold mb-2">Terms of Service</h1>
-      <p className="text-sm text-gray-500 mb-10">Last updated: June 21, 2026</p>
+    <div className="min-h-screen bg-white font-sans antialiased overflow-x-clip">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(termsJsonLd) }}
+      />
+      <nav className="sticky top-0 z-50 bg-white/90 backdrop-blur border-b border-gray-100">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2">
+          <Link href="/" className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center justify-center w-8 h-8 rounded-lg shadow-sm" style={{ backgroundColor: '#0A66C2' }}>
+              <span className="text-white font-black text-[13px] leading-none" style={{ fontFamily: 'Georgia, serif' }}>in</span>
+            </div>
+            <span className="text-base sm:text-lg font-extrabold text-gray-900 tracking-tight">
+              OutReachAI<span style={{ color: '#0A66C2' }}>.in</span>
+            </span>
+          </Link>
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <Link href="/login" className="inline-flex items-center min-h-[40px] text-xs sm:text-sm font-medium text-gray-600 hover:text-gray-900 px-2.5 sm:px-3 py-2 whitespace-nowrap">Log in</Link>
+            <Link href="/signup" className="inline-flex items-center justify-center min-h-[40px] text-xs sm:text-sm font-semibold text-white bg-gradient-to-r from-blue-600 to-violet-600 px-3 sm:px-4 py-2 rounded-lg shadow-sm whitespace-nowrap">
+              Start free
+            </Link>
+          </div>
+        </div>
+      </nav>
+
+      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-10 sm:py-16 text-gray-800 break-words">
+        <h1 className="text-2xl sm:text-3xl font-bold mb-2">Terms of Service</h1>
+        <p className="text-sm text-gray-500 mb-8 sm:mb-10">Last updated: June 21, 2026</p>
 
       <section className="mb-8">
         <h2 className="text-xl font-semibold mb-3">1. Acceptance of Terms</h2>
@@ -79,8 +135,9 @@ export default function TermsPage() {
 
       <section className="mb-8">
         <h2 className="text-xl font-semibold mb-3">13. Contact</h2>
-        <p className="leading-relaxed">Questions about these Terms? Email us at <a href="mailto:outreachai.in@gmail.com" className="text-blue-600 underline">outreachai.in@gmail.com</a>.</p>
+        <p className="leading-relaxed">Questions about these Terms? Email us at <a href="mailto:outreachai.in@gmail.com" className="text-blue-600 underline break-all">outreachai.in@gmail.com</a>.</p>
       </section>
+      </div>
     </div>
   )
 }

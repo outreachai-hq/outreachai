@@ -101,7 +101,7 @@ function AddAccountModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-      <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl w-full max-w-md mx-4 p-6">
+      <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl w-full max-w-md mx-4 max-h-[90dvh] overflow-y-auto p-5 sm:p-6">
         <div className="flex items-center justify-between mb-5">
           <h2 className="text-base font-semibold text-gray-900 dark:text-white">Add Account to Warmup</h2>
           <button onClick={onClose} className="p-1.5 text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg">
@@ -220,7 +220,7 @@ export default function WarmupPage() {
   }
 
   if (status === 'loading' || loading) {
-    return <div className="p-8 text-center text-gray-400 text-sm">Loading warmup accounts…</div>
+    return <div className="p-4 md:p-8 text-center text-gray-400 text-sm">Loading warmup accounts…</div>
   }
 
   return (
@@ -232,9 +232,9 @@ export default function WarmupPage() {
         />
       )}
 
-      <div className="p-8">
+      <div className="p-4 md:p-8">
         {/* Header */}
-        <div className="flex items-center justify-between mb-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
           <div>
             <h1 className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
               <Flame className="w-6 h-6 text-orange-500" />
@@ -244,25 +244,27 @@ export default function WarmupPage() {
               Build domain reputation before sending cold outreach.
             </p>
           </div>
-          <button
-            onClick={() => setShowModal(true)}
-            className="inline-flex items-center gap-2 bg-orange-500 hover:bg-orange-600 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-colors"
-          >
-            <Plus className="w-4 h-4" />
-            Add Account
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => setShowModal(true)}
+              className="inline-flex items-center gap-2 bg-orange-500 hover:bg-orange-600 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-colors"
+            >
+              <Plus className="w-4 h-4" />
+              Add Account
+            </button>
+          </div>
         </div>
 
         {/* Stats row */}
         {stats && (
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4 mb-6 sm:mb-8">
             {[
               { label: 'Accounts Warming', value: stats.activeCount },
               { label: 'Total Sent', value: stats.totalSent },
               { label: 'Total Received', value: stats.totalReceived },
               { label: 'Total Replied', value: stats.totalReplied },
             ].map(({ label, value }) => (
-              <div key={label} className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 px-5 py-4">
+              <div key={label} className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 px-4 sm:px-5 py-3.5 sm:py-4">
                 <p className="text-2xl font-bold text-gray-900 dark:text-white">{value}</p>
                 <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">{label}</p>
               </div>
@@ -272,7 +274,7 @@ export default function WarmupPage() {
 
         {/* Account cards */}
         {accounts.length === 0 ? (
-          <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 py-20 text-center">
+          <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 py-16 sm:py-20 px-4 text-center">
             <Flame className="w-12 h-12 text-gray-200 mx-auto mb-4" />
             <p className="text-sm font-medium text-gray-500 dark:text-gray-400">
               No accounts warming up. Add one to start building your sender reputation.
