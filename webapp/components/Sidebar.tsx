@@ -12,7 +12,7 @@ import {
   BarChart2, Shield, Flame, Activity,
   Settings, LogOut, Download, UserSearch, Bug, Newspaper, ShieldCheck,
   TrendingUp, Zap, Building2, GitBranch, Phone, ListChecks,
-  FileText, Mail, CalendarClock, Sparkles,
+  FileText, Mail, CalendarClock, CalendarDays, Sparkles,
 } from 'lucide-react'
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -30,6 +30,7 @@ interface NavItemDef {
 // ── Nav structure ─────────────────────────────────────────────────────────────
 const NAV_TOP: NavItemDef[] = [
   { href: '/dashboard', label: 'Home', icon: Home },
+  { href: '/booked', label: 'Booked Agent', icon: CalendarDays, badge: { kind: 'live' } },
   { href: '/agent', label: 'OutReach Agent', icon: Bot, badge: { kind: 'beta' } },
 ]
 

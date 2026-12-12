@@ -97,7 +97,7 @@ const whySwitchCards = [
     icon: '🤖',
     title: 'AI that works with your API key',
     items: [
-      'Bring your own Anthropic or OpenAI key',
+      'Bring your own Anthropic, OpenAI or Gemini key',
       'AI-generated personalised openers per lead',
       'AI inbox reply suggestions',
       'AI auto-classify inbound replies',

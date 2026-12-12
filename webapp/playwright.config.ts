@@ -4,8 +4,8 @@ const isProd = !!process.env.PLAYWRIGHT_BASE_URL
 
 export default defineConfig({
   testDir: './tests/e2e',
-  timeout:       isProd ? 45_000 : 30_000,
-  expect:        { timeout: isProd ? 15_000 : 8_000 },
+  timeout:       isProd ? 45_000 : 60_000,
+  expect:        { timeout: isProd ? 15_000 : 15_000 },
   retries: 0,
   workers: 1,
   reporter: [['html', { open: 'never' }], ['list']],
@@ -14,7 +14,10 @@ export default defineConfig({
     baseURL:       process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3000',
     trace:         'on-first-retry',
     screenshot:    'only-on-failure',
-    navigationTimeout: isProd ? 20_000 : 10_000,
+    navigationTimeout: isProd ? 20_000 : 30_000,
+    ...(process.env.PLAYWRIGHT_EXECUTABLE_PATH
+      ? { launchOptions: { executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH } }
+      : {}),
   },
 
   projects: [

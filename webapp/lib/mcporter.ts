@@ -37,6 +37,9 @@ function sanitizePsQuery(query: string): string {
 }
 
 export async function runMcporter(command: string): Promise<string> {
+  if (process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL)) {
+    throw new Error('Local mcporter CLI is disabled in production')
+  }
   try {
     const { stdout, stderr } = await execAsync(command, {
       timeout: 30_000,

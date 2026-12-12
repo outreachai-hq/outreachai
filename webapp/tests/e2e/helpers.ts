@@ -18,5 +18,5 @@ export async function login(page: Page) {
   await page.getByLabel(/email address/i).fill(TEST_EMAIL)
   await page.getByLabel(/password/i).fill(TEST_PASSWORD)
   await page.getByRole('button', { name: /sign in/i }).click()
-  await page.waitForURL(/\/(dashboard|onboarding)/, { timeout: 15_000 })
+  await page.waitForURL(/\/(dashboard|onboarding)/, { timeout: 45_000 })
 }

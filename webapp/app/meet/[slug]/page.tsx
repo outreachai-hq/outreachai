@@ -136,7 +136,11 @@ export default function MeetSlugPage() {
     setFormError(null)
 
     try {
-      const r = await fetch(`/api/meetings/${slug}/book`, {
+      const rToken =
+        typeof window !== 'undefined'
+          ? new URLSearchParams(window.location.search).get('r')
+          : null
+      const res = await fetch(`/api/meetings/${slug}/book`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -144,14 +148,15 @@ export default function MeetSlugPage() {
           guestName: guestName.trim(),
           guestEmail: guestEmail.trim(),
           notes: notes.trim() || undefined,
+          ...(rToken && { r: rToken }),
         }),
       })
-      if (!r.ok) {
-        const d = await r.json()
+      if (!res.ok) {
+        const d = await res.json()
         setFormError(d.error ?? 'Failed to book. Please try again.')
         return
       }
-      const d = await r.json()
+      const d = await res.json()
       setConfirmedBooking(d.booking)
       setStep('confirmed')
     } catch {

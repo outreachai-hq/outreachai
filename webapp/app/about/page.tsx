@@ -105,7 +105,7 @@ export default function AboutPage() {
             <ul className="space-y-3">
               <li className="flex items-start gap-3">
                 <span className="text-blue-600 font-bold mt-0.5">→</span>
-                <span><strong>BYOK (Bring Your Own Key)</strong> — We never mark up AI costs. You pay Anthropic or OpenAI directly.</span>
+                <span><strong>BYOK (Bring Your Own Key)</strong> — We never mark up AI costs. You pay Anthropic, OpenAI or Google (Gemini) directly.</span>
               </li>
               <li className="flex items-start gap-3">
                 <span className="text-blue-600 font-bold mt-0.5">→</span>

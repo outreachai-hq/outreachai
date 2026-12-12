@@ -58,7 +58,7 @@ export default function TermsPage() {
 
       <div className="max-w-3xl mx-auto px-4 sm:px-6 py-10 sm:py-16 text-gray-800 break-words">
         <h1 className="text-2xl sm:text-3xl font-bold mb-2">Terms of Service</h1>
-        <p className="text-sm text-gray-500 mb-8 sm:mb-10">Last updated: June 21, 2026</p>
+        <p className="text-sm text-gray-500 mb-8 sm:mb-10">Last updated: December 12, 2026</p>
 
       <section className="mb-8">
         <h2 className="text-xl font-semibold mb-3">1. Acceptance of Terms</h2>
@@ -101,6 +101,15 @@ export default function TermsPage() {
       <section className="mb-8">
         <h2 className="text-xl font-semibold mb-3">6. AI and API Keys</h2>
         <p className="leading-relaxed">The Service supports &ldquo;bring your own key&rdquo; (BYOK) for AI providers (Anthropic, OpenAI, Google). Your API keys are stored encrypted on our servers solely to power AI features on your behalf. You are responsible for your API usage and associated costs with third-party AI providers.</p>
+      </section>
+
+      <section className="mb-8">
+        <h2 className="text-xl font-semibold mb-3">6A. Booked Agent Outcome Pricing, Credits &amp; Disputes</h2>
+        <ul className="list-disc pl-6 space-y-2 leading-relaxed">
+          <li><strong>Outcome-based pricing:</strong> When using the Booked AI Sales Agent, charges are deducted from your prepaid credit balance strictly on verified milestones: <strong>$0.05</strong> per qualified lead with a verified non-predicted email, <strong>$2.00</strong> per high-confidence positive reply, and <strong>$25.00</strong> per meeting confirmed for 48 hours after its scheduled end time.</li>
+          <li><strong>Disputes &amp; no-shows:</strong> You may report a prospect no-show or dispute an outcome within 7 days of the charge directly in the Booked Agent Outcomes ledger for an immediate credit balance refund.</li>
+          <li><strong>Sending compliance:</strong> You are responsible for accurate company mailing address details and ensuring your offer brief contains truthful, verifiable claims. All automated emails include one-click RFC 8058 unsubscribe headers.</li>
+        </ul>
       </section>
 
       <section className="mb-8">

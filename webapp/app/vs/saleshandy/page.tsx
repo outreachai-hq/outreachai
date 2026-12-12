@@ -73,7 +73,7 @@ const whySwitchCards = [
   {
     icon: '🇮🇳',
     title: 'Built for Indian sales teams',
-    items: ['Free during beta — no per-seat fees', 'Unlimited email accounts included', 'AI with your own Anthropic/OpenAI key', 'Support during IST hours', 'No INR/USD conversion headaches', 'LinkedIn-safe automation'],
+    items: ['Free during beta — no per-seat fees', 'Unlimited email accounts included', 'AI with your own Anthropic, OpenAI or Gemini key', 'Support during IST hours', 'No INR/USD conversion headaches', 'LinkedIn-safe automation'],
   },
 ]
 

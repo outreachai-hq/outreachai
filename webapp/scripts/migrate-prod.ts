@@ -18,7 +18,12 @@ import path from 'path'
 import crypto from 'crypto'
 import { PrismaClient } from '@prisma/client'
 
-const prisma = new PrismaClient()
+// Prefer direct (non-pooled) Neon URL for schema DDL when configured;
+// fall back to DATABASE_URL for local/single-connection setups.
+const migrationUrl = process.env.DIRECT_URL || process.env.DATABASE_URL
+const prisma = migrationUrl
+  ? new PrismaClient({ datasources: { db: { url: migrationUrl } } })
+  : new PrismaClient()
 
 // PG error codes that mean "this object already exists — skip it"
 const ALREADY_EXISTS_CODES = new Set([

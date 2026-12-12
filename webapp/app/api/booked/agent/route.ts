@@ -1,0 +1,287 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { getUserId } from '@/lib/getUserId'
+import { prisma } from '@/lib/prisma'
+import { PRICE_CENTS } from '@/lib/billing'
+import { checkEmailAccountHealth } from '@/lib/booked/healthCheck'
+import { pollAllConfiguredImapAccounts } from '@/lib/booked/replyPoller'
+import { isBookedEnabled, tickAgent } from '@/lib/booked/runner'
+
+const FUNNEL_STEPS = [
+  'research',
+  'draft',
+  'awaiting_approval',
+  'send',
+  'waiting_reply',
+  'classifying',
+  'handling_objection',
+  'booking',
+  'meeting_proposed',
+  'meeting_verified',
+  'closed',
+  'failed',
+] as const
+
+export async function GET(req: NextRequest) {
+  const userId = await getUserId(req)
+  if (!userId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const [user, agent, emailAccounts, meetingPages, pendingDraftsCount, outcomes] =
+    await Promise.all([
+      prisma.user.findUnique({
+        where: { id: userId },
+        select: { creditBalanceCents: true, bookedEnabled: true },
+      }),
+      prisma.bookedAgent.findFirst({
+        where: { userId },
+        orderBy: { createdAt: 'desc' },
+      }),
+      prisma.emailAccount.findMany({
+        where: { userId },
+        select: { id: true, name: true, email: true, provider: true, imapHost: true, warmupActive: true },
+        orderBy: { createdAt: 'asc' },
+      }),
+      prisma.meetingPage.findMany({
+        where: { userId, active: true },
+        select: { id: true, slug: true, title: true, duration: true },
+        orderBy: { createdAt: 'asc' },
+      }),
+      prisma.draftMessage.count({
+        where: { userId, status: 'pending', agentRunId: { not: null } },
+      }),
+      prisma.outcome.findMany({
+        where: { userId },
+        orderBy: { createdAt: 'desc' },
+        take: 40,
+        include: {
+          agentRun: {
+            select: {
+              id: true,
+              currentStep: true,
+              bookingId: true,
+              meetingVerified: true,
+              meetingTime: true,
+              lead: { select: { firstName: true, lastName: true, company: true, email: true } },
+            },
+          },
+        },
+      }),
+    ])
+
+  const stepCounts: Record<string, number> = {}
+  for (const s of FUNNEL_STEPS) stepCounts[s] = 0
+
+  if (agent) {
+    const grouped = await prisma.agentRun.groupBy({
+      by: ['currentStep'],
+      where: { agentId: agent.id },
+      _count: { _all: true },
+    })
+    for (const row of grouped) {
+      stepCounts[row.currentStep] = row._count._all
+    }
+  }
+
+  const spendByType = {
+    lead_researched: 0,
+    positive_reply: 0,
+    meeting_verified: 0,
+  }
+  for (const out of outcomes) {
+    if (out.status === 'charged' && out.type in spendByType) {
+      spendByType[out.type as keyof typeof spendByType] += out.amountCents
+    }
+  }
+
+  const lastTickAgeMs = agent?.lastTickAt ? Date.now() - agent.lastTickAt.getTime() : null
+  const staleHeartbeat =
+    agent?.status === 'running' && lastTickAgeMs !== null && lastTickAgeMs > 20 * 60 * 1000
+
+  return NextResponse.json({
+    killed: !isBookedEnabled(),
+    balanceCents: user?.creditBalanceCents ?? 0,
+    bookedEnabled: user?.bookedEnabled ?? false,
+    agent,
+    emailAccounts,
+    meetingPages,
+    pendingDraftsCount,
+    funnel: stepCounts,
+    spendByType,
+    outcomes,
+    heartbeat: {
+      lastTickAt: agent?.lastTickAt?.toISOString() ?? null,
+      stale: staleHeartbeat,
+    },
+  })
+}
+
+export async function POST(req: NextRequest) {
+  const userId = await getUserId(req)
+  if (!userId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const body = await req.json().catch(() => ({}))
+  const targetRole = typeof body.targetRole === 'string' ? body.targetRole.trim() : ''
+  const targetRegion = typeof body.targetRegion === 'string' ? body.targetRegion.trim() : ''
+  const targetKeywords = Array.isArray(body.targetKeywords)
+    ? body.targetKeywords.map((k: unknown) => String(k).trim()).filter(Boolean).slice(0, 12)
+    : typeof body.targetKeywords === 'string'
+      ? body.targetKeywords.split(',').map((k: string) => k.trim()).filter(Boolean).slice(0, 12)
+      : []
+
+  if (targetRole.length < 2 || targetRegion.length < 2) {
+    return NextResponse.json(
+      { error: 'Target role and target region are required' },
+      { status: 400 },
+    )
+  }
+
+  const mode = body.mode === 'autopilot' ? 'autopilot' : 'approve'
+  const minScore = Math.min(100, Math.max(0, Number(body.minScore) || 55))
+  const dailyNewLeads = Math.min(50, Math.max(1, Number(body.dailyNewLeads) || 20))
+  const monthlyBudgetCents =
+    body.monthlyBudgetCents === null || body.monthlyBudgetCents === '' || body.monthlyBudgetCents === undefined
+      ? null
+      : Math.max(100, Number(body.monthlyBudgetCents))
+  const emailAccountId = typeof body.emailAccountId === 'string' && body.emailAccountId ? body.emailAccountId : null
+  const meetingPageId = typeof body.meetingPageId === 'string' && body.meetingPageId ? body.meetingPageId : null
+  const offerBrief = typeof body.offerBrief === 'string' ? body.offerBrief.trim().slice(0, 3000) : ''
+  const companyAddress = typeof body.companyAddress === 'string' ? body.companyAddress.trim().slice(0, 300) || null : null
+  const timezone = typeof body.timezone === 'string' && body.timezone.trim() ? body.timezone.trim() : 'Asia/Kolkata'
+  const autoWinDeal = Boolean(body.autoWinDeal)
+  const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : 'Sales Agent'
+  const launch = Boolean(body.launch)
+
+  let deliverabilityWarnings: string[] = []
+  if (launch) {
+    if (!emailAccountId) {
+      return NextResponse.json({ error: 'Select a sending email account before launching' }, { status: 400 })
+    }
+    if (!meetingPageId) {
+      return NextResponse.json({ error: 'Select a booking meeting page before launching' }, { status: 400 })
+    }
+    if (offerBrief.length < 15) {
+      return NextResponse.json(
+        { error: 'Provide an Offer Brief (15+ chars) so AI outreach stays factually grounded' },
+        { status: 400 },
+      )
+    }
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { creditBalanceCents: true },
+    })
+    if ((user?.creditBalanceCents ?? 0) < PRICE_CENTS.lead_researched) {
+      return NextResponse.json(
+        { error: 'Add credits in Billing & Credits before launching your Booked Agent' },
+        { status: 402 },
+      )
+    }
+    let health: Awaited<ReturnType<typeof checkEmailAccountHealth>> = null
+    try {
+      health = await checkEmailAccountHealth({ accountId: emailAccountId, userId, testConnections: false })
+    } catch {
+      health = null
+    }
+    if (health) {
+      deliverabilityWarnings = health.warnings
+      const strictGate = process.env.BOOKED_STRICT_DELIVERABILITY === 'true'
+      if (strictGate && (!health.spf || !health.dkim || !health.dmarc || !health.warmupReady)) {
+        return NextResponse.json(
+          {
+            error: `Deliverability prerequisites not met: ${health.warnings.join('; ')}`,
+            health,
+          },
+          { status: 400 },
+        )
+      }
+    }
+  }
+
+  const existing = await prisma.bookedAgent.findFirst({
+    where: { userId },
+    orderBy: { createdAt: 'desc' },
+    select: { id: true, status: true },
+  })
+
+  const data = {
+    name,
+    targetRole,
+    targetRegion,
+    targetKeywords,
+    emailAccountId,
+    meetingPageId,
+    mode,
+    minScore,
+    dailyNewLeads,
+    monthlyBudgetCents,
+    offerBrief,
+    companyAddress,
+    timezone,
+    autoWinDeal,
+    ...(launch ? { status: 'running', pausedReason: null } : {}),
+  }
+
+  const agent = existing
+    ? await prisma.bookedAgent.update({ where: { id: existing.id }, data })
+    : await prisma.bookedAgent.create({ data: { userId, status: launch ? 'running' : 'idle', ...data } })
+
+  return NextResponse.json({ agent, deliverabilityWarnings })
+}
+
+export async function PATCH(req: NextRequest) {
+  const userId = await getUserId(req)
+  if (!userId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const agent = await prisma.bookedAgent.findFirst({
+    where: { userId },
+    orderBy: { createdAt: 'desc' },
+  })
+  if (!agent) {
+    return NextResponse.json({ error: 'No Booked Agent configured yet' }, { status: 404 })
+  }
+
+  const body = await req.json().catch(() => ({}))
+  const action = typeof body.action === 'string' ? body.action : null
+
+  if (action === 'pause') {
+    const updated = await prisma.bookedAgent.update({
+      where: { id: agent.id },
+      data: { status: 'paused', pausedReason: 'Paused by user' },
+    })
+    return NextResponse.json({ agent: updated })
+  }
+
+  if (action === 'start' || action === 'resume') {
+    if (!agent.emailAccountId || !agent.meetingPageId) {
+      return NextResponse.json(
+        { error: 'Configure a sending email account and meeting page first' },
+        { status: 400 },
+      )
+    }
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { creditBalanceCents: true },
+    })
+    if ((user?.creditBalanceCents ?? 0) < PRICE_CENTS.lead_researched) {
+      return NextResponse.json(
+        { error: 'Insufficient credits. Top up in Billing & Credits before resuming.' },
+        { status: 402 },
+      )
+    }
+    const updated = await prisma.bookedAgent.update({
+      where: { id: agent.id },
+      data: { status: 'running', pausedReason: null },
+    })
+    return NextResponse.json({ agent: updated })
+  }
+
+  if (action === 'run_now') {
+    if (!isBookedEnabled()) {
+      return NextResponse.json({ error: 'Booked service is globally paused (BOOKED_ENABLED=false)' }, { status: 503 })
+    }
+    const imapPoll = await pollAllConfiguredImapAccounts(userId).catch(() => [])
+    const tick = await tickAgent(agent.id, Date.now() + 25_000)
+    const freshAgent = await prisma.bookedAgent.findUnique({ where: { id: agent.id } })
+    return NextResponse.json({ ok: true, imapPoll, tick, agent: freshAgent })
+  }
+
+  return NextResponse.json({ error: 'Unsupported PATCH action' }, { status: 400 })
+}

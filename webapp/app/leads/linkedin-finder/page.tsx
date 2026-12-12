@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
@@ -10,6 +10,8 @@ import {
 } from 'lucide-react'
 import { useConfirm } from '@/components/ConfirmDialogProvider'
 import { useToast } from '@/components/ToastProvider'
+import { buildQueryShards } from '@/lib/prospectShards'
+import { cn } from '@/lib/cn'
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -41,6 +43,21 @@ interface SearchStats {
   hot: number
   warm: number
   cold: number
+}
+
+// Server caps one request at 100; 50 keeps each call well inside the 60s
+// function budget (Exa ~5s + one batched DB write).
+const BATCH_SIZE = 50
+const MAX_TARGET = 500
+// Stop early when this many shards in a row add nothing new.
+const MAX_EMPTY_SHARDS = 3
+
+interface SearchProgress {
+  batch: number
+  totalBatches: number
+  saved: number
+  target: number
+  shard: string
 }
 
 interface SearchResponse {
@@ -113,6 +130,8 @@ export default function LinkedInFinderPage() {
   const [results, setResults] = useState<SearchResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [enrichingAll, setEnrichingAll] = useState(false)
+  const [progress, setProgress] = useState<SearchProgress | null>(null)
+  const stopRef = useRef(false)
 
   // Restore saved Auto-Prospect leads when returning to this page
   useEffect(() => {
@@ -125,7 +144,7 @@ export default function LinkedInFinderPage() {
           setResults(data)
         }
       })
-      .catch(() => {})
+      .catch(() => { })
     return () => { active = false }
   }, [status])
 
@@ -136,35 +155,86 @@ export default function LinkedInFinderPage() {
 
   async function handleSearch(e: React.FormEvent) {
     e.preventDefault()
+    const target = Math.min(MAX_TARGET, Math.max(1, Math.floor(limit) || 1))
+    const targetKeywords = keywords.split(',').map(k => k.trim()).filter(Boolean)
+    // Exa has no pagination, so each extra batch uses a different query shard
+    // (city / role synonym / company angle) to reach new profiles.
+    const shards = buildQueryShards(targetRole, targetRegion)
+    const totalBatches = Math.min(shards.length, Math.ceil(target / BATCH_SIZE) + 4)
+
+    stopRef.current = false
     setLoading(true)
     setError(null)
     setResults(null)
 
+    let acc: SearchResponse | null = null
+    let emptyStreak = 0
+
     try {
-      const res = await fetch('/api/leads/auto-prospect', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          targetRole,
-          targetRegion,
-          targetKeywords: keywords.split(',').map(k => k.trim()).filter(Boolean),
-          source,
-          limit,
-        }),
-      })
+      for (let i = 0; i < totalBatches; i++) {
+        const saved = acc?.stats.saved ?? 0
+        if (stopRef.current || saved >= target) break
+        setProgress({ batch: i + 1, totalBatches, saved, target, shard: shards[i] })
 
-      const data: SearchResponse = await res.json()
+        const res = await fetch('/api/leads/auto-prospect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            targetRole,
+            targetRegion,
+            targetKeywords,
+            source,
+            limit: Math.min(BATCH_SIZE, target - saved),
+            shard: shards[i],
+          }),
+        })
+        const data: SearchResponse = await res.json().catch(() => ({ error: `Search failed (${res.status})` }) as SearchResponse)
 
-      if (!res.ok) {
-        setError(data.error || `Search failed (${res.status})`)
-        return
+        if (!res.ok) {
+          // Keep whatever earlier batches saved; just report why we stopped.
+          setError(acc
+            ? `Stopped after ${acc.stats.saved} leads: ${data.error || `batch ${i + 1} failed (${res.status})`}`
+            : data.error || `Search failed (${res.status})`)
+          break
+        }
+
+        const prev: SearchResponse | null = acc
+        const merged: SearchResponse = prev
+          ? {
+            ...data,
+            leads: [...prev.leads, ...data.leads].sort((a, b) => b.score - a.score),
+            stats: {
+              total: prev.stats.total + data.stats.total,
+              saved: prev.stats.saved + data.stats.saved,
+              duplicates: prev.stats.duplicates + data.stats.duplicates,
+              hot: prev.stats.hot + data.stats.hot,
+              warm: prev.stats.warm + data.stats.warm,
+              cold: prev.stats.cold + data.stats.cold,
+            },
+          }
+          : data
+        merged.message = `Found ${merged.stats.total} profiles across ${i + 1} ${i === 0 ? 'search' : 'searches'}, saved ${merged.stats.saved} new leads.`
+        acc = merged
+        setResults(merged)
+
+        emptyStreak = data.stats.saved === 0 ? emptyStreak + 1 : 0
+        if (emptyStreak >= MAX_EMPTY_SHARDS) break
       }
 
-      setResults(data)
+      if (acc && acc.stats.saved < target && !stopRef.current) {
+        const finalAcc: SearchResponse = acc
+        setResults({
+          ...finalAcc,
+          message: `${finalAcc.message} Search variations exhausted before reaching ${target} — try broader keywords or another region for more.`,
+        })
+      }
     } catch {
-      setError('Network error — make sure the dev server is running.')
+      setError(acc
+        ? `Network error after ${acc.stats.saved} leads were saved.`
+        : 'Network error — make sure the dev server is running.')
     } finally {
       setLoading(false)
+      setProgress(null)
     }
   }
 
@@ -195,18 +265,18 @@ export default function LinkedInFinderPage() {
             leads: prev.leads.map(l =>
               l.id === leadId
                 ? {
-                    ...l,
-                    email: data.lead.email,
-                    phone: data.lead.phone,
-                    websiteUrl: data.lead.enrichment?.websiteUrl ?? null,
-                    emailType: data.lead.enrichment?.emailType ?? null,
-                    isPredicted: data.lead.enrichment?.isPredicted ?? false,
-                    enrichmentSource: data.lead.enrichment?.source ?? null,
-                    allEmailsFound: data.lead.enrichment?.allEmailsFound ?? [],
-                    allPhonesFound: data.lead.enrichment?.allPhonesFound ?? [],
-                    enriching: false,
-                    enriched: true,
-                  }
+                  ...l,
+                  email: data.lead.email,
+                  phone: data.lead.phone,
+                  websiteUrl: data.lead.enrichment?.websiteUrl ?? null,
+                  emailType: data.lead.enrichment?.emailType ?? null,
+                  isPredicted: data.lead.enrichment?.isPredicted ?? false,
+                  enrichmentSource: data.lead.enrichment?.source ?? null,
+                  allEmailsFound: data.lead.enrichment?.allEmailsFound ?? [],
+                  allPhonesFound: data.lead.enrichment?.allPhonesFound ?? [],
+                  enriching: false,
+                  enriched: true,
+                }
                 : l
             ),
           }
@@ -363,14 +433,17 @@ export default function LinkedInFinderPage() {
                 <ChevronDown className="absolute right-2 top-2.5 w-4 h-4 text-gray-400 pointer-events-none" />
               </div>
             </div>
-            <div className="w-20">
-              <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                Limit
+            <div className="w-24">
+              <label
+                className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1"
+                title={`Up to ${MAX_TARGET}. Large targets run as several ${BATCH_SIZE}-lead searches.`}
+              >
+                Leads (max {MAX_TARGET})
               </label>
               <input
                 type="number"
                 min={1}
-                max={50}
+                max={MAX_TARGET}
                 value={limit}
                 onChange={e => setLimit(Number(e.target.value))}
                 className="w-full px-2.5 py-2 border border-gray-300 dark:border-gray-700 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 dark:bg-gray-800 dark:text-white text-center"
@@ -382,17 +455,31 @@ export default function LinkedInFinderPage() {
         {/* Action Row */}
         <div className="flex items-center justify-between pt-1 border-t border-gray-100 dark:border-gray-800">
           <p className="text-xs text-gray-400 hidden sm:block">
-            Leads are scored against your ICP criteria and automatically deduplicated.
+            {progress
+              ? `Batch ${progress.batch}/${progress.totalBatches}${progress.shard ? ` · “${progress.shard}”` : ''} — ${progress.saved}/${progress.target} saved`
+              : 'Leads are scored against your ICP criteria and automatically deduplicated.'}
           </p>
+          {loading && (
+            <button
+              type="button"
+              onClick={() => { stopRef.current = true }}
+              className="inline-flex items-center justify-center gap-1.5 border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-200 text-sm font-medium px-4 py-2 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors ml-auto mr-2"
+            >
+              Stop
+            </button>
+          )}
           <button
             type="submit"
             disabled={loading || !targetRole}
-            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-semibold px-5 py-2 rounded-lg transition-colors shadow-sm ml-auto"
+            className={cn(
+              'w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-semibold px-5 py-2 rounded-lg transition-colors shadow-sm',
+              !loading && 'ml-auto',
+            )}
           >
             {loading ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                Searching Leads...
+                {progress ? `Searching… ${progress.saved}/${progress.target}` : 'Searching Leads...'}
               </>
             ) : (
               <>
@@ -545,9 +632,8 @@ export default function LinkedInFinderPage() {
                             </div>
                             <div className="w-24 h-1.5 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden">
                               <div
-                                className={`h-full rounded-full transition-all duration-300 ${
-                                  lead.score >= 70 ? 'bg-red-500' : lead.score >= 40 ? 'bg-amber-500' : 'bg-sky-500'
-                                }`}
+                                className={`h-full rounded-full transition-all duration-300 ${lead.score >= 70 ? 'bg-red-500' : lead.score >= 40 ? 'bg-amber-500' : 'bg-sky-500'
+                                  }`}
                                 style={{ width: `${lead.score}%` }}
                               />
                             </div>

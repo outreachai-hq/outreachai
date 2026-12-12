@@ -58,7 +58,7 @@ export default function PrivacyPage() {
 
       <div className="max-w-3xl mx-auto px-4 sm:px-6 py-10 sm:py-16 text-gray-800 break-words">
         <h1 className="text-2xl sm:text-3xl font-bold mb-2">Privacy Policy</h1>
-        <p className="text-sm text-gray-500 mb-8 sm:mb-10">Last updated: June 21, 2026</p>
+        <p className="text-sm text-gray-500 mb-8 sm:mb-10">Last updated: December 12, 2026</p>
 
       <section className="mb-8">
         <h2 className="text-xl font-semibold mb-3">1. Overview</h2>
@@ -72,7 +72,9 @@ export default function PrivacyPage() {
           <li><strong>LinkedIn prospect data:</strong> Name, headline, company, and LinkedIn URL of contacts you choose to save via the Chrome extension.</li>
           <li><strong>Email credentials:</strong> SMTP/IMAP credentials you optionally connect for outreach campaigns. Passwords are encrypted at rest using AES-256-GCM.</li>
           <li><strong>Usage data:</strong> Campaign activity, sent messages, and reply status for your own analytics dashboard.</li>
-          <li><strong>Extension storage:</strong> Your login token and AI API key are stored locally in your browser via <code>chrome.storage.local</code> and never transmitted to our servers.</li>
+          <li><strong>Web app AI API keys:</strong> If you choose to save an Anthropic, OpenAI, or Google (Gemini) API key in dashboard Settings for server-side AI features, it is encrypted at rest using AES-256-GCM in our database and decrypted per request to call your chosen provider.</li>
+          <li><strong>Billing &amp; ledger records:</strong> Prepaid credit top-ups, outcome charges, and dispute/refund audit entries when using the Booked AI Sales Agent.</li>
+          <li><strong>Extension storage:</strong> In the Chrome extension, your login token and extension AI API key are stored locally in your browser via <code>chrome.storage.local</code> and never transmitted to our servers.</li>
         </ul>
       </section>
 
@@ -92,14 +94,14 @@ export default function PrivacyPage() {
         <ul className="list-disc pl-6 space-y-2 leading-relaxed">
           <li>The extension reads LinkedIn profile pages only when you are actively viewing them.</li>
           <li>No keystrokes, mouse activity, or browsing history is collected.</li>
-          <li>AI personalization calls are made directly from your browser to Anthropic or OpenAI using your own API key — we never see your AI API key on our servers.</li>
+          <li>AI personalization calls triggered inside the Chrome extension are made directly from your browser to Anthropic, OpenAI or Google (Gemini) using your extension-local key.</li>
           <li>Contact data is only synced to your OutReachAI dashboard when you explicitly click <em>&ldquo;Log as Sent&rdquo;</em>.</li>
         </ul>
       </section>
 
       <section className="mb-8">
         <h2 className="text-xl font-semibold mb-3">5. Data Storage & Security</h2>
-        <p className="leading-relaxed">Your data is stored in a PostgreSQL database hosted on Neon (AWS ap-southeast-1). Email passwords are encrypted using AES-256-GCM before storage. We use HTTPS for all data in transit.</p>
+        <p className="leading-relaxed">Your data is stored in a PostgreSQL database hosted on Neon (AWS ap-southeast-1). Email credentials and any web app AI API keys saved in Settings are encrypted using AES-256-GCM before storage. We use HTTPS for all data in transit.</p>
       </section>
 
       <section className="mb-8">
@@ -110,10 +112,12 @@ export default function PrivacyPage() {
       <section className="mb-8">
         <h2 className="text-xl font-semibold mb-3">7. Third-Party Services</h2>
         <ul className="list-disc pl-6 space-y-2 leading-relaxed">
-          <li><strong>Neon</strong> — PostgreSQL database hosting</li>
+          <li><strong>Neon / PostgreSQL</strong> — Primary database hosting</li>
           <li><strong>Vercel</strong> — Application hosting</li>
-          <li><strong>Resend</strong> — Transactional email delivery</li>
-          <li><strong>Anthropic / OpenAI</strong> — AI personalization (via your own API key, client-side only)</li>
+          <li><strong>Stripe</strong> — Payment checkout, prepaid credit packs, and outcome usage metering</li>
+          <li><strong>Exa AI</strong> — Public B2B profile discovery for ICP prospecting</li>
+          <li><strong>Resend</strong> — Transactional email delivery and agent pause alerts</li>
+          <li><strong>Anthropic / OpenAI / Google (Gemini)</strong> — AI draft generation, reply classification, and objection handling (client-side directly from the Chrome extension, or server-side in the web app using your encrypted Settings key or platform configuration)</li>
         </ul>
       </section>
 

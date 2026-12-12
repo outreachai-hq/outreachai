@@ -204,7 +204,7 @@ const faqs = [
   },
   {
     q: 'What AI models do you support?',
-    a: 'Currently Claude (Anthropic) and GPT-4o (OpenAI). You bring your own API key and pay your provider directly — we don\'t mark up AI costs.',
+    a: 'Claude (Anthropic), GPT-4o (OpenAI) and Google Gemini. You bring your own API key and pay your provider directly — we don\'t mark up AI costs.',
   },
   {
     q: 'Can I use this for my whole sales team?',
@@ -824,7 +824,7 @@ export default function LandingPage() {
             {[
               { icon: Globe, title: 'Made for India', desc: 'Priced in INR, built for Indian founders, sales teams, and recruiters. Support in IST hours.' },
               { icon: Shield, title: 'LinkedIn-safe', desc: 'We never automate clicks or bypass LinkedIn controls. Your account stays safe while you scale.' },
-              { icon: TrendingUp, title: 'BYOK AI', desc: 'Bring your own OpenAI or Claude API key. We don\'t charge AI markup — you pay your provider directly.' },
+              { icon: TrendingUp, title: 'BYOK AI', desc: 'Bring your own Claude, OpenAI or Gemini API key. We don\'t charge AI markup — you pay your provider directly.' },
             ].map(({ icon: Icon, title, desc }) => (
               <div key={title} className="text-center p-6">
                 <div className="w-12 h-12 bg-blue-50 rounded-2xl flex items-center justify-center mx-auto mb-4">
