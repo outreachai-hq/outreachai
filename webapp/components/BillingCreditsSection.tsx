@@ -12,7 +12,6 @@ import {
   Globe2,
   AlertTriangle,
 } from 'lucide-react'
-import { CreditCard, ExternalLink, Loader2, RefreshCw, AlertCircle, CheckCircle2 } from 'lucide-react'
 import { cn } from '@/lib/cn'
 
 interface LedgerEntry {
