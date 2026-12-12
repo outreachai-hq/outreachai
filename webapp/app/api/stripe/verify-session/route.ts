@@ -1,0 +1,110 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { auth } from '@/lib/auth'
+import { prisma } from '@/lib/prisma'
+import {
+  ensureCustomer,
+  getStripe,
+  grantTopUpCredits,
+  isStripeConfigured,
+  recordTopUpFromCheckout,
+} from '@/lib/billing'
+
+function planForPackCents(cents: number): string {
+  if (cents >= 25000) return 'scale'
+  if (cents >= 10000) return 'growth'
+  return 'pro'
+}
+
+/**
+ * POST /api/stripe/verify-session
+ * Verifies a completed Stripe Checkout session immediately on redirect back (`?session_id=cs_...`)
+ * so credits & plan appear in <0.5s during live demos even before/without Stripe Webhooks!
+ * 100% idempotent with `/api/stripe/webhook` via unique `stripeCheckoutSessionId`.
+ */
+export async function POST(req: NextRequest) {
+  const session = await auth()
+  if (!session?.user?.id) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+
+  if (!isStripeConfigured()) {
+    return NextResponse.json({ error: 'Stripe not configured' }, { status: 503 })
+  }
+
+  const body = await req.json().catch(() => ({}))
+  const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : ''
+  if (!sessionId || !sessionId.startsWith('cs_')) {
+    return NextResponse.json({ error: 'Valid Stripe sessionId is required' }, { status: 400 })
+  }
+
+  try {
+    const stripe = getStripe()
+    const checkoutSession = await stripe.checkout.sessions.retrieve(sessionId)
+
+    const ownerUserId = checkoutSession.metadata?.userId
+    if (ownerUserId && ownerUserId !== session.user.id) {
+      return NextResponse.json({ error: 'Session belongs to another user' }, { status: 403 })
+    }
+
+    if (checkoutSession.payment_status !== 'paid') {
+      return NextResponse.json(
+        { verified: false, paymentStatus: checkoutSession.payment_status },
+        { status: 200 },
+      )
+    }
+
+    const amountCents =
+      typeof checkoutSession.amount_total === 'number' && checkoutSession.amount_total > 0
+        ? checkoutSession.amount_total
+        : Number(checkoutSession.metadata?.packCents || 0)
+
+    if (!Number.isInteger(amountCents) || amountCents <= 0) {
+      return NextResponse.json({ error: 'Invalid session amount' }, { status: 400 })
+    }
+
+    let creditGrantId: string | null = null
+    try {
+      const customerId =
+        typeof checkoutSession.customer === 'string'
+          ? checkoutSession.customer
+          : checkoutSession.customer?.id ?? (await ensureCustomer(session.user.id))
+      const grant = await grantTopUpCredits({
+        customerId,
+        sessionId: checkoutSession.id,
+        amountCents,
+        userId: session.user.id,
+      })
+      creditGrantId = grant?.id ?? null
+    } catch {
+      // Non-fatal if Stripe Billing Meter credit grants are not enabled on the test account
+    }
+
+    const topup = await recordTopUpFromCheckout({
+      userId: session.user.id,
+      sessionId: checkoutSession.id,
+      amountCents,
+      creditGrantId,
+    })
+
+    const nextPlan = planForPackCents(amountCents)
+    await prisma.user
+      .update({
+        where: { id: session.user.id },
+        data: { plan: nextPlan, bookedEnabled: true },
+      })
+      .catch(() => {})
+
+    return NextResponse.json({
+      verified: true,
+      duplicate: topup.duplicate,
+      amountCents,
+      plan: nextPlan,
+    })
+  } catch (err) {
+    console.error('[stripe/verify-session] error:', err)
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : 'Failed to verify Stripe session' },
+      { status: 500 },
+    )
+  }
+}

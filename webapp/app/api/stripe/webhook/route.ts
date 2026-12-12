@@ -83,21 +83,35 @@ export async function POST(req: NextRequest) {
 
         const customerId =
           extractCustomerId(session.customer) ?? (await ensureCustomer(meta.userId))
-        await ensureMeteredSubscription(meta.userId)
 
-        const grant = await grantTopUpCredits({
-          customerId,
-          sessionId: session.id,
-          amountCents,
-          userId: meta.userId,
-        })
+        let grantId: string | null = null
+        try {
+          await ensureMeteredSubscription(meta.userId)
+          const grant = await grantTopUpCredits({
+            customerId,
+            sessionId: session.id,
+            amountCents,
+            userId: meta.userId,
+          })
+          grantId = grant?.id ?? null
+        } catch (grantErr) {
+          console.warn('[stripe/webhook] non-fatal credit grant sync:', grantErr)
+        }
 
         await recordTopUpFromCheckout({
           userId: meta.userId,
           sessionId: session.id,
           amountCents,
-          creditGrantId: grant.id,
+          creditGrantId: grantId,
         })
+
+        const nextPlan = amountCents >= 25000 ? 'scale' : amountCents >= 10000 ? 'growth' : 'pro'
+        await prisma.user
+          .update({
+            where: { id: meta.userId },
+            data: { plan: nextPlan, bookedEnabled: true },
+          })
+          .catch(() => {})
         break
       }
 

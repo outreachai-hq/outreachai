@@ -1,5 +1,6 @@
 import Stripe from 'stripe'
 import { prisma } from '../prisma'
+import { cleanEnvSecret } from '../cleanEnvSecret'
 
 export const STRIPE_API_VERSION = '2026-05-27.dahlia' as const
 
@@ -44,12 +45,17 @@ let cachedStripe: Stripe | null = null
 let cachedKey: string | undefined
 
 export function isStripeConfigured(): boolean {
-  const key = process.env.STRIPE_SECRET_KEY?.trim()
+  const key = cleanEnvSecret(process.env.STRIPE_SECRET_KEY)
   return Boolean(key && key !== 'sk_disabled')
 }
 
+export function isStripeTestMode(): boolean {
+  const key = cleanEnvSecret(process.env.STRIPE_SECRET_KEY)
+  return key.startsWith('sk_test_')
+}
+
 export function getStripe(): Stripe {
-  const key = process.env.STRIPE_SECRET_KEY?.trim()
+  const key = cleanEnvSecret(process.env.STRIPE_SECRET_KEY)
   if (!key || key === 'sk_disabled') {
     throw new Error('Stripe is not configured (set STRIPE_SECRET_KEY)')
   }

@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { auth } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
-import { isStripeConfigured } from '@/lib/billing'
+import { isStripeConfigured, isStripeTestMode } from '@/lib/billing'
 
 export async function GET() {
   const session = await auth()
@@ -13,6 +13,7 @@ export async function GET() {
     prisma.user.findUnique({
       where: { id: session.user.id },
       select: {
+        plan: true,
         creditBalanceCents: true,
         lowBalanceWarnedAt: true,
         bookedEnabled: true,
@@ -51,12 +52,14 @@ export async function GET() {
   ])
 
   return NextResponse.json({
+    plan: user?.plan ?? 'free',
     creditBalanceCents: user?.creditBalanceCents ?? 0,
     lowBalanceWarnedAt: user?.lowBalanceWarnedAt ?? null,
     bookedEnabled: user?.bookedEnabled ?? false,
     hasStripeCustomer: Boolean(user?.stripeCustomerId),
     hasMeteredSubscription: Boolean(user?.stripeSubscriptionId),
     stripeConfigured: isStripeConfigured(),
+    stripeTestMode: isStripeTestMode(),
     ledger,
     outcomes,
   })

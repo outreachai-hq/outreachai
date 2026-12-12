@@ -4,6 +4,7 @@ import { NextRequest } from 'next/server'
 const stripeMocks = vi.hoisted(() => ({
   constructEvent: vi.fn(),
   checkoutCreate: vi.fn(),
+  checkoutRetrieve: vi.fn(),
   customersCreate: vi.fn(),
   pricesList: vi.fn(),
   subscriptionsCreate: vi.fn(),
@@ -17,7 +18,7 @@ const stripeMocks = vi.hoisted(() => ({
 vi.mock('stripe', () => ({
   default: class MockStripe {
     webhooks = { constructEvent: stripeMocks.constructEvent }
-    checkout = { sessions: { create: stripeMocks.checkoutCreate } }
+    checkout = { sessions: { create: stripeMocks.checkoutCreate, retrieve: stripeMocks.checkoutRetrieve } }
     customers = { create: stripeMocks.customersCreate }
     prices = { list: stripeMocks.pricesList, create: vi.fn() }
     subscriptions = { create: stripeMocks.subscriptionsCreate }
@@ -40,6 +41,7 @@ import { prisma } from '@/lib/prisma'
 import { auth } from '@/lib/auth'
 import { chargeOutcome, recordTopUpFromCheckout, refundOutcome, REFUND_WINDOW_MS } from '@/lib/billing'
 import { POST as postCheckout } from '@/app/api/stripe/checkout/route'
+import { POST as postVerifySession } from '@/app/api/stripe/verify-session/route'
 import { POST as postWebhook } from '@/app/api/stripe/webhook/route'
 import { GET as getBalance } from '@/app/api/billing/balance/route'
 import { POST as postRefund } from '@/app/api/billing/refund/route'
@@ -284,5 +286,44 @@ describe('Stripe & billing API routes', () => {
       headers: { authorization: 'Bearer cron_secret_123' },
     }))
     expect(r500.status).toBe(500)
+  })
+
+  it('verify-session credits wallet immediately on redirect without requiring webhook setup', async () => {
+    stripeMocks.checkoutRetrieve.mockResolvedValueOnce({
+      id: 'cs_test_demo_100',
+      payment_status: 'paid',
+      amount_total: 10000,
+      customer: 'cus_123',
+      metadata: { userId: 'user_test_123', kind: 'booked_credit_topup', packCents: '10000' },
+    })
+    stripeMocks.creditGrantsCreate.mockResolvedValueOnce({ id: 'cg_100' })
+    vi.mocked(prisma.$transaction).mockImplementationOnce(async (cb: unknown) => {
+      const tx = {
+        user: { update: vi.fn().mockResolvedValue({ creditBalanceCents: 10000 }) },
+        creditLedger: { create: vi.fn().mockResolvedValue({ id: 'led_1' }) },
+        bookedAgent: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      }
+      return (cb as (t: typeof tx) => unknown)(tx)
+    })
+    vi.mocked(prisma.user.update).mockResolvedValueOnce({} as never)
+
+    const res = await postVerifySession(
+      new NextRequest('http://localhost/api/stripe/verify-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: 'cs_test_demo_100' }),
+      }),
+    )
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({
+      verified: true,
+      duplicate: false,
+      amountCents: 10000,
+      plan: 'growth',
+    })
+    expect(prisma.user.update).toHaveBeenCalledWith({
+      where: { id: 'user_test_123' },
+      data: { plan: 'growth', bookedEnabled: true },
+    })
   })
 })

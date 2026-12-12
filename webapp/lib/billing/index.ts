@@ -4,6 +4,7 @@ export {
   METER_SPECS,
   type OutcomeType,
   isStripeConfigured,
+  isStripeTestMode,
   getStripe,
   ensureBookedStripeCatalog,
   ensureCustomer,

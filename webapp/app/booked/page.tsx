@@ -292,7 +292,7 @@ export default function BookedPage() {
             <span>
               <strong>Agent paused:</strong> {dash.agent.pausedReason}
             </span>
-            <Link href="/settings#billing" className="text-blue-700 dark:text-blue-300 font-medium underline">
+            <Link href="/billing" className="text-blue-700 dark:text-blue-300 font-medium underline">
               Check Billing & Credits
             </Link>
           </div>
@@ -339,7 +339,7 @@ export default function BookedPage() {
                   ${(dash.balanceCents / 100).toFixed(2)}
                 </p>
                 <div className="flex items-center justify-between text-xs">
-                  <Link href="/settings#billing" className="text-blue-600 font-medium hover:underline">
+                  <Link href="/billing" className="text-blue-600 font-medium hover:underline">
                     Top up credits →
                   </Link>
                   <Link href="/outreach-queue" className="text-gray-500 hover:underline">
