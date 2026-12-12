@@ -9,10 +9,12 @@ import { isAdminEmail } from '@/lib/adminEmails'
 
 const oauthProviders = [
   // ── Google ─────────────────────────────────────────────────────────────────
-  GoogleProvider({
+  // Only registered when configured; otherwise Google rejects the redirect
+  // with "Missing required parameter: client_id".
+  ...(process.env.GOOGLE_CLIENT_ID ? [GoogleProvider({
     clientId:     process.env.GOOGLE_CLIENT_ID!,
     clientSecret: process.env.GOOGLE_CLIENT_SECRET!,
-  }),
+  })] : []),
 
   // ── GitHub ─────────────────────────────────────────────────────────────────
   ...(process.env.GITHUB_CLIENT_ID ? [GitHubProvider({

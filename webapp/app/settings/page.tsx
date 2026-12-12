@@ -10,6 +10,7 @@ import { SchedulesSection } from '@/components/SchedulesSection'
 import { ConversationLabelsSection } from '@/components/ConversationLabelsSection'
 import { CustomFieldsSection } from '@/components/CustomFieldsSection'
 import { AutoDraftSection } from '@/components/AutoDraftSection'
+import { BillingCreditsSection } from '@/components/BillingCreditsSection'
 
 interface LinkedInAccount {
   id: string
@@ -60,6 +61,35 @@ function WaQrCountdown({ onExpired }: { onExpired: () => void }) {
 
 export default function SettingsPage() {
   const { data: session } = useSession()
+  // Account deletion
+  const [deleteConfirm, setDeleteConfirm] = useState('')
+  const [deletingAccount, setDeletingAccount] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+
+  async function handleDeleteAccount() {
+    if (deleteConfirm !== 'DELETE') {
+      setDeleteError('Type DELETE in uppercase to confirm permanent account removal.')
+      return
+    }
+    setDeletingAccount(true)
+    setDeleteError(null)
+    try {
+      const res = await fetch('/api/settings/account', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirm: 'DELETE' }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to delete account')
+      }
+      await signOut({ callbackUrl: '/login' })
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'Failed to delete account')
+      setDeletingAccount(false)
+    }
+  }
+
   // Email accounts
   const [emailAccounts, setEmailAccounts] = useState<EmailAccount[]>([])
   const [addingEmail, setAddingEmail] = useState(false)
@@ -282,21 +312,6 @@ export default function SettingsPage() {
     })
   }
 
-  // ── Billing ───────────────────────────────────────────────────────────────────
-  const [billingLoading, setBillingLoading] = useState(false)
-
-  async function handleManageBilling() {
-    setBillingLoading(true)
-    try {
-      const res = await fetch('/api/stripe/portal', { method: 'POST' })
-      const data = await res.json()
-      if (data.url) {
-        window.location.href = data.url
-      }
-    } catch { /* ignore */ }
-    setBillingLoading(false)
-  }
-
   // ── Password state ────────────────────────────────────────────────────────────
   const [hasPassword, setHasPassword] = useState<boolean | null>(null)
   const [pwForm, setPwForm] = useState({ current: '', next: '', confirm: '' })
@@ -442,7 +457,7 @@ export default function SettingsPage() {
     { id: 'openai', label: 'OpenAI (GPT)', envKey: 'OPENAI_API_KEY', placeholder: 'sk-...', docsUrl: 'https://platform.openai.com/api-keys',
       hint: 'Alternative to Anthropic. GPT-4o is faster for bulk AI enrichment. Pay-as-you-go — ~$0.005 per 1K tokens.' },
     { id: 'gemini', label: 'Google Gemini', envKey: 'GEMINI_API_KEY', placeholder: 'AIza...', docsUrl: 'https://aistudio.google.com/apikey',
-      hint: 'Google\'s model. Free tier available (60 requests/min). Good for testing before committing to a paid plan.' },
+      hint: 'Google\'s Gemini models. Has a free tier in Google AI Studio — good for testing before committing to a paid plan. Works for every AI feature on its own.' },
   ]
   const [aiKeys, setAiKeys] = useState<Record<string, string>>({ anthropic: '', openai: '', gemini: '' })
   const [aiShow, setAiShow] = useState<Record<string, boolean>>({ anthropic: false, openai: false, gemini: false })
@@ -1499,23 +1514,8 @@ export default function SettingsPage() {
           )}
         </div>
 
-        {/* Billing */}
-        <section id="billing" className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-6">
-          <h2 className="text-base font-semibold text-gray-900 dark:text-white mb-4">Billing</h2>
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-sm text-gray-700 dark:text-gray-300">Current plan</p>
-              <p className="text-xs text-gray-400 mt-0.5">Free plan — upgrade to unlock unlimited campaigns</p>
-            </div>
-            <button
-              onClick={handleManageBilling}
-              disabled={billingLoading}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 disabled:opacity-50 transition-colors"
-            >
-              {billingLoading ? 'Loading…' : 'Manage billing'}
-            </button>
-          </div>
-        </section>
+        {/* Billing & Credits */}
+        <BillingCreditsSection />
 
         {/* Account */}
         {/* AI Providers */}
@@ -1619,7 +1619,7 @@ export default function SettingsPage() {
             })}
           </div>
           <p className="text-xs text-gray-400 dark:text-gray-500 mt-3">
-            After saving, set <code className="bg-gray-100 dark:bg-gray-800 px-1 rounded">AI_PROVIDER=anthropic</code> (or <code className="bg-gray-100 dark:bg-gray-800 px-1 rounded">openai</code> / <code className="bg-gray-100 dark:bg-gray-800 px-1 rounded">gemini</code>) in your Vercel env vars to switch the active model.
+            You only need one key — every AI feature automatically uses whichever provider you connect (Claude, OpenAI or Gemini). Your own key is always used before any shared server key.
           </p>
         </div>
 
@@ -2426,6 +2426,38 @@ export default function SettingsPage() {
             >
               Sign out
             </button>
+          </div>
+
+          <div className="mt-5 pt-5 border-t border-rose-100 dark:border-rose-900/40 space-y-3">
+            <div>
+              <h3 className="text-sm font-semibold text-rose-700 dark:text-rose-400">
+                Delete Account &amp; Data
+              </h3>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                Permanently deletes your account, contacts, campaigns, encrypted credentials, and Booked Agent history. Type <strong>DELETE</strong> below to confirm.
+              </p>
+            </div>
+            {deleteError && (
+              <p className="text-xs text-rose-600 dark:text-rose-400">{deleteError}</p>
+            )}
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <input
+                type="text"
+                value={deleteConfirm}
+                onChange={(e) => setDeleteConfirm(e.target.value)}
+                placeholder="Type DELETE to confirm"
+                className="sm:w-56 px-3 py-2 text-sm border border-rose-200 dark:border-rose-800/60 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-rose-500"
+              />
+              <button
+                type="button"
+                disabled={deletingAccount || deleteConfirm !== 'DELETE'}
+                onClick={handleDeleteAccount}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-50 transition-colors"
+              >
+                <Trash2 className="w-4 h-4" />
+                {deletingAccount ? 'Deleting Account…' : 'Delete My Account'}
+              </button>
+            </div>
           </div>
         </div>
         </div>

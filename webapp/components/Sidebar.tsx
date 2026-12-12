@@ -40,6 +40,7 @@ interface NavItemDef {
 // ── Nav structure ─────────────────────────────────────────────────────────────
 const NAV_TOP: NavItemDef[] = [
   { href: '/dashboard', label: 'Home', icon: Home },
+  { href: '/booked', label: 'Booked Agent', icon: CalendarDays, badge: { kind: 'live' } },
   { href: '/agent', label: 'OutReach Agent', icon: Bot, badge: { kind: 'beta' } },
 ]
 
@@ -76,9 +77,9 @@ const NAV_ANALYZE: NavItemDef[] = [
 ]
 
 const NAV_COMING_SOON: NavItemDef[] = [
-  { href: '/signals', label: 'Signal Agents', icon: Zap, badge: { kind: 'soon' }, disabled: true },
-  { href: '/calls', label: 'Calls (VOIP)', icon: Phone, badge: { kind: 'soon' }, disabled: true },
-  { href: '/enrichment', label: 'Lead Finder', icon: UserSearch, badge: { kind: 'soon' }, disabled: true },
+  { href: '/signals', label: 'Signal Agents', icon: Zap, badge: { kind: 'beta' } },
+  { href: '/calls', label: 'Calls (VOIP)', icon: Phone, badge: { kind: 'beta' } },
+  { href: '/enrichment', label: 'Lead Finder', icon: UserSearch, badge: { kind: 'beta' } },
 ]
 
 // ── Small sub-components ──────────────────────────────────────────────────────
@@ -492,14 +493,14 @@ export default function Sidebar({
           </div>
         </div>
 
-        {/* COMING SOON */}
+        {/* PRO TOOLS */}
         <SectionLabel
-          label="Coming Soon"
+          label="Pro Tools"
           collapsed={collapsed}
-          isOpen={!closedSections.has('coming-soon')}
-          onToggle={() => toggleSection('coming-soon')}
+          isOpen={!closedSections.has('pro-tools')}
+          onToggle={() => toggleSection('pro-tools')}
         />
-        <div className={`overflow-hidden transition-all duration-200 ease-in-out ${closedSections.has('coming-soon') ? 'max-h-0 opacity-0' : 'max-h-40 opacity-100'}`}>
+        <div className={`overflow-hidden transition-all duration-200 ease-in-out ${closedSections.has('pro-tools') ? 'max-h-0 opacity-0' : 'max-h-40 opacity-100'}`}>
           <div className="space-y-0.5">
             {NAV_COMING_SOON.map((item) => (
               <NavItem key={item.href} {...item} collapsed={collapsed} />

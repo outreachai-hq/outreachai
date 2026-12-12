@@ -1,9 +1,10 @@
 'use client'
 
 import { useState, useRef, useEffect } from 'react'
+import Link from 'next/link'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
-import { Bot, Send, Sparkles, RefreshCw, Lightbulb } from 'lucide-react'
+import { ArrowRight, Bot, Send, Sparkles, RefreshCw, Lightbulb } from 'lucide-react'
 import { NoAiProviderGate } from '@/components/NoAiProviderGate'
 
 interface Message {
@@ -146,18 +147,27 @@ export default function AgentPage() {
             Beta
           </span>
         </div>
-        <button
-          onClick={() => setMessages([{
-            id: 'welcome',
-            role: 'assistant',
-            content: 'Hi again! What would you like to write?',
-            createdAt: new Date(),
-          }])}
-          className="flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors border border-gray-200 dark:border-gray-700"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-          New chat
-        </button>
+        <div className="flex items-center gap-2">
+          <Link
+            href="/booked"
+            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
+          >
+            Autonomous Booked Agent
+            <ArrowRight className="w-3.5 h-3.5" />
+          </Link>
+          <button
+            onClick={() => setMessages([{
+              id: 'welcome',
+              role: 'assistant',
+              content: 'Hi again! What would you like to write?',
+              createdAt: new Date(),
+            }])}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors border border-gray-200 dark:border-gray-700"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            New chat
+          </button>
+        </div>
       </div>
 
       {/* Messages */}

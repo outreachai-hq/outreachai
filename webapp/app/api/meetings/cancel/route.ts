@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
+import { applyTransition } from '@/lib/booked/runner'
 
 // Public — no auth required.
 // GET /api/meetings/cancel?token=... cancels a booking via its cancel token.
@@ -15,7 +16,7 @@ export async function GET(req: NextRequest) {
 
   const booking = await prisma.booking.findUnique({
     where: { cancelToken: token },
-    include: { meetingPage: { select: { title: true } } },
+    include: { meetingPage: { select: { title: true, userId: true } } },
   })
 
   if (!booking) {
@@ -36,6 +37,21 @@ export async function GET(req: NextRequest) {
     where: { id: booking.id },
     data: { status: 'cancelled' },
   })
+
+  if (booking.agentRunId) {
+    const run = await prisma.agentRun.findUnique({ where: { id: booking.agentRunId } })
+    if (run && run.status !== 'completed') {
+      await applyTransition(
+        run,
+        {
+          type: 'MEETING_CANCELED_OR_DISPUTED',
+          reason: 'Booking cancelled by guest',
+          now: new Date(),
+        },
+        { userId: booking.meetingPage.userId, leadEmail: booking.guestEmail },
+      ).catch(() => {})
+    }
+  }
 
   const dateStr = booking.startAt.toLocaleString('en-IN', {
     weekday: 'short',

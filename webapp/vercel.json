@@ -3,16 +3,32 @@
   "regions": ["bom1"],
   "crons": [
     {
-      "path": "/api/cron/linkedin-publish",
-      "schedule": "0 6 * * *"
+      "path": "/api/cron/reconcile-billing",
+      "schedule": "15 2 * * *"
+    },
+    {
+      "path": "/api/cron/booked-tick",
+      "schedule": "0 3 * * *"
+    },
+    {
+      "path": "/api/cron/booked-replies",
+      "schedule": "30 3 * * *"
+    },
+    {
+      "path": "/api/cron/send-scheduled-drafts",
+      "schedule": "0 4 * * *"
     },
     {
       "path": "/api/cron/run-sequence-steps",
       "schedule": "0 5 * * *"
     },
     {
-      "path": "/api/cron/send-scheduled-drafts",
-      "schedule": "0 4 * * *"
+      "path": "/api/cron/linkedin-publish",
+      "schedule": "0 6 * * *"
+    },
+    {
+      "path": "/api/cron/process-ses-events",
+      "schedule": "0 7 * * *"
     },
     {
       "path": "/api/cron/check-deliverability-alerts",
@@ -21,10 +37,6 @@
     {
       "path": "/api/cron/check-workflow-triggers",
       "schedule": "0 9 * * *"
-    },
-    {
-      "path": "/api/cron/process-ses-events",
-      "schedule": "0 7 * * *"
     }
   ]
 }

@@ -9,6 +9,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { SQSClient, ReceiveMessageCommand, DeleteMessageCommand } from '@aws-sdk/client-sqs'
 import { prisma } from '@/lib/prisma'
 import { suppressAcrossUsers } from '@/lib/suppression'
+import { handleBookedSesBounce, handleBookedSesComplaint } from '@/lib/booked/sesFeedback'
 
 export const runtime  = 'nodejs'
 export const maxDuration = 60
@@ -37,7 +38,9 @@ async function handleNotification(notification: SesNotification) {
         where: sesMessageId ? { sesMessageId } : { leadEmail: email },
         data: { status: 'bounced' },
       })
-      if (bounce.bounceType === 'Permanent') await suppressAcrossUsers(email)
+      const isPermanent = bounce.bounceType === 'Permanent'
+      if (isPermanent) await suppressAcrossUsers(email)
+      await handleBookedSesBounce({ recipientEmail: email, isPermanent })
     }
   }
 
@@ -50,6 +53,7 @@ async function handleNotification(notification: SesNotification) {
         data: { status: 'complained', complainedAt: new Date() },
       })
       await suppressAcrossUsers(email)
+      await handleBookedSesComplaint({ recipientEmail: email })
     }
   }
 

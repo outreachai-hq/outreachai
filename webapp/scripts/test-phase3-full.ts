@@ -276,7 +276,7 @@ async function testTracking() {
   // D2. Click redirect → 3xx + clickedAt set
   // Next.js NextResponse.redirect() returns 307 (Temporary Redirect) by default
   {
-    const dest = encodeURIComponent('https://mytaxesfilings.com')
+    const dest = encodeURIComponent('https://outreachai.in')
     const res  = await fetch(`${APP}/api/marketing/track/click?sid=${tid}&url=${dest}`, { redirect: 'manual' })
     res.status >= 300 && res.status < 400
       ? log(`D2: click → ${res.status} redirect (correct)`)

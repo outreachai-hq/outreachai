@@ -1,4 +1,10 @@
 
+export const DEFAULT_MIN_SCORE = 55
+
+export function getLeadTier(score: number): 'hot' | 'warm' | 'cold' {
+    return score >= 70 ? 'hot' : score >= 40 ? 'warm' : 'cold'
+}
+
 export interface ICPConfig {
     targetRole: string       // e.g. "CTO", "VP Engineering", "Head of Sales"
     targetRegion: string     // e.g. "India", "US", "Mumbai"
@@ -41,7 +47,7 @@ export function scoreLeadAgainstICP(
         recency: scoreRecency(lead.snippet),
     }
     const totalScore = Object.values(breakdown).reduce((sum, v) => sum + v, 0)
-    const tier = totalScore >= 70 ? 'hot' : totalScore >= 40 ? 'warm' : 'cold'
+    const tier = getLeadTier(totalScore)
     return { totalScore, breakdown, tier }
 }
 // ── Individual scoring functions ───────────────────────────────────

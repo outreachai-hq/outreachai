@@ -1,0 +1,63 @@
+import { NextResponse } from 'next/server'
+import { auth } from '@/lib/auth'
+import { prisma } from '@/lib/prisma'
+import { isStripeConfigured } from '@/lib/billing'
+
+export async function GET() {
+  const session = await auth()
+  if (!session?.user?.id) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+
+  const [user, ledger, outcomes] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: session.user.id },
+      select: {
+        creditBalanceCents: true,
+        lowBalanceWarnedAt: true,
+        bookedEnabled: true,
+        stripeCustomerId: true,
+        stripeSubscriptionId: true,
+      },
+    }),
+    prisma.creditLedger.findMany({
+      where: { userId: session.user.id },
+      orderBy: { createdAt: 'desc' },
+      take: 25,
+      select: {
+        id: true,
+        amountCents: true,
+        kind: true,
+        description: true,
+        balanceAfterCents: true,
+        stripeCheckoutSessionId: true,
+        stripeCreditGrantId: true,
+        createdAt: true,
+      },
+    }),
+    prisma.outcome.findMany({
+      where: { userId: session.user.id },
+      orderBy: { createdAt: 'desc' },
+      take: 25,
+      select: {
+        id: true,
+        type: true,
+        amountCents: true,
+        status: true,
+        stripeSyncedAt: true,
+        createdAt: true,
+      },
+    }),
+  ])
+
+  return NextResponse.json({
+    creditBalanceCents: user?.creditBalanceCents ?? 0,
+    lowBalanceWarnedAt: user?.lowBalanceWarnedAt ?? null,
+    bookedEnabled: user?.bookedEnabled ?? false,
+    hasStripeCustomer: Boolean(user?.stripeCustomerId),
+    hasMeteredSubscription: Boolean(user?.stripeSubscriptionId),
+    stripeConfigured: isStripeConfigured(),
+    ledger,
+    outcomes,
+  })
+}

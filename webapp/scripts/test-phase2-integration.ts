@@ -78,7 +78,7 @@ async function run() {
     await finish(); return
   }
   ok(`Account found: ${account.email}, provider: ${account.provider}`)
-  account.sesConfigurationSet === 'mytaxesfilings-bulk'
+  account.sesConfigurationSet === 'outreachai-bulk'
     ? ok(`sesConfigurationSet = "${account.sesConfigurationSet}"`)
     : fail(`sesConfigurationSet wrong: "${account.sesConfigurationSet}"`)
 
@@ -89,7 +89,7 @@ async function run() {
       {
         id: account.id,
         provider: account.provider,
-        name: 'MyTaxesFilings Test',
+        name: 'OutReachAI Test',
         email: account.email,
         awsRegion: account.awsRegion,
         awsAccessKeyId: safeDecrypt(account.awsAccessKeyId),
@@ -99,7 +99,7 @@ async function run() {
       {
         to: RECIPIENT,
         subject: '[Phase2 Test] ConfigurationSetName + List-Unsubscribe',
-        html: '<h1>Phase 2 Test</h1><p>Testing SES ConfigurationSetName + List-Unsubscribe header wiring.</p><a href="https://mytaxesfilings.com">Click test link</a>',
+        html: '<h1>Phase 2 Test</h1><p>Testing SES ConfigurationSetName + List-Unsubscribe header wiring.</p><a href="https://outreachai.in">Click test link</a>',
         listUnsubscribeUrl: 'http://localhost:3000/api/marketing/unsubscribe?sid=test-tracking-id-123',
       }
     )

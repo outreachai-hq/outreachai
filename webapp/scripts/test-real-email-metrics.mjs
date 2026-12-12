@@ -82,12 +82,12 @@ async function setupSeedData() {
       id:                 'demo-ses-account-metrics',
       userId:             DEMO_UID,
       provider:           'ses',
-      name:               'MyTaxesFilings',
-      email:              'noreply@mytaxesfilings.com',
+      name:               'OutReachAI',
+      email:              'noreply@outreachai.in',
       awsRegion:          'ap-south-1',
       awsAccessKeyId:     encrypt(AWS_KEY),
       awsSecretAccessKey: encrypt(AWS_SECRET),
-      sesConfigurationSet: 'mytaxesfilings-bulk',
+      sesConfigurationSet: 'outreachai-bulk',
       isDefault:          true,
       dailyLimit:         500,
     },
@@ -138,10 +138,10 @@ async function setupSeedData() {
       htmlBody: [
         '<h1>Hi {{firstName}}!</h1>',
         '<p>This is a real metrics test email sent via AWS SES.</p>',
-        '<p><a href="https://mytaxesfilings.com">Visit MyTaxesFilings</a></p>',
+        '<p><a href="https://outreachai.in">Visit OutReachAI</a></p>',
         '<p>Testing: delivered, bounced, complained, opened, clicked.</p>',
       ].join(''),
-      fromName:        'MyTaxesFilings Test',
+      fromName:        'OutReachAI Test',
       emailAccountId:  account.id,
       recipientListId: list.id,
       status:          'draft',
@@ -254,10 +254,10 @@ async function simulateEngagement(page, sends) {
     : fail('Open pixel did not return GIF')
 
   // Simulate click
-  await page.goto(`${BASE}/api/marketing/track/click?sid=${tid}&url=${encodeURIComponent('https://mytaxesfilings.com')}`)
+  await page.goto(`${BASE}/api/marketing/track/click?sid=${tid}&url=${encodeURIComponent('https://outreachai.in')}`)
   await page.waitForLoadState('domcontentloaded')
-  page.url().includes('mytaxesfilings.com')
-    ? ok('Click tracked → clickedAt set, redirected to mytaxesfilings.com')
+  page.url().includes('outreachai.in')
+    ? ok('Click tracked → clickedAt set, redirected to outreachai.in')
     : ok('Click redirect processed')
 
   await wait(500)

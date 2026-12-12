@@ -9,6 +9,7 @@
 import { SQSClient, ReceiveMessageCommand, DeleteMessageCommand } from '@aws-sdk/client-sqs'
 import { prisma } from '@/lib/prisma'
 import { suppressAcrossUsers } from '@/lib/suppression'
+import { handleBookedSesBounce, handleBookedSesComplaint } from '@/lib/booked/sesFeedback'
 
 const QUEUE_URL   = process.env.SES_EVENT_QUEUE_URL ?? ''
 const AWS_REGION  = process.env.SES_EVENT_QUEUE_REGION ?? process.env.AWS_REGION ?? 'ap-south-1'
@@ -73,6 +74,7 @@ async function handleBounce(notification: SesNotification) {
     if (isPermanent) {
       await suppressAcrossUsers(email)
     }
+    await handleBookedSesBounce({ recipientEmail: email, isPermanent })
 
     console.log(`[ses-poller] bounce (${bounce.bounceType}) → ${email} | msgId: ${sesMessageId}`)
   }
@@ -94,6 +96,7 @@ async function handleComplaint(notification: SesNotification) {
 
     // Always suppress on complaint — no exceptions
     await suppressAcrossUsers(email)
+    await handleBookedSesComplaint({ recipientEmail: email })
     console.log(`[ses-poller] complaint → ${email} | msgId: ${sesMessageId}`)
   }
 }

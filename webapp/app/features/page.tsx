@@ -532,7 +532,7 @@ export default function FeaturesPage() {
                   You own the keys.<br />We own nothing.
                 </h2>
                 <p className="text-gray-400 leading-relaxed mb-6">
-                  OutReachAI never marks up API costs. Your emails go through your SMTP. Your AI calls go to your Anthropic or OpenAI account. Your enrichment credits go to your Apollo or Hunter plan.
+                  OutReachAI never marks up API costs. Your emails go through your SMTP. Your AI calls go to your Anthropic, OpenAI or Google Gemini account. Your enrichment credits go to your Apollo or Hunter plan.
                 </p>
                 <Link href="/settings"
                   className="inline-flex items-center gap-2 bg-teal-500 hover:bg-teal-600 text-white font-bold px-5 py-2.5 rounded-xl transition-all text-sm">

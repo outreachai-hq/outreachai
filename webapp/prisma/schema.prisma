@@ -3,8 +3,9 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 model User {
@@ -40,6 +41,9 @@ model User {
   waPhone              String?
   waBaseUrl            String?
   waWebhookSecret      String?  @db.Text
+  creditBalanceCents   Int      @default(0)
+  lowBalanceWarnedAt   DateTime?
+  bookedEnabled        Boolean  @default(false)
   createdAt            DateTime  @default(now())
 
   contacts            Contact[]
@@ -82,6 +86,7 @@ model User {
   websiteVisits        WebsiteVisit[]
   bookedAgents         BookedAgent[]
   outcomes             Outcome[]
+  creditLedgerEntries  CreditLedger[]
 }
 
 model WebsiteVisit {
@@ -118,11 +123,13 @@ model EmailAccount {
   smtpPass     String?
   imapHost     String?
   imapPort     Int?
+  imapUidValidity BigInt?
+  imapLastUid     Int?
   // AWS SES fields (encrypted at rest)
   awsRegion              String?
   awsAccessKeyId         String?  @db.Text
   awsSecretAccessKey     String?  @db.Text
-  sesConfigurationSet    String?  @default("mytaxesfilings-bulk")
+  sesConfigurationSet    String?
   // SendGrid (encrypted at rest)
   sendgridApiKey    String?  @db.Text
   isDefault    Boolean  @default(false)
@@ -154,8 +161,12 @@ model EmailMessage {
   openedAt       DateTime?
   repliedAt      DateTime?
   trackingId     String   @unique @default(cuid())
+  messageId      String?  @unique
+  inReplyTo      String?
+  agentRunId     String?
 
   @@index([userId])
+  @@index([agentRunId])
 }
 
 // Plan 2 — channel-agnostic conversation thread. Each conversation belongs to
@@ -575,6 +586,7 @@ model DraftMessage {
   contactId       String?
   campaignId      String?
   sequenceStepId  String?
+  agentRunId      String?
 
   status          String   @default("pending")
   scheduledFor    DateTime?
@@ -597,6 +609,7 @@ model DraftMessage {
   @@index([userId, status, scheduledFor])
   @@index([userId, status, priority(sort: Desc), createdAt(sort: Desc)])
   @@index([conversationId])
+  @@index([agentRunId])
 }
 
 // Plan 5 — user-defined columns on Lead/Contact/Company. Per-user, per-entity
@@ -1056,6 +1069,8 @@ model Booking {
   notes         String?     @db.Text
   status        String      @default("confirmed")  // confirmed | cancelled
   cancelToken   String      @unique @default(cuid())
+  agentRunId    String?     @unique
+  noShowAt      DateTime?
   createdAt     DateTime    @default(now())
 
   @@index([meetingPageId, startAt])
@@ -1191,28 +1206,72 @@ model DeliverabilityAlert {
 
 
 // ═══════════════════════════════════════════════════════════════════════
-// BOOKED AGENT — Autonomous AI Sales Agent Models
+// BOOKED AGENT — Autonomous AI Sales Agent & Outcome Billing Models
 // ═══════════════════════════════════════════════════════════════════════
+
+model CreditLedger {
+  id                      String   @id @default(cuid())
+  userId                  String
+  user                    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  amountCents             Int      // +topup / +refund / -outcome
+  kind                    String   // topup | outcome | refund | adjustment
+  description             String?
+  outcomeId               String?  @unique
+  stripeCheckoutSessionId String?  @unique
+  stripeCreditGrantId     String?
+  balanceAfterCents       Int
+  createdAt               DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
+
+model StripeEvent {
+  id         String   @id
+  type       String
+  receivedAt DateTime @default(now())
+}
+
+model AgentEvent {
+  id         String   @id @default(cuid())
+  agentRunId String
+  agentRun   AgentRun @relation(fields: [agentRunId], references: [id], onDelete: Cascade)
+  type       String   // step_started | email_sent | reply_classified | charged | error ...
+  payload    Json?
+  createdAt  DateTime @default(now())
+
+  @@index([agentRunId, createdAt])
+}
 
 // BookedAgent: One per user — represents the autonomous sales agent config
 model BookedAgent {
-  id              String    @id @default(cuid())
-  userId          String
-  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  name            String    @default("Sales Agent")
-  targetRole      String    // "CTO at SaaS companies"
-  targetRegion    String    // "India, US"
-  targetKeywords  String[]  @default([]) // ["AI", "SaaS", "startup"]
-  emailAccountId  String?   // Which email account to send from
-  calendarLinked  Boolean   @default(false)
-  status          String    @default("idle") // idle | running | paused | out_of_credits
-  totalSpent      Float     @default(0)
-  leadsResearched Int       @default(0)
-  repliesReceived Int       @default(0)
-  meetingsBooked  Int       @default(0)
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
-  runs            AgentRun[]
+  id                 String     @id @default(cuid())
+  userId             String
+  user               User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name               String     @default("Sales Agent")
+  targetRole         String     // "CTO at SaaS companies"
+  targetRegion       String     // "India, US"
+  targetKeywords     String[]   @default([]) // ["AI", "SaaS", "startup"]
+  emailAccountId     String?    // Which email account to send from
+  calendarLinked     Boolean    @default(false)
+  status             String     @default("idle") // idle | running | paused | out_of_credits
+  mode               String     @default("approve") // approve | autopilot
+  minScore           Int        @default(55)
+  dailyNewLeads      Int        @default(20)
+  monthlyBudgetCents Int?
+  meetingPageId      String?
+  offerBrief         String     @default("") @db.Text
+  pausedReason       String?
+  timezone           String     @default("Asia/Kolkata")
+  companyAddress     String?    @db.Text
+  autoWinDeal        Boolean    @default(false)
+  lastTickAt         DateTime?
+  totalSpent         Float      @default(0)
+  leadsResearched    Int        @default(0)
+  repliesReceived    Int        @default(0)
+  meetingsBooked     Int        @default(0)
+  createdAt          DateTime   @default(now())
+  updatedAt          DateTime   @updatedAt
+  runs               AgentRun[]
 
   @@index([userId])
   @@index([status])
@@ -1220,30 +1279,45 @@ model BookedAgent {
 
 // AgentRun: Tracks the agent's work on ONE specific lead
 model AgentRun {
-  id              String      @id @default(cuid())
-  agentId         String
-  agent           BookedAgent @relation(fields: [agentId], references: [id], onDelete: Cascade)
-  leadId          String
-  lead            Lead        @relation(fields: [leadId], references: [id], onDelete: Cascade)
-  currentStep     String      @default("research")
-  // Steps: research → draft → sent → waiting_reply → reply_received →
-  //        classifying → handling_objection → booking → meeting_proposed →
-  //        meeting_verified → completed
-  emailSubject    String?
-  emailBody       String?     @db.Text
-  replyBody       String?     @db.Text
-  replyClass      String?     // interested | objection | not_interested | out_of_office
-  meetingTime     DateTime?
-  meetingVerified Boolean     @default(false)
-  meterEvents     Json?       // track which Stripe meters were fired
-  error           String?
-  createdAt       DateTime    @default(now())
-  completedAt     DateTime?
-  outcomes        Outcome[]
+  id               String       @id @default(cuid())
+  agentId          String
+  agent            BookedAgent  @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  leadId           String
+  lead             Lead         @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  status           String       @default("active") // active | paused | completed | failed
+  currentStep      String       @default("research")
+  // Steps: research → draft → awaiting_approval → send → waiting_reply →
+  //        reply_received → classifying → handling_objection → booking →
+  //        meeting_proposed → meeting_verified → completed | closed | failed
+  nextActionAt     DateTime?
+  lockedUntil      DateTime?
+  attempts         Int          @default(0)
+  followUpsSent    Int          @default(0)
+  rebuttalsSent    Int          @default(0)
+  lastMessageId    String?      // RFC 5322 Message-ID we sent
+  bookingId        String?      @unique
+  dealId           String?
+  emailSubject     String?
+  emailBody        String?      @db.Text
+  replyBody        String?      @db.Text
+  replyClass       String?      // interested | objection | question | not_interested | out_of_office | other
+  replyConfidence  Float?
+  replyReason      String?      @db.Text
+  meetingTime      DateTime?
+  meetingVerified  Boolean      @default(false)
+  noShowReportedAt DateTime?
+  meterEvents      Json?        // track which Stripe meters were fired
+  error            String?
+  createdAt        DateTime     @default(now())
+  completedAt      DateTime?
+  outcomes         Outcome[]
+  events           AgentEvent[]
 
+  @@unique([agentId, leadId])
   @@index([agentId])
   @@index([leadId])
   @@index([currentStep])
+  @@index([status, nextActionAt])
 }
 
 // Outcome: Every billable event (lead research, positive reply, verified meeting)
@@ -1254,11 +1328,16 @@ model Outcome {
   agentRunId          String?
   agentRun            AgentRun? @relation(fields: [agentRunId], references: [id], onDelete: SetNull)
   type                String    // lead_researched | positive_reply | meeting_verified
-  amount              Float     // 0.05 | 2.00 | 25.00
+  amount              Float     // 0.05 | 2.00 | 25.00 (legacy display mirror)
+  amountCents         Int       @default(0) // 5 | 200 | 2500
+  status              String    @default("charged") // charged | refunded
+  stripeSyncedAt      DateTime?
   stripeMeterEventId  String?   // Stripe meter event ID for reconciliation
   createdAt           DateTime  @default(now())
 
+  @@unique([agentRunId, type])
   @@index([userId])
   @@index([type])
   @@index([createdAt])
+  @@index([status, stripeSyncedAt])
 }

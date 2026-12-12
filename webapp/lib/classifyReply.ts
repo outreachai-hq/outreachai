@@ -1,7 +1,17 @@
 import { prisma } from './prisma'
+import { generateText, getAvailableProviders } from './ai'
 
 type ReplyLabel = 'interested' | 'not_interested' | 'out_of_office' | 'other'
+const LABELS: ReplyLabel[] = ['interested', 'not_interested', 'out_of_office', 'other']
 
+/** Maps a model's free-text answer to one of our labels ('other' if unclear). */
+export function parseReplyLabel(raw: string): ReplyLabel {
+  const text = raw.trim().toLowerCase().replace(/[^a-z_ ]/g, '').replace(/\s+/g, '_')
+  return (LABELS as string[]).includes(text) ? (text as ReplyLabel) : 'other'
+}
+
+// Uses whichever AI key the user saved (Anthropic, OpenAI or Gemini) via the
+// shared generateText(), which also decrypts the stored key.
 export async function classifyReplyIfNeeded(userId: string, conversationId: string): Promise<void> {
   const conversation = await prisma.conversation.findFirst({
     where: { id: conversationId, userId },
@@ -11,11 +21,7 @@ export async function classifyReplyIfNeeded(userId: string, conversationId: stri
   })
   if (!conversation) return
 
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { aiKeyAnthropic: true, aiKeyOpenai: true },
-  })
-  if (!user?.aiKeyAnthropic && !user?.aiKeyOpenai) return
+  if ((await getAvailableProviders(userId)).length === 0) return
 
   const messageSummary = conversation.messages
     .slice()
@@ -25,51 +31,9 @@ export async function classifyReplyIfNeeded(userId: string, conversationId: stri
 
   const prompt = `Classify this sales conversation reply as one of: interested, not_interested, out_of_office, other. Reply with just the label, nothing else.\n\nConversation:\n${messageSummary}`
 
-  let label: ReplyLabel = 'other'
-
+  let label: ReplyLabel
   try {
-    if (user.aiKeyAnthropic) {
-      const res = await fetch('https://api.anthropic.com/v1/messages', {
-        method: 'POST',
-        headers: {
-          'x-api-key': user.aiKeyAnthropic,
-          'anthropic-version': '2023-06-01',
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: 'claude-haiku-4-5',
-          max_tokens: 10,
-          messages: [{ role: 'user', content: prompt }],
-        }),
-      })
-      if (res.ok) {
-        const data = await res.json()
-        const text = (data.content?.[0]?.text ?? '').trim().toLowerCase()
-        if (['interested', 'not_interested', 'out_of_office', 'other'].includes(text)) {
-          label = text as ReplyLabel
-        }
-      }
-    } else if (user.aiKeyOpenai) {
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${user.aiKeyOpenai}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: 'gpt-4o-mini',
-          max_tokens: 10,
-          messages: [{ role: 'user', content: prompt }],
-        }),
-      })
-      if (res.ok) {
-        const data = await res.json()
-        const text = (data.choices?.[0]?.message?.content ?? '').trim().toLowerCase()
-        if (['interested', 'not_interested', 'out_of_office', 'other'].includes(text)) {
-          label = text as ReplyLabel
-        }
-      }
-    }
+    label = parseReplyLabel(await generateText(prompt, { userId, maxTokens: 10 }))
   } catch {
     return
   }

@@ -136,6 +136,11 @@ export default function MeetSlugPage() {
     setFormError(null)
 
     try {
+      const runToken =
+        typeof window !== 'undefined'
+          ? new URLSearchParams(window.location.search).get('r')
+          : null
+
       const r = await fetch(`/api/meetings/${slug}/book`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -144,6 +149,7 @@ export default function MeetSlugPage() {
           guestName: guestName.trim(),
           guestEmail: guestEmail.trim(),
           notes: notes.trim() || undefined,
+          ...(runToken ? { runToken } : {}),
         }),
       })
       if (!r.ok) {
