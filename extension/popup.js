@@ -5,11 +5,36 @@ function el(id) { return document.getElementById(id) }
 // ── On load: restore saved settings ──────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', () => {
   try {
-    chrome.storage.local.get(['aiProvider', 'aiApiKey', 'dashToken', 'dashEmail', 'dashPlan'], (res) => {
+    chrome.storage.local.get(['aiProvider', 'aiApiKey', 'dashToken', 'dashEmail', 'dashPlan', 'dashUrl'], (res) => {
       if (res.aiProvider && el('ai-provider')) el('ai-provider').value = res.aiProvider
       if (res.aiApiKey && el('ai-key'))        el('ai-key').value = res.aiApiKey
+      if (res.dashUrl && el('open-dashboard-link')) {
+        el('open-dashboard-link').href = `${res.dashUrl.replace(/\/$/, '')}/dashboard`
+      }
       if (res.dashToken) showConnected(res.dashEmail)
       else showLogin()
+    })
+
+    // Auto-connect popup as soon as /welcome-extension writes dashToken via auth-bridge.js
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName !== 'local') return
+      if (changes.dashUrl?.newValue && el('open-dashboard-link')) {
+        el('open-dashboard-link').href = `${changes.dashUrl.newValue.replace(/\/$/, '')}/dashboard`
+      }
+      if (changes.dashToken) {
+        if (changes.dashToken.newValue) {
+          const updatedEmail = changes.dashEmail?.newValue
+          if (updatedEmail !== undefined) {
+            showConnected(updatedEmail)
+          } else {
+            chrome.storage.local.get(['dashEmail'], (res) => showConnected(res.dashEmail))
+          }
+        } else {
+          showLogin()
+        }
+      } else if (changes.dashEmail?.newValue && el('dash-connected')?.style.display === 'block') {
+        if (el('dash-email')) el('dash-email').textContent = changes.dashEmail.newValue
+      }
     })
   } catch { showLogin() }
 
@@ -37,16 +62,18 @@ document.addEventListener('DOMContentLoaded', () => {
   })
 
   // ── OAuth buttons — open web app login page in a new tab ───────────────────
-  el('oauth-google')?.addEventListener('click', () => {
+  function startOAuthFlow() {
+    const hint = el('oauth-hint')
+    if (hint) {
+      hint.textContent = 'Complete sign-in in the opened tab — your extension will connect automatically.'
+      hint.style.display = 'block'
+    }
     chrome.tabs.create({ url: `${API_BASE}/login?source=extension` })
-    // After user signs in via OAuth in the web tab, they can come back and
-    // the popup auto-detects the session via the "Sync session" mechanism.
-    // For now, show a hint to use "Sync session" or sign in with email.
-  })
+  }
 
-  el('oauth-github')?.addEventListener('click', () => {
-    chrome.tabs.create({ url: `${API_BASE}/login?source=extension` })
-  })
+  el('oauth-google')?.addEventListener('click', startOAuthFlow)
+
+  el('oauth-github')?.addEventListener('click', startOAuthFlow)
 
   // ── Email connect / signup ───────────────────────────────────────────────────
   el('connect-btn')?.addEventListener('click', async () => {
@@ -132,6 +159,7 @@ document.addEventListener('DOMContentLoaded', () => {
 function showConnected(email) {
   if (el('dash-connected')) el('dash-connected').style.display = 'block'
   if (el('dash-login'))     el('dash-login').style.display     = 'none'
+  if (el('oauth-hint'))     el('oauth-hint').style.display     = 'none'
   if (el('dash-email'))     el('dash-email').textContent       = email || ''
 
   const badge = el('dash-plan-badge')

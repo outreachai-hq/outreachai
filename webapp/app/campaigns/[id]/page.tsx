@@ -8,8 +8,10 @@ import {
   ArrowLeft, Settings, MoreHorizontal, Check, Plus, Pencil,
   Search, Phone, ChevronDown, Info, Rocket, Pause, Play,
   AlertCircle, Trash2, Upload, X, ZoomIn, ZoomOut, Maximize2,
-  GripVertical, Loader2, Save,
+  GripVertical, Loader2, Save, ExternalLink, Eye, RotateCcw,
 } from 'lucide-react'
+import { useToast } from '@/components/ToastProvider'
+import { useConfirm } from '@/components/ConfirmDialogProvider'
 
 // ─── Icons ────────────────────────────────────────────────────────────────────
 
@@ -134,6 +136,73 @@ function LeadAvatar({ name, size = 8 }: { name: string; size?: number }) {
       {initials}
     </div>
   )
+}
+
+function getUserInitials(nameOrEmail?: string | null): string {
+  if (!nameOrEmail) return 'ME'
+  const cleaned = nameOrEmail.includes('@')
+    ? nameOrEmail.split('@')[0].replace(/[._-]+/g, ' ')
+    : nameOrEmail
+  const parts = cleaned.trim().split(/\s+/).filter(Boolean)
+  if (parts.length === 0) return 'ME'
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
+  return `${parts[0][0] ?? ''}${parts[1][0] ?? ''}`.toUpperCase()
+}
+
+function interpolateTemplate(template: string, lead: Lead, senderName: string): string {
+  const rawVars: Record<string, string> = {
+    firstName: lead.firstName ?? '',
+    lastName: lead.lastName ?? '',
+    company: lead.company ?? '',
+    headline: lead.headline ?? '',
+    aiOpener: lead.aiOpener ?? '',
+    email: lead.email ?? '',
+    name: senderName,
+  }
+
+  const lookup = (field: string): string => {
+    if (field in rawVars) return rawVars[field]
+    const lower = field.toLowerCase()
+    const match = Object.keys(rawVars).find((k) => k.toLowerCase() === lower)
+    return match ? rawVars[match] : ''
+  }
+
+  let output = template
+
+  // Resolve conditional blocks: {{if field}}...{{else}}...{{end}} and {{if field}}...{{end}}
+  // Loop handles nested or repeated blocks cleanly
+  for (let pass = 0; pass < 5; pass++) {
+    const prev = output
+    output = output.replace(
+      /\{\{\s*if\s+([a-zA-Z0-9_]+)\s*\}\}((?:(?!\{\{\s*if\b)[\s\S])*?)\{\{\s*else\s*\}\}((?:(?!\{\{\s*if\b)[\s\S])*?)\{\{\s*end\s*\}\}/gi,
+      (_, field: string, truthy: string, falsy: string) =>
+        lookup(field).trim() ? truthy : falsy
+    )
+    output = output.replace(
+      /\{\{\s*if\s+([a-zA-Z0-9_]+)\s*\}\}((?:(?!\{\{\s*if\b)[\s\S])*?)\{\{\s*end\s*\}\}/gi,
+      (_, field: string, truthy: string) =>
+        lookup(field).trim() ? truthy : ''
+    )
+    if (output === prev) break
+  }
+
+  // Interpolate variables with friendly defaults where appropriate
+  const displayVars: Record<string, string> = {
+    ...rawVars,
+    company: lead.company?.trim() || 'your company',
+  }
+
+  output = output.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_, key: string) => {
+    if (key in displayVars) return displayVars[key]
+    const lower = key.toLowerCase()
+    const match = Object.keys(displayVars).find((k) => k.toLowerCase() === lower)
+    return match ? displayVars[match] : ''
+  })
+
+  // Strip any stray unmatched conditional/template tags so raw tags never leak
+  output = output.replace(/\{\{[^}]*\}\}/g, '')
+
+  return output
 }
 
 const STEP_META: Record<string, { emoji: string; label: string; description: string; limit?: string; isWait?: boolean; isEmail?: boolean }> = {
@@ -1271,25 +1340,110 @@ function CampaignSettingsTab({
 function LaunchTab({
   campaign,
   onRefresh,
+  onGoToSettings,
+  onGoToSequence,
+  senderName,
+  senderInitials,
 }: {
   campaign: Campaign
   onRefresh: () => void
+  onGoToSettings: () => void
+  onGoToSequence: () => void
+  senderName: string
+  senderInitials: string
 }) {
+  const { toast } = useToast()
+  const confirm = useConfirm()
+
   const [activeSubTab, setActiveSubTab] = useState<'toLaunch' | 'launched'>('toLaunch')
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null)
+  const [selectedLeadIds, setSelectedLeadIds] = useState<Set<string>>(new Set())
   const [search, setSearch] = useState('')
   const [actionLoading, setActionLoading] = useState(false)
   const [enrichingLeadId, setEnrichingLeadId] = useState<string | null>(null)
+  const [openMenuLeadId, setOpenMenuLeadId] = useState<string | null>(null)
+  const [showLaunchMenu, setShowLaunchMenu] = useState(false)
+  const [editingStepKey, setEditingStepKey] = useState<string | null>(null)
+  const [editingText, setEditingText] = useState('')
+  const [personalizedMessages, setPersonalizedMessages] = useState<Record<string, string>>({})
+
+  useEffect(() => {
+    if (!openMenuLeadId && !showLaunchMenu) return
+    function handleClose(e: MouseEvent | KeyboardEvent) {
+      if (e instanceof KeyboardEvent) {
+        if (e.key === 'Escape') {
+          setOpenMenuLeadId(null)
+          setShowLaunchMenu(false)
+        }
+        return
+      }
+      const target = e.target as HTMLElement | null
+      if (!target?.closest('[data-dropdown-root]')) {
+        setOpenMenuLeadId(null)
+        setShowLaunchMenu(false)
+      }
+    }
+    document.addEventListener('mousedown', handleClose)
+    document.addEventListener('keydown', handleClose)
+    return () => {
+      document.removeEventListener('mousedown', handleClose)
+      document.removeEventListener('keydown', handleClose)
+    }
+  }, [openMenuLeadId, showLaunchMenu])
 
   async function findPhone(leadId: string) {
     setEnrichingLeadId(leadId)
-    await fetch(`/api/leads/${leadId}/enrich`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ provider: 'apollo' }),
+    try {
+      const res = await fetch(`/api/leads/${leadId}/enrich`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: 'apollo' }),
+      })
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}))
+        toast({ title: 'Phone lookup failed', description: data.error ?? 'Could not enrich lead.', variant: 'error' })
+      } else {
+        toast({ title: 'Lead enriched', variant: 'success' })
+      }
+    } catch {
+      toast({ title: 'Network error', description: 'Could not enrich lead.', variant: 'error' })
+    } finally {
+      setEnrichingLeadId(null)
+      onRefresh()
+    }
+  }
+
+  async function removeLeadFromCampaign(lead: Lead) {
+    setOpenMenuLeadId(null)
+    const fullName = `${lead.firstName} ${lead.lastName ?? ''}`.trim()
+    const ok = await confirm({
+      title: 'Remove lead from campaign?',
+      description: `Remove ${fullName} from "${campaign.name}"? This deletes the lead from this campaign's lead list.`,
+      confirmLabel: 'Remove lead',
+      variant: 'danger',
     })
-    setEnrichingLeadId(null)
-    onRefresh()
+    if (!ok) return
+
+    try {
+      const res = await fetch(`/api/leads/${lead.id}`, { method: 'DELETE' })
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}))
+        toast({ title: 'Failed to remove lead', description: data.error ?? 'Could not remove lead.', variant: 'error' })
+        return
+      }
+      setSelectedLeadIds((prev) => {
+        const next = new Set(prev)
+        next.delete(lead.id)
+        return next
+      })
+      if (selectedLeadId === lead.id) {
+        setSelectedLeadId(null)
+      }
+      toast({ title: 'Lead removed', description: `${fullName} was removed from this campaign.`, variant: 'success' })
+      onRefresh()
+    } catch {
+      toast({ title: 'Network error', description: 'Could not remove lead.', variant: 'error' })
+    }
   }
 
   const steps: SequenceStep[] = Array.isArray(campaign.sequence?.steps)
@@ -1337,26 +1491,134 @@ function LaunchTab({
     )
   })
 
+  const allVisibleSelected =
+    filteredLeads.length > 0 &&
+    filteredLeads.every((cl: any) => selectedLeadIds.has(cl.lead.id))
+
+  function toggleSelectAll() {
+    setSelectedLeadIds((prev) => {
+      const next = new Set(prev)
+      if (allVisibleSelected) {
+        filteredLeads.forEach((cl: any) => next.delete(cl.lead.id))
+      } else {
+        filteredLeads.forEach((cl: any) => next.add(cl.lead.id))
+      }
+      return next
+    })
+  }
+
+  function toggleLeadSelection(leadId: string) {
+    setSelectedLeadIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(leadId)) {
+        next.delete(leadId)
+      } else {
+        next.add(leadId)
+      }
+      return next
+    })
+  }
+
   const selectedCL = [...campaign.leads, ...toLaunchLeads].find((cl: any) => cl.lead.id === selectedLeadId)
 
   async function launchCampaign() {
+    setShowLaunchMenu(false)
+
+    // Pre-flight validation
+    if (steps.length === 0) {
+      toast({
+        title: 'Cannot launch campaign',
+        description: 'Add at least one step in the Sequence tab before launching.',
+        variant: 'error',
+      })
+      return
+    }
+    if (toLaunchCount === 0) {
+      toast({
+        title: 'No leads to launch',
+        description: 'Add leads in the Lead list tab before launching.',
+        variant: 'error',
+      })
+      return
+    }
+
+    const ok = await confirm({
+      title: 'Launch campaign?',
+      description: `This will enroll ${toLaunchCount} pending lead${toLaunchCount !== 1 ? 's' : ''} into "${campaign.name}" (${steps.length} step${steps.length !== 1 ? 's' : ''}) and begin sending according to your schedule.`,
+      confirmLabel: 'Launch campaign',
+      variant: 'default',
+    })
+    if (!ok) return
+
     setActionLoading(true)
-    await fetch(`/api/campaigns/${campaign.id}/launch`, { method: 'POST' })
-    onRefresh()
-    setActionLoading(false)
+    try {
+      const res = await fetch(`/api/campaigns/${campaign.id}/launch`, { method: 'POST' })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        toast({
+          title: 'Failed to launch campaign',
+          description: data.error ?? 'Something went wrong while launching.',
+          variant: 'error',
+        })
+        return
+      }
+      toast({
+        title: 'Campaign launched',
+        description: `Enrolled ${data.leadsEnrolled ?? toLaunchCount} lead${(data.leadsEnrolled ?? toLaunchCount) !== 1 ? 's' : ''}.`,
+        variant: 'success',
+      })
+      onRefresh()
+    } catch {
+      toast({
+        title: 'Failed to launch campaign',
+        description: 'Network error. Please try again.',
+        variant: 'error',
+      })
+    } finally {
+      setActionLoading(false)
+    }
   }
 
   async function toggleStatus() {
     setActionLoading(true)
     const newStatus = campaign.status === 'active' ? 'paused' : 'active'
-    await fetch(`/api/campaigns/${campaign.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: newStatus }),
-    })
-    onRefresh()
-    setActionLoading(false)
+    try {
+      const res = await fetch(`/api/campaigns/${campaign.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: newStatus }),
+      })
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}))
+        toast({
+          title: `Failed to ${newStatus === 'paused' ? 'pause' : 'resume'} campaign`,
+          description: data.error ?? 'Please try again.',
+          variant: 'error',
+        })
+        return
+      }
+      toast({
+        title: newStatus === 'paused' ? 'Campaign paused' : 'Campaign resumed',
+        variant: 'success',
+      })
+      onRefresh()
+    } catch {
+      toast({
+        title: 'Network error',
+        description: 'Could not update campaign status.',
+        variant: 'error',
+      })
+    } finally {
+      setActionLoading(false)
+    }
   }
+
+  const statusBannerMessage =
+    campaign.status === 'draft'
+      ? 'Draft campaign — review your sequence & leads, then click Launch when ready.'
+      : campaign.status === 'paused'
+      ? 'Campaign is paused — resume to continue sending steps.'
+      : 'This campaign has completed.'
 
   return (
     <div className="flex flex-col lg:flex-row flex-1 overflow-hidden">
@@ -1386,23 +1648,43 @@ function LaunchTab({
           })}
         </div>
 
-        {/* Info banner */}
+        {/* Status banner */}
         {campaign.status !== 'active' && (
-          <div className="flex items-start gap-2 mx-4 mt-3 px-3 py-2.5 bg-blue-50 border border-blue-200 rounded-lg">
+          <div className="flex items-start gap-2 mx-4 mt-3 px-3 py-2.5 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 rounded-lg">
             <Info className="w-4 h-4 text-blue-500 flex-shrink-0 mt-0.5" />
-            <p className="text-xs text-blue-700">
-              No activities being sent right now. This time falls outside your defined schedule.
+            <p className="text-xs text-blue-700 dark:text-blue-300">
+              {statusBannerMessage}
             </p>
           </div>
         )}
 
         {/* Lead list with checkbox + avatar + name + linkedin + ··· */}
         <div className="flex-1 overflow-y-auto">
-          {/* "No leads selected" header row */}
-          <div className="flex items-center gap-3 px-4 py-3 border-b border-gray-100 dark:border-gray-800 bg-gray-50 dark:bg-gray-800">
-            <input type="checkbox" className="rounded border-gray-300 dark:border-gray-600 flex-shrink-0" />
-            <span className="text-2xl">🎓</span>
-            <span className="text-sm text-gray-500 dark:text-gray-400">No leads selected</span>
+          {/* Select-all header row */}
+          <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-gray-100 dark:border-gray-800 bg-gray-50 dark:bg-gray-800">
+            <label className="flex items-center gap-3 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={allVisibleSelected}
+                disabled={filteredLeads.length === 0}
+                onChange={toggleSelectAll}
+                className="rounded border-gray-300 dark:border-gray-600 flex-shrink-0 cursor-pointer disabled:opacity-50"
+              />
+              <span className="text-sm font-medium text-gray-600 dark:text-gray-300">
+                {selectedLeadIds.size > 0
+                  ? `${selectedLeadIds.size} lead${selectedLeadIds.size !== 1 ? 's' : ''} selected`
+                  : 'Select all'}
+              </span>
+            </label>
+            {selectedLeadIds.size > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedLeadIds(new Set())}
+                className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+              >
+                Clear
+              </button>
+            )}
           </div>
 
           {filteredLeads.length === 0 ? (
@@ -1415,21 +1697,24 @@ function LaunchTab({
             <div className="divide-y divide-gray-50 dark:divide-gray-800">
               {filteredLeads.map((cl) => {
                 const fullName = `${cl.lead.firstName} ${cl.lead.lastName ?? ''}`.trim()
-                const isSelected = selectedLeadId === cl.lead.id
+                const isPreviewed = selectedLeadId === cl.lead.id
+                const isChecked = selectedLeadIds.has(cl.lead.id)
+                const isMenuOpen = openMenuLeadId === cl.lead.id
                 return (
                   <div
                     key={cl.id}
-                    onClick={() => setSelectedLeadId(isSelected ? null : cl.lead.id)}
+                    onClick={() => setSelectedLeadId(isPreviewed ? null : cl.lead.id)}
                     className={`px-4 py-3 cursor-pointer transition-colors ${
-                      isSelected ? 'bg-blue-50 dark:bg-blue-900/20' : 'hover:bg-gray-50 dark:hover:bg-gray-800'
+                      isPreviewed ? 'bg-blue-50 dark:bg-blue-900/20' : 'hover:bg-gray-50 dark:hover:bg-gray-800'
                     }`}
                   >
                     <div className="flex items-center gap-3">
                       <input
                         type="checkbox"
-                        checked={isSelected}
-                        onChange={() => setSelectedLeadId(isSelected ? null : cl.lead.id)}
-                        className="rounded border-gray-300 dark:border-gray-600 flex-shrink-0"
+                        checked={isChecked}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={() => toggleLeadSelection(cl.lead.id)}
+                        className="rounded border-gray-300 dark:border-gray-600 flex-shrink-0 cursor-pointer"
                       />
                       <LeadAvatar name={fullName} size={8} />
                       <div className="flex-1 min-w-0">
@@ -1446,7 +1731,7 @@ function LaunchTab({
                           </div>
                         )}
                         {/* Chips */}
-                        <div className="flex items-center gap-1.5 mt-1">
+                        <div className="flex items-center gap-1.5 mt-1 flex-wrap">
                           <button
                             onClick={(e) => { e.stopPropagation(); findPhone(cl.lead.id) }}
                             disabled={enrichingLeadId === cl.lead.id}
@@ -1476,12 +1761,58 @@ function LaunchTab({
                           )}
                         </div>
                       </div>
-                      <button
-                        onClick={(e) => e.stopPropagation()}
-                        className="p-1 text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 rounded flex-shrink-0"
-                      >
-                        <MoreHorizontal className="w-4 h-4" />
-                      </button>
+                      <div className="relative flex-shrink-0" data-dropdown-root>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setOpenMenuLeadId(isMenuOpen ? null : cl.lead.id)
+                          }}
+                          aria-label={`Actions for ${fullName}`}
+                          className="p-1 text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded transition-colors"
+                        >
+                          <MoreHorizontal className="w-4 h-4" />
+                        </button>
+                        {isMenuOpen && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="absolute right-0 top-full mt-1 w-48 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg shadow-lg py-1 z-30"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedLeadId(cl.lead.id)
+                                setOpenMenuLeadId(null)
+                              }}
+                              className="w-full flex items-center gap-2 px-3 py-2 text-xs text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 text-left"
+                            >
+                              <Eye className="w-3.5 h-3.5 text-gray-400" />
+                              Preview lead
+                            </button>
+                            {cl.lead.linkedinUrl && (
+                              <a
+                                href={cl.lead.linkedinUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={() => setOpenMenuLeadId(null)}
+                                className="w-full flex items-center gap-2 px-3 py-2 text-xs text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5 text-gray-400" />
+                                Open LinkedIn
+                              </a>
+                            )}
+                            <div className="my-1 border-t border-gray-100 dark:border-gray-800" />
+                            <button
+                              type="button"
+                              onClick={() => removeLeadFromCampaign(cl.lead)}
+                              className="w-full flex items-center gap-2 px-3 py-2 text-xs text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 text-left"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Remove from campaign
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                 )
@@ -1493,17 +1824,47 @@ function LaunchTab({
         {/* Launch button — full width sticky */}
         <div className="border-t border-gray-100 dark:border-gray-800 bg-white dark:bg-gray-900">
           {campaign.status === 'draft' ? (
-            <div className="flex">
+            <div className="relative flex" data-dropdown-root>
               <button
+                type="button"
                 onClick={launchCampaign}
                 disabled={actionLoading || toLaunchCount === 0}
                 className="flex-1 inline-flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-semibold py-3.5 transition-colors"
               >
                 {actionLoading ? 'Launching…' : `🚀 Launch for ${toLaunchCount} lead${toLaunchCount !== 1 ? 's' : ''} →`}
               </button>
-              <button className="bg-blue-700 hover:bg-blue-800 text-white px-3 border-l border-blue-500 transition-colors">
+              <button
+                type="button"
+                onClick={() => setShowLaunchMenu((prev) => !prev)}
+                aria-label="More launch options"
+                className="bg-blue-700 hover:bg-blue-800 text-white px-3 border-l border-blue-500 transition-colors"
+              >
                 <ChevronDown className="w-4 h-4" />
               </button>
+              {showLaunchMenu && (
+                <div className="absolute right-2 bottom-full mb-2 w-56 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg shadow-xl py-1 z-30">
+                  <button
+                    type="button"
+                    disabled={actionLoading || toLaunchCount === 0}
+                    onClick={launchCampaign}
+                    className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 disabled:opacity-50 text-left"
+                  >
+                    <Rocket className="w-3.5 h-3.5 text-blue-600" />
+                    Launch all pending leads
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowLaunchMenu(false)
+                      onGoToSettings()
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 text-left"
+                  >
+                    <Settings className="w-3.5 h-3.5 text-gray-400" />
+                    Go to Campaign Settings
+                  </button>
+                </div>
+              )}
             </div>
           ) : campaign.status === 'active' ? (
             <button
@@ -1565,18 +1926,29 @@ function LaunchTab({
               if (step.type === 'wait' || step.type === 'wait_until_accepted') {
                 return (
                   <div key={idx} className="flex items-center justify-center">
-                    <div className="bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-700 rounded-lg px-4 py-2 text-sm font-medium" style={{ color: '#374151' }}>
+                    <div className="bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-700 rounded-lg px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-200">
                       {step.type === 'wait_until_accepted' ? (
-                        <>Wait until <strong style={{ color: '#2563EB' }}>accepted invite</strong></>
+                        <>Wait until <strong className="text-blue-600 dark:text-blue-400">accepted invite</strong></>
                       ) : (
                         <>Wait for{' '}
-                        <strong style={{ color: '#2563EB' }}>{step.waitDays ?? 1}</strong>{' '}
+                        <strong className="text-blue-600 dark:text-blue-400">{step.waitDays ?? 1}</strong>{' '}
                         day{(step.waitDays ?? 1) !== 1 ? 's' : ''}</>
                       )}
                     </div>
                   </div>
                 )
               }
+
+              const stepKey = `${selectedCL.lead.id}:${idx}`
+              const renderedSubject = step.subject
+                ? interpolateTemplate(step.subject, selectedCL.lead, senderName)
+                : null
+              const defaultRendered = step.message
+                ? interpolateTemplate(step.message, selectedCL.lead, senderName)
+                : ''
+              const hasOverride = stepKey in personalizedMessages
+              const displayMessage = hasOverride ? personalizedMessages[stepKey] : defaultRendered
+              const isEditing = editingStepKey === stepKey
 
               return (
                 <div
@@ -1595,36 +1967,93 @@ function LaunchTab({
                           Current
                         </span>
                       )}
+                      {hasOverride && (
+                        <span className="text-xs bg-purple-50 dark:bg-purple-900/30 text-purple-600 dark:text-purple-300 px-1.5 py-0.5 rounded font-medium border border-purple-200 dark:border-purple-800">
+                          Personalized
+                        </span>
+                      )}
                     </div>
-                    {/* User avatar on right */}
+                    {/* Logged-in sender avatar on right */}
                     <div
                       className="w-7 h-7 rounded-full flex items-center justify-center text-white font-bold text-xs flex-shrink-0"
-                      style={{ backgroundColor: '#EF4444' }}
+                      style={{ backgroundColor: getAvatarColor(senderName) }}
+                      title={senderName}
                     >
-                      MB
+                      {senderInitials}
                     </div>
                   </div>
 
                   {/* Blue info box for chat_message */}
                   {step.type === 'chat_message' && (
-                    <div className="flex items-start gap-2 mb-3 px-3 py-2 bg-blue-50 border border-blue-100 rounded-lg">
+                    <div className="flex items-start gap-2 mb-3 px-3 py-2 bg-blue-50 dark:bg-blue-950/40 border border-blue-100 dark:border-blue-800/60 rounded-lg">
                       <Info className="w-3.5 h-3.5 text-blue-500 flex-shrink-0 mt-0.5" />
-                      <p className="text-xs text-blue-700 flex-1">
+                      <p className="text-xs text-blue-700 dark:text-blue-300 flex-1">
                         Chat messages and voice notes: 0/30 in the last 24 hours
                       </p>
-                      <div className="flex items-center gap-1 flex-shrink-0 ml-1">
-                        <button className="text-blue-400 hover:text-blue-600"><Pencil className="w-3 h-3" /></button>
-                        <button className="text-blue-400 hover:text-blue-600"><X className="w-3 h-3" /></button>
-                      </div>
                     </div>
                   )}
 
-                  {/* Message content */}
-                  {step.message ? (
+                  {/* Subject line for email steps */}
+                  {renderedSubject && (
+                    <div className="mb-2 text-xs text-gray-500 dark:text-gray-400">
+                      <span className="font-semibold text-gray-700 dark:text-gray-300">Subject:</span>{' '}
+                      {renderedSubject}
+                    </div>
+                  )}
+
+                  {/* Message content or inline personalization editor */}
+                  {isEditing ? (
+                    <div className="mb-3 space-y-2">
+                      <textarea
+                        rows={4}
+                        value={editingText}
+                        onChange={(e) => setEditingText(e.target.value)}
+                        placeholder={`Write a personalized ${meta.label.toLowerCase()} for ${selectedCL.lead.firstName}…`}
+                        className="w-full rounded-lg border border-blue-300 dark:border-blue-700 bg-white dark:bg-gray-900 p-3 text-sm text-gray-800 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-600 leading-relaxed"
+                      />
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingStepKey(null)
+                            onGoToSequence()
+                          }}
+                          className="text-xs text-blue-600 dark:text-blue-400 hover:underline"
+                        >
+                          Edit template in Sequence tab →
+                        </button>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingStepKey(null)}
+                            className="px-2.5 py-1 text-xs font-medium text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-gray-700 rounded hover:bg-gray-50 dark:hover:bg-gray-700"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPersonalizedMessages((prev) => ({
+                                ...prev,
+                                [stepKey]: editingText,
+                              }))
+                              setEditingStepKey(null)
+                              toast({
+                                title: 'Personalization saved',
+                                description: `Custom preview saved for ${selectedCL.lead.firstName}.`,
+                                variant: 'success',
+                              })
+                            }}
+                            className="px-2.5 py-1 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded"
+                          >
+                            Save
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : displayMessage ? (
                     <div className="bg-gray-50 dark:bg-gray-700 rounded-lg p-3 text-sm text-gray-700 dark:text-gray-300 whitespace-pre-wrap leading-relaxed mb-3">
-                      {step.message
-                        .replace(/\{\{firstName\}\}/g, selectedCL.lead.firstName)
-                        .replace(/\{\{company\}\}/g, selectedCL.lead.company ?? 'your company')}
+                      {displayMessage}
                     </div>
                   ) : (
                     <p className="text-sm text-gray-400 dark:text-gray-500 italic mb-3">
@@ -1632,13 +2061,39 @@ function LaunchTab({
                     </p>
                   )}
 
-                  {/* Personalize button */}
-                  <div className="flex justify-end">
-                    <button className="inline-flex items-center gap-1 text-xs text-gray-600 dark:text-gray-400 border border-gray-200 dark:border-gray-700 rounded px-2.5 py-1.5 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors">
-                      <Pencil className="w-3 h-3" />
-                      Personalize
-                    </button>
-                  </div>
+                  {/* Personalize actions */}
+                  {!isEditing && (
+                    <div className="flex items-center justify-end gap-2">
+                      {hasOverride && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPersonalizedMessages((prev) => {
+                              const next = { ...prev }
+                              delete next[stepKey]
+                              return next
+                            })
+                            toast({ title: 'Reset to template default', variant: 'info' })
+                          }}
+                          className="inline-flex items-center gap-1 text-xs text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 px-2 py-1.5 rounded transition-colors"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          Reset
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingStepKey(stepKey)
+                          setEditingText(displayMessage)
+                        }}
+                        className="inline-flex items-center gap-1 text-xs text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-gray-700 rounded px-2.5 py-1.5 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        Personalize
+                      </button>
+                    </div>
+                  )}
                 </div>
               )
             })}
@@ -1731,6 +2186,8 @@ export default function CampaignDetailPage() {
 
   const steps: SequenceStep[] = Array.isArray(campaign.sequence?.steps) ? (campaign.sequence.steps as SequenceStep[]) : []
   const leadCount = campaign.leadList?.leads?.length ?? 0
+  const senderLabel = session?.user?.name || session?.user?.email || 'You'
+  const senderInitials = getUserInitials(session?.user?.name || session?.user?.email)
 
   const tabs: { key: Tab; label: string; num: number; done: boolean }[] = [
     { key: 'sequence', label: 'Sequence', num: 1, done: steps.length > 0 },
@@ -1865,7 +2322,14 @@ export default function CampaignDetailPage() {
           <LeadListTab campaign={campaign} onRefresh={fetchCampaign} />
         )}
         {activeTab === 'launch' && (
-          <LaunchTab campaign={campaign} onRefresh={fetchCampaign} />
+          <LaunchTab
+            campaign={campaign}
+            onRefresh={fetchCampaign}
+            onGoToSettings={() => setActiveTab('settings')}
+            onGoToSequence={() => setActiveTab('sequence')}
+            senderName={senderLabel}
+            senderInitials={senderInitials}
+          />
         )}
         {activeTab === 'settings' && (
           <CampaignSettingsTab campaign={campaign} onRefresh={fetchCampaign} />

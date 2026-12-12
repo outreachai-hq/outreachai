@@ -4,7 +4,18 @@ import { useState, useEffect, useCallback } from 'react'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { Users, Megaphone, MessageSquare, Plus, Mail, TrendingUp } from 'lucide-react'
+import {
+  Users,
+  Megaphone,
+  MessageSquare,
+  Plus,
+  Mail,
+  TrendingUp,
+  AlertTriangle,
+  RefreshCw,
+  ListTodo,
+  Bot,
+} from 'lucide-react'
 import OnboardingChecklist from '@/components/OnboardingChecklist'
 
 // ---------------------------------------------------------------------------
@@ -15,7 +26,7 @@ interface DashboardStats {
   activeCampaigns: number
   totalContacts: number
   totalReplies: number
-  replies?: number  // legacy alias
+  replies?: number // legacy alias
   replyRate: string
   hotLeadsCount?: number
   emailsSent?: number
@@ -59,6 +70,7 @@ export default function DashboardPage() {
 
   const [stats, setStats] = useState<DashboardStats | null>(null)
   const [statsLoading, setStatsLoading] = useState(true)
+  const [statsError, setStatsError] = useState<string | null>(null)
   const [pipelineStats, setPipelineStats] = useState<PipelineStats | null>(null)
 
   // Redirect if not authed
@@ -69,21 +81,39 @@ export default function DashboardPage() {
   // Fetch stats
   const fetchStats = useCallback(async () => {
     setStatsLoading(true)
+    setStatsError(null)
     try {
-      const [dashRes, pipelineRes] = await Promise.all([
+      const [dashResult, pipelineResult] = await Promise.allSettled([
         fetch('/api/dashboard/stats'),
         fetch('/api/deals/stats'),
       ])
-      if (dashRes.ok) {
-        const data = await dashRes.json()
+
+      let dashFailed = false
+      let pipelineFailed = false
+
+      if (dashResult.status === 'fulfilled' && dashResult.value.ok) {
+        const data = await dashResult.value.json()
         setStats(data)
+      } else {
+        dashFailed = true
       }
-      if (pipelineRes.ok) {
-        const data = await pipelineRes.json()
+
+      if (pipelineResult.status === 'fulfilled' && pipelineResult.value.ok) {
+        const data = await pipelineResult.value.json()
         setPipelineStats(data)
+      } else {
+        pipelineFailed = true
+      }
+
+      if (dashFailed && pipelineFailed) {
+        setStatsError("We couldn't load your dashboard and pipeline metrics right now. Please try again.")
+      } else if (dashFailed) {
+        setStatsError("We couldn't load your outreach metrics right now. Please try again.")
+      } else if (pipelineFailed) {
+        setStatsError("We couldn't load your sales pipeline metrics right now. Please try again.")
       }
     } catch {
-      // ignore fetch errors
+      setStatsError("We couldn't reach the server to load your metrics. Check your connection and retry.")
     } finally {
       setStatsLoading(false)
     }
@@ -149,6 +179,28 @@ export default function DashboardPage() {
       {/* ── Onboarding checklist ── */}
       <OnboardingChecklist />
 
+      {/* ── Stats error banner ── */}
+      {statsError && (
+        <div
+          role="alert"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 px-4 py-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-amber-800 dark:text-amber-200 text-sm"
+        >
+          <div className="flex items-start sm:items-center gap-2.5">
+            <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5 sm:mt-0 text-amber-600 dark:text-amber-400" />
+            <span>{statsError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => fetchStats()}
+            disabled={statsLoading}
+            className="self-start sm:self-auto flex-shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-100 dark:bg-amber-900/60 hover:bg-amber-200 dark:hover:bg-amber-900 text-amber-900 dark:text-amber-100 disabled:opacity-60 transition-colors"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${statsLoading ? 'animate-spin' : ''}`} />
+            Retry
+          </button>
+        </div>
+      )}
+
       {/* ── Stats row ── */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         {statsLoading ? (
@@ -166,19 +218,19 @@ export default function DashboardPage() {
             <StatCard
               icon={<Users className="w-5 h-5" />}
               color="text-blue-600 bg-blue-50"
-              value={stats?.totalLeads ?? 0}
+              value={stats ? stats.totalLeads : '—'}
               label="Total Leads"
             />
             <StatCard
               icon={<Megaphone className="w-5 h-5" />}
               color="text-green-600 bg-green-50"
-              value={stats?.activeCampaigns ?? 0}
+              value={stats ? stats.activeCampaigns : '—'}
               label="Active Campaigns"
             />
             <StatCard
               icon={<Mail className="w-5 h-5" />}
               color="text-blue-600 bg-blue-50"
-              value={stats?.emailsSent ?? 0}
+              value={stats ? (stats.emailsSent ?? 0) : '—'}
               label="Emails Sent"
               sparkline={stats?.sparklineEmailsSent}
               sparklineColor="#3b82f6"
@@ -186,7 +238,7 @@ export default function DashboardPage() {
             <StatCard
               icon={<MessageSquare className="w-5 h-5" />}
               color="text-purple-600 bg-purple-50"
-              value={stats?.totalReplies ?? stats?.replies ?? 0}
+              value={stats ? (stats.totalReplies ?? stats.replies ?? 0) : '—'}
               label="Replies"
               sparkline={stats?.sparklineReplies}
               sparklineColor="#8b5cf6"
@@ -217,19 +269,23 @@ export default function DashboardPage() {
             <div>
               <p className="text-xs text-gray-500 dark:text-gray-400">Total pipeline</p>
               <p className="text-lg font-bold text-gray-900 dark:text-white tabular-nums">
-                {statsLoading ? '—' : pipelineStats ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(pipelineStats.totalPipeline) : '$0'}
+                {statsLoading
+                  ? '—'
+                  : pipelineStats
+                  ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(pipelineStats.totalPipeline)
+                  : '—'}
               </p>
             </div>
             <div>
               <p className="text-xs text-gray-500 dark:text-gray-400">Open deals</p>
               <p className="text-lg font-bold text-gray-900 dark:text-white tabular-nums">
-                {statsLoading ? '—' : pipelineStats?.openDeals ?? 0}
+                {statsLoading ? '—' : pipelineStats ? pipelineStats.openDeals : '—'}
               </p>
             </div>
             <div>
               <p className="text-xs text-gray-500 dark:text-gray-400">Close rate</p>
               <p className="text-lg font-bold text-gray-900 dark:text-white tabular-nums">
-                {statsLoading ? '—' : `${pipelineStats?.closeRate ?? 0}%`}
+                {statsLoading ? '—' : pipelineStats ? `${pipelineStats.closeRate}%` : '—'}
               </p>
             </div>
           </div>
@@ -246,6 +302,12 @@ export default function DashboardPage() {
         </Link>
         <Link href="/inbox" className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 text-sm text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
           <MessageSquare className="w-4 h-4" /> Open inbox
+        </Link>
+        <Link href="/outreach-queue" className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 text-sm text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
+          <ListTodo className="w-4 h-4" /> Outreach Queue
+        </Link>
+        <Link href="/agent" className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 text-sm text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
+          <Bot className="w-4 h-4" /> AI Agent
         </Link>
       </div>
     </div>

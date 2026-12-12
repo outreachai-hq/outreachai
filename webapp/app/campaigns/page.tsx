@@ -1,9 +1,9 @@
 'use client'
 
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { Suspense, useState, useEffect, useRef, useCallback } from 'react'
 import { HelpPanel } from '@/components/HelpPanel'
 import { useSession } from 'next-auth/react'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import {
   Plus,
@@ -27,6 +27,8 @@ interface Campaign {
   leadListName: string
   leadListId: string
   leadCount: number
+  repliedCount?: number
+  sentCount?: number
   launchedAt: string | null
   createdAt: string
 }
@@ -149,20 +151,22 @@ function formatDate(dateStr: string | null, prefix = '') {
   return prefix ? `${prefix} ${formatted}` : formatted
 }
 
-// Derive mock reply count from leadCount (deterministic)
-function mockReplies(c: Campaign) {
-  return Math.round(c.leadCount * 0.12)
-}
-
-export default function CampaignsPage() {
+function CampaignsPageContent() {
   const { status } = useSession()
   const router = useRouter()
+  const searchParams = useSearchParams()
   const [campaigns, setCampaigns] = useState<Campaign[]>([])
   const [loading, setLoading] = useState(true)
   const [showDialog, setShowDialog] = useState(false)
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [search, setSearch] = useState('')
   const [viewMode, setViewMode] = useState<ViewMode>('grid')
+
+  useEffect(() => {
+    if (searchParams.get('new') === '1') {
+      setShowDialog(true)
+    }
+  }, [searchParams])
 
   const fetchCampaigns = useCallback(async () => {
     setLoading(true)
@@ -310,7 +314,7 @@ export default function CampaignsPage() {
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
             {filtered.map((c) => {
               const borderColor = BORDER_COLOR[c.status] ?? 'border-l-gray-300'
-              const replies = mockReplies(c)
+              const replies = c.repliedCount ?? 0
               const launched = formatDate(c.launchedAt, 'Launched')
               return (
                 <div
@@ -338,9 +342,9 @@ export default function CampaignsPage() {
                         <Users className="w-3.5 h-3.5 text-gray-400" />
                         {c.leadCount} lead{c.leadCount !== 1 ? 's' : ''}
                       </span>
-                      <span className="flex items-center gap-1.5" title="Estimated replies">
+                      <span className="flex items-center gap-1.5" title="Replies">
                         <MessageSquare className="w-3.5 h-3.5 text-gray-400" />
-                        ~{replies} repl{replies !== 1 ? 'ies' : 'y'} <span className="text-[10px] text-gray-400">(est.)</span>
+                        {replies} repl{replies !== 1 ? 'ies' : 'y'}
                       </span>
                     </div>
                     {launched && c.status === 'active' ? (
@@ -385,7 +389,7 @@ export default function CampaignsPage() {
               <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
                 {filtered.map((c) => {
                   const borderColor = BORDER_COLOR[c.status] ?? 'border-l-gray-300'
-                  const replies = mockReplies(c)
+                  const replies = c.repliedCount ?? 0
                   return (
                     <tr key={c.id} className={`hover:bg-gray-50 dark:hover:bg-gray-800 border-l-4 ${borderColor}`}>
                       <td className="px-5 py-3.5 font-medium text-gray-900 dark:text-white">
@@ -398,7 +402,7 @@ export default function CampaignsPage() {
                         </span>
                       </td>
                       <td className="px-4 py-3.5 text-right text-gray-700 dark:text-gray-300 tabular-nums">{c.leadCount}</td>
-                      <td className="px-4 py-3.5 text-right text-gray-700 dark:text-gray-300 tabular-nums" title="Estimated replies">~{replies} <span className="text-[10px] text-gray-400">(est.)</span></td>
+                      <td className="px-4 py-3.5 text-right text-gray-700 dark:text-gray-300 tabular-nums" title="Replies">{replies}</td>
                       <td className="px-4 py-3.5 text-xs text-gray-400">{formatDate(c.createdAt)}</td>
                       <td className="px-4 py-3.5">
                         <Link
@@ -428,5 +432,13 @@ export default function CampaignsPage() {
         ]}
       />
     </>
+  )
+}
+
+export default function CampaignsPage() {
+  return (
+    <Suspense fallback={<div className="p-8 text-center text-gray-400 text-sm">Loading campaigns…</div>}>
+      <CampaignsPageContent />
+    </Suspense>
   )
 }
