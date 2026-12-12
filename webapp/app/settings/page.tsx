@@ -11,6 +11,7 @@ import { SchedulesSection } from '@/components/SchedulesSection'
 import { ConversationLabelsSection } from '@/components/ConversationLabelsSection'
 import { CustomFieldsSection } from '@/components/CustomFieldsSection'
 import { AutoDraftSection } from '@/components/AutoDraftSection'
+import { ConnectEmailForm, type ConnectedEmailAccount } from '@/components/ConnectEmailForm'
 import { useToast } from '@/components/ToastProvider'
 import { useConfirm } from '@/components/ConfirmDialogProvider'
 import { BillingCreditsSection } from '@/components/BillingCreditsSection'
@@ -39,6 +40,7 @@ interface EmailAccount {
   smtpHost: string | null
   smtpPort: number | null
   smtpUser: string | null
+  imapHost?: string | null
   isDefault: boolean
   dailyLimit?: number
   signature?: string | null
@@ -71,9 +73,7 @@ export default function SettingsPage() {
   // Email accounts
   const [emailAccounts, setEmailAccounts] = useState<EmailAccount[]>([])
   const [addingEmail, setAddingEmail] = useState(false)
-  const [emailForm, setEmailForm] = useState({ name: '', email: '', smtpHost: '', smtpPort: '587', smtpUser: '', smtpPass: '' })
-  const [emailSaving, setEmailSaving] = useState(false)
-  const [emailError, setEmailError] = useState<string | null>(null)
+  const [replySyncingId, setReplySyncingId] = useState<string | null>(null)
   // SES
   const [addingSES, setAddingSES] = useState(false)
   const [sesForm, setSesForm] = useState({ name: '', email: '', awsRegion: 'us-east-1', awsAccessKeyId: '', awsSecretAccessKey: '' })
@@ -81,7 +81,6 @@ export default function SettingsPage() {
   const [sesError, setSesError] = useState<string | null>(null)
   const [sesShowSecret, setSesShowSecret] = useState(false)
   // Guide toggles
-  const [smtpShowGuide, setSmtpShowGuide] = useState(false)
   const [sesShowGuide, setSesShowGuide] = useState(false)
   const [liShowGuide, setLiShowGuide] = useState(false)
   const [waShowGuide, setWaShowGuide] = useState(false)
@@ -383,20 +382,36 @@ export default function SettingsPage() {
       .then(d => { if (d.accounts) setEmailAccounts(d.accounts) })
   }, [])
 
-  async function addEmailAccount() {
-    setEmailSaving(true)
-    setEmailError(null)
-    const res = await fetch('/api/email-accounts', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...emailForm, smtpPort: Number(emailForm.smtpPort) }),
-    })
-    const data = await res.json()
-    if (!res.ok) { setEmailError(data.error ?? 'Failed to save'); setEmailSaving(false); return }
-    setEmailAccounts(prev => [...prev, data.account])
-    setEmailForm({ name: '', email: '', smtpHost: '', smtpPort: '587', smtpUser: '', smtpPass: '' })
+  function handleEmailConnected(account: ConnectedEmailAccount, warning: string | null) {
+    setEmailAccounts(prev => [...prev, account])
     setAddingEmail(false)
-    setEmailSaving(false)
+    toast({
+      title: `${account.email} connected`,
+      description: warning ?? 'Sending and reply detection are ready.',
+      variant: warning ? 'info' : 'success',
+    })
+  }
+
+  async function turnOnReplySync(id: string) {
+    setReplySyncingId(id)
+    try {
+      const res = await fetch('/api/email-accounts', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, enableReplySync: true }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        toast({ title: 'Could not turn on reply detection', description: data.error ?? 'Please try again.', variant: 'error' })
+        return
+      }
+      setEmailAccounts(prev => prev.map(a => a.id === id ? { ...a, ...data.account } : a))
+      toast({ title: 'Reply detection is on', description: 'Replies to this mailbox are now picked up automatically.', variant: 'success' })
+    } catch {
+      toast({ title: 'Network error', description: 'Please try again.', variant: 'error' })
+    } finally {
+      setReplySyncingId(null)
+    }
   }
 
   async function addSendGridAccount() {
@@ -1406,15 +1421,15 @@ export default function SettingsPage() {
               </div>
               <div className="min-w-0">
                 <h2 className="text-base font-semibold text-gray-900 dark:text-white">Email Accounts</h2>
-                <p className="text-xs text-gray-500 dark:text-gray-400">SMTP accounts and Amazon SES for email outreach campaigns.</p>
+                <p className="text-xs text-gray-500 dark:text-gray-400">Connect Gmail, Outlook, Zoho or any mailbox, or send through Amazon SES / SendGrid.</p>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button
-                onClick={() => { setAddingEmail(true); setAddingSES(false) }}
+                onClick={() => { setAddingEmail(true); setAddingSES(false); setAddingSendGrid(false) }}
                 className="flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-emerald-600 border border-emerald-200 rounded-lg hover:bg-emerald-50 transition-colors"
               >
-                <Plus className="w-3.5 h-3.5" /> SMTP
+                <Plus className="w-3.5 h-3.5" /> Connect email
               </button>
               <button
                 onClick={() => { setAddingSES(true); setAddingEmail(false); setAddingSendGrid(false) }}
@@ -1538,7 +1553,7 @@ export default function SettingsPage() {
           {emailAccounts.length === 0 && !addingEmail ? (
             <div className="text-center py-6 border border-dashed border-gray-200 dark:border-gray-700 rounded-lg">
               <p className="text-sm text-gray-500 dark:text-gray-400 mb-2">No email accounts connected yet.</p>
-              <button onClick={() => setAddingEmail(true)} className="text-sm text-emerald-600 hover:underline">+ Connect SMTP account</button>
+              <button onClick={() => { setAddingEmail(true); setAddingSES(false); setAddingSendGrid(false) }} className="text-sm text-emerald-600 hover:underline">+ Connect email</button>
             </div>
           ) : (
             <div className="space-y-2">
@@ -1561,8 +1576,20 @@ export default function SettingsPage() {
                           }
                           {acc.dailyLimit !== undefined && <> · {acc.dailyLimit}/day</>}
                           {acc.warmupActive && <> · <span className="text-amber-600">warming</span></>}
+                          {acc.provider === 'smtp' && (acc.imapHost
+                            ? <> · <span className="text-emerald-600 dark:text-emerald-400">replies tracked</span></>
+                            : <> · <span className="text-amber-600 dark:text-amber-400">replies not tracked</span></>)}
                         </p>
                       </div>
+                      {acc.provider === 'smtp' && !acc.imapHost && (
+                        <button
+                          onClick={() => turnOnReplySync(acc.id)}
+                          disabled={replySyncingId === acc.id}
+                          className="text-xs text-amber-700 dark:text-amber-400 hover:underline font-medium px-2 disabled:opacity-60"
+                        >
+                          {replySyncingId === acc.id ? 'Turning on…' : 'Track replies'}
+                        </button>
+                      )}
                       {acc.isDefault && <span className="text-xs bg-emerald-50 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-400 px-2 py-0.5 rounded-full font-medium">Default</span>}
                       {testResults[acc.id] && (
                         <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${
@@ -1651,71 +1678,11 @@ export default function SettingsPage() {
           )}
 
           {addingEmail && (
-            <div className="mt-3 border border-emerald-200 dark:border-emerald-900 rounded-xl bg-emerald-50 dark:bg-gray-800 overflow-hidden">
-              <div className="flex items-center justify-between px-4 py-3 border-b border-emerald-100 dark:border-emerald-900/50">
-                <p className="text-sm font-semibold text-gray-800 dark:text-gray-200">Connect SMTP account</p>
-                <button onClick={() => setSmtpShowGuide(g => !g)} className="text-xs text-emerald-600 dark:text-emerald-400 hover:underline font-medium">
-                  {smtpShowGuide ? 'Hide guide ↑' : 'How to set this up ↓'}
-                </button>
-              </div>
-              {smtpShowGuide && (
-                <div className="px-4 py-3 bg-white dark:bg-gray-900 border-b border-emerald-100 dark:border-emerald-900/50 space-y-3">
-                  <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Gmail app password · 3 steps</p>
-                  <div className="flex gap-3">
-                    <div className="w-6 h-6 rounded-full bg-emerald-600 text-white text-xs font-bold flex items-center justify-center flex-shrink-0 mt-0.5">1</div>
-                    <div>
-                      <p className="text-sm font-medium text-gray-800 dark:text-gray-200">Enable 2-Step Verification on your Google account</p>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Google blocks regular passwords for third-party apps. 2FA must be on before you can generate an app password.</p>
-                      <a href="https://myaccount.google.com/security" target="_blank" rel="noopener noreferrer" className="inline-block mt-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:underline">myaccount.google.com/security →</a>
-                    </div>
-                  </div>
-                  <div className="flex gap-3">
-                    <div className="w-6 h-6 rounded-full bg-emerald-600 text-white text-xs font-bold flex items-center justify-center flex-shrink-0 mt-0.5">2</div>
-                    <div>
-                      <p className="text-sm font-medium text-gray-800 dark:text-gray-200">Generate an App Password</p>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Go to <strong>Security → App passwords</strong> (you may need to search for it). Select app: <strong>Mail</strong>, device: <strong>Other</strong>, name it &quot;OutreachAI&quot;. Copy the 16-character password.</p>
-                      <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer" className="inline-block mt-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:underline">myaccount.google.com/apppasswords →</a>
-                    </div>
-                  </div>
-                  <div className="flex gap-3">
-                    <div className="w-6 h-6 rounded-full bg-emerald-600 text-white text-xs font-bold flex items-center justify-center flex-shrink-0 mt-0.5">3</div>
-                    <div>
-                      <p className="text-sm font-medium text-gray-800 dark:text-gray-200">Fill in the form below</p>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">SMTP host: <code className="bg-gray-100 dark:bg-gray-700 px-1 rounded">smtp.gmail.com</code> · Port: <code className="bg-gray-100 dark:bg-gray-700 px-1 rounded">587</code> · Username: your Gmail address · Password: the 16-char app password.</p>
-                    </div>
-                  </div>
-                  <div className="p-3 bg-amber-50 dark:bg-amber-950/30 rounded-lg border border-amber-100 dark:border-amber-900/50">
-                    <p className="text-xs text-amber-700 dark:text-amber-300"><strong>Limit:</strong> Gmail allows ~500 emails/day (free) or ~2,000/day (Google Workspace). For higher volume, use a dedicated sending service like SendGrid.</p>
-                  </div>
-                </div>
-              )}
-              <div className="px-4 py-3 space-y-2">
-              {emailError && <p className="text-xs text-red-500">{emailError}</p>}
-              {[
-                { key: 'name', placeholder: 'Sender name (e.g. Your Name)', type: 'text' },
-                { key: 'email', placeholder: 'From address (e.g. you@yourdomain.com)', type: 'email' },
-                { key: 'smtpHost', placeholder: 'SMTP host (e.g. smtp.gmail.com)', type: 'text' },
-                { key: 'smtpPort', placeholder: 'SMTP port (587 or 465)', type: 'number' },
-                { key: 'smtpUser', placeholder: 'SMTP username (usually your email)', type: 'text' },
-                { key: 'smtpPass', placeholder: 'SMTP password / app password', type: 'password' },
-              ].map(({ key, placeholder, type }) => (
-                <input
-                  key={key}
-                  type={type}
-                  placeholder={placeholder}
-                  value={emailForm[key as keyof typeof emailForm]}
-                  onChange={e => setEmailForm(f => ({ ...f, [key]: e.target.value }))}
-                  className="w-full px-3 py-2 text-sm text-gray-900 dark:text-white bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 placeholder-gray-400 dark:placeholder-gray-500"
-                />
-              ))}
-              <div className="flex gap-2 pt-1">
-                <button onClick={addEmailAccount} disabled={emailSaving} className="px-4 py-2 text-sm bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 font-medium disabled:opacity-60">
-                  {emailSaving ? 'Saving…' : 'Save'}
-                </button>
-                <button onClick={() => { setAddingEmail(false); setEmailError(null); setSmtpShowGuide(false) }} className="px-4 py-2 text-sm text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700">Cancel</button>
-              </div>
-              </div>
-            </div>
+            <ConnectEmailForm
+              className="mt-3"
+              onConnected={handleEmailConnected}
+              onCancel={() => setAddingEmail(false)}
+            />
           )}
 
           {addingSES && (
