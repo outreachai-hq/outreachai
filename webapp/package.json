@@ -28,6 +28,7 @@
     "test:critical:show-report": "playwright show-report playwright-report",
     "test:all-flows": "playwright test --config playwright.config.ts tests/e2e/all-flows.spec.ts",
     "test:all-flows:prod": "PLAYWRIGHT_BASE_URL=https://outreachai.in playwright test --config playwright.config.ts tests/e2e/all-flows.spec.ts",
+    "test:e2e:all-pages": "playwright test --config playwright.config.ts tests/e2e/pages/",
     "db:migrate:prod": "ts-node --compiler-options '{\"module\":\"CommonJS\"}' scripts/migrate-prod.ts"
   },
   "prisma": {
