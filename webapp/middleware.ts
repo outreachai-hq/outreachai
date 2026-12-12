@@ -1,9 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 
-const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+function buildCorsHeaders(req: NextRequest): Record<string, string> {
+  const origin = req.headers.get('origin') || ''
+  const isChromeExt = origin.startsWith('chrome-extension://')
+  return {
+    'Access-Control-Allow-Origin': isChromeExt ? origin : '*',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    ...(isChromeExt ? { 'Access-Control-Allow-Credentials': 'true', Vary: 'Origin' } : {}),
+  }
 }
 
 const EXTENSION_ROUTES = new Set([
@@ -26,13 +31,15 @@ function isExtensionRoute(pathname: string) {
 export function middleware(req: NextRequest) {
   if (!isExtensionRoute(req.nextUrl.pathname)) return NextResponse.next()
 
+  const headers = buildCorsHeaders(req)
+
   // Handle CORS preflight
   if (req.method === 'OPTIONS') {
-    return new NextResponse(null, { status: 204, headers: CORS_HEADERS })
+    return new NextResponse(null, { status: 204, headers })
   }
 
   const res = NextResponse.next()
-  Object.entries(CORS_HEADERS).forEach(([k, v]) => res.headers.set(k, v))
+  Object.entries(headers).forEach(([k, v]) => res.headers.set(k, v))
   return res
 }
 

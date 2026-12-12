@@ -3,16 +3,17 @@
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import {
+  ArrowRight,
   Calendar,
+  Check,
   CheckCircle2,
-  Download,
   ExternalLink,
   Loader2,
-  Puzzle,
   Square,
   X,
   Zap,
 } from 'lucide-react'
+import { CHROME_STORE_URL } from '@/lib/extension'
 import {
   type AutopilotBatchState,
   saveAutopilotBatchToSession,
@@ -37,11 +38,13 @@ export function LinkedInAutopilotBanner({
   onComplete?: () => void
 }) {
   const [summary, setSummary] = useState<StatusSummary | null>(null)
-  const [retrying, setRetrying] = useState(false)
+  const [stepIdx, setStepIdx] = useState(0)
+  const [copiedNotice, setCopiedNotice] = useState(false)
   const [stopped, setStopped] = useState(false)
 
   useEffect(() => {
     setStopped(false)
+    setStepIdx(0)
     if (!batch || batch.queuedItems.length === 0) {
       setSummary(null)
       return
@@ -68,7 +71,6 @@ export function LinkedInAutopilotBanner({
         }
         setSummary(nextSummary)
 
-        // If extension started delivering via #oa_boot on LinkedIn tab, automatically switch banner to active progress!
         if (nextSummary.sent > 0 && batch && !batch.extensionStarted) {
           const updated = { ...batch, extensionStarted: true, extensionError: null }
           saveAutopilotBatchToSession(updated)
@@ -95,16 +97,48 @@ export function LinkedInAutopilotBanner({
 
   if (!batch || batch.queuedItems.length === 0) return null
 
-  const total = summary?.total ?? batch.queuedItems.length
+  const items = batch.queuedItems
+  const total = summary?.total ?? items.length
   const sent = summary?.sent ?? 0
   const failed = summary?.failed ?? 0
   const pending = summary?.pending ?? Math.max(0, total - sent - failed)
   const finished = pending === 0 && total > 0
   const progressPct = total > 0 ? Math.min(100, Math.round(((sent + failed) / total) * 100)) : 0
 
-  async function handleRetryExtension() {
+  async function handleNextQuickLead() {
     if (!batch) return
-    setRetrying(true)
+    const current = items[stepIdx]
+    // Mark current lead done when advancing
+    if (current) {
+      fetch(`/api/linkedin-actions/${encodeURIComponent(current.actionId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'done' }),
+      }).catch(() => {})
+    }
+
+    const nextIdx = stepIdx + 1
+    if (nextIdx >= items.length) {
+      setSummary({ total: items.length, sent: items.length, pending: 0, failed: 0 })
+      onComplete?.()
+      return
+    }
+
+    const nextLead = items[nextIdx]
+    setStepIdx(nextIdx)
+    try {
+      await navigator.clipboard?.writeText(nextLead.message)
+      setCopiedNotice(true)
+      setTimeout(() => setCopiedNotice(false), 2000)
+    } catch {
+      // ignore
+    }
+
+    window.open(nextLead.linkedinUrl, '_blank', 'noopener,noreferrer')
+  }
+
+  async function handleResumeExtension() {
+    if (!batch) return
     const handoff = await triggerExtensionAutopilot(batch.queuedItems)
     const updated: AutopilotBatchState = {
       ...batch,
@@ -114,7 +148,7 @@ export function LinkedInAutopilotBanner({
     }
     saveAutopilotBatchToSession(updated)
     onBatchChange(updated)
-    setRetrying(false)
+    setStopped(false)
   }
 
   function handleStop() {
@@ -134,10 +168,10 @@ export function LinkedInAutopilotBanner({
           <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 flex-shrink-0 mt-0.5" />
           <div>
             <p className="text-sm font-bold text-emerald-900 dark:text-emerald-200">
-              All LinkedIn DMs Sent! ({sent}/{total} delivered{failed > 0 ? ` · ${failed} skipped` : ''})
+              All LinkedIn Messages Sent! ({sent}/{total} delivered)
             </p>
             <p className="text-xs text-emerald-700 dark:text-emerald-300 mt-0.5">
-              Whenever a lead replies on LinkedIn, OutReachAI automatically replies and shares your meeting booking link (
+              Replies sync to your Unified Inbox automatically with your booking link (
               <code className="font-mono text-[11px]">{batch.meetingUrl}</code>).
             </p>
           </div>
@@ -163,23 +197,25 @@ export function LinkedInAutopilotBanner({
     )
   }
 
+  // Zero-Extension / Quick-Send Mode (Zero technical jargon!)
   if (!batch.extensionStarted) {
+    const currentLead = items[Math.min(stepIdx, items.length - 1)]
+    const nextLead = items[stepIdx + 1]
     return (
       <div className="rounded-xl border border-blue-200 dark:border-blue-800/70 bg-blue-50/80 dark:bg-blue-950/30 p-4 space-y-3 shadow-sm">
         <div className="flex items-start justify-between gap-3">
-          <div className="flex items-start gap-2.5">
-            <Puzzle className="w-5 h-5 text-blue-600 dark:text-blue-400 flex-shrink-0 mt-0.5" />
-            <div>
-              <p className="text-sm font-bold text-gray-900 dark:text-white">
-                LinkedIn Opened ({sent}/{total} Sent) — Message Copied &amp; Autopilot Ready
-              </p>
-              <p className="text-xs text-gray-700 dark:text-gray-300 mt-0.5 leading-relaxed">
-                If LinkedIn is already auto-sending in the opened tab, sit back — progress updates here live!{' '}
-                <strong>If it is not auto-clicking Send yet:</strong> you likely have the older Chrome Web Store extension (v1.5) installed.{' '}
-                In <code className="font-mono">chrome://extensions</code>, <strong>turn OFF the old Web Store copy</strong> and click{' '}
-                <strong>Load unpacked</strong> with <strong>Extension v1.7</strong> below!
-              </p>
-            </div>
+          <div>
+            <p className="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+              Opened {currentLead?.name || 'Lead'} on LinkedIn ({stepIdx + 1} of {items.length}) — Message Copied!
+            </p>
+            <p className="text-xs text-gray-600 dark:text-gray-300 mt-0.5">
+              With the OutReachAI Chrome Extension active, DMs send hands-free. Without it, just press{' '}
+              <kbd className="px-1.5 py-0.5 rounded bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 font-mono text-[10px]">
+                Ctrl+V
+              </kbd>{' '}
+              to paste &amp; click <strong>Next Lead</strong> below!
+            </p>
           </div>
           <button
             type="button"
@@ -194,27 +230,33 @@ export function LinkedInAutopilotBanner({
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            onClick={handleRetryExtension}
-            disabled={retrying}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-60 transition-colors shadow-sm"
+            onClick={handleNextQuickLead}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors shadow-sm"
           >
-            {retrying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
-            Launch LinkedIn Auto-Send ({total}) <ExternalLink className="w-3 h-3" />
+            {copiedNotice ? (
+              <>
+                <Check className="w-3.5 h-3.5" /> Copied &amp; Opened!
+              </>
+            ) : nextLead ? (
+              <>
+                Next Lead ({stepIdx + 2}/{items.length}): {nextLead.name} <ArrowRight className="w-3.5 h-3.5" />
+              </>
+            ) : (
+              <>
+                <CheckCircle2 className="w-3.5 h-3.5" /> Finish All ({items.length}/{items.length})
+              </>
+            )}
           </button>
+
           <a
-            href="/outreachai-extension-v1.7.zip"
-            download
+            href={CHROME_STORE_URL}
+            target="_blank"
+            rel="noopener noreferrer"
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 text-gray-800 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
           >
-            <Download className="w-3.5 h-3.5 text-blue-600" />
-            Download Autopilot v1.7 (.zip)
+            <ExternalLink className="w-3.5 h-3.5 text-blue-600" />
+            Add 1-Click Chrome Extension
           </a>
-          <Link
-            href="/download-extension"
-            className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline px-1.5 py-1"
-          >
-            30-sec Setup Steps →
-          </Link>
         </div>
       </div>
     )
@@ -247,7 +289,7 @@ export function LinkedInAutopilotBanner({
           {stopped ? (
             <button
               type="button"
-              onClick={handleRetryExtension}
+              onClick={handleResumeExtension}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors"
             >
               <Zap className="w-3.5 h-3.5" /> Resume

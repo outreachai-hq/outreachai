@@ -379,10 +379,10 @@ export default function LinkedInFinderPage() {
       toast({
         title: batch.extensionStarted
           ? `Sending DMs to ${batch.queuedItems.length} leads automatically!`
-          : `${batch.queuedItems.length} LinkedIn DMs prepared!`,
+          : `Opened ${batch.queuedItems[0]?.name || 'Lead #1'} on LinkedIn!`,
         description: batch.extensionStarted
           ? 'Your LinkedIn tab is now auto-delivering each message hands-free.'
-          : 'Enable Chrome Extension v1.6 once in the banner below to auto-send.',
+          : 'Personalized message copied — press Ctrl+V on LinkedIn or click Next Lead in the bar below.',
         variant: 'success',
       })
     } catch (err) {

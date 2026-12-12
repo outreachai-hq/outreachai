@@ -1,15 +1,49 @@
 // Background service worker — handles 1-Click LinkedIn Autopilot, follow-up alarms, notifications, and AI API calls
 
-// ─── Open welcome page on first install + schedule periodic reply queue check ──
-chrome.runtime.onInstalled.addListener((details) => {
+// ─── Zero-Click Cookie Auto-Connect + Welcome on Install ─────────────────────
+async function ensureAutoConnected() {
+  const existing = await chrome.storage.local.get(['dashToken', 'dashEmail', 'dashUrl'])
+  if (existing.dashToken) {
+    return { connected: true, email: existing.dashEmail || '', dashUrl: existing.dashUrl || 'https://outreachai.in' }
+  }
+
+  for (const base of ['https://outreachai.in', 'http://localhost:3005', 'http://localhost:3000']) {
+    try {
+      const res = await fetch(`${base}/api/extension/session-token`, {
+        method: 'POST',
+        credentials: 'include',
+      })
+      if (res.ok) {
+        const data = await res.json()
+        if (data?.token) {
+          const payload = {
+            dashToken: data.token,
+            dashEmail: data.email || '',
+            dashPlan: data.plan || 'free',
+            dashUrl: base,
+          }
+          await chrome.storage.local.set(payload)
+          return { connected: true, email: payload.dashEmail, dashUrl: base }
+        }
+      }
+    } catch {
+      // try next base
+    }
+  }
+  return { connected: false }
+}
+
+chrome.runtime.onInstalled.addListener(async (details) => {
   chrome.alarms.create('autopilot_reply_check', { periodInMinutes: 2 })
-  if (details.reason === 'install') {
+  const auto = await ensureAutoConnected()
+  if (details.reason === 'install' && !auto.connected) {
     chrome.tabs.create({ url: 'https://outreachai.in/welcome-extension' })
   }
 })
 
 chrome.runtime.onStartup?.addListener(() => {
   chrome.alarms.create('autopilot_reply_check', { periodInMinutes: 2 })
+  ensureAutoConnected().catch(() => {})
 })
 
 // ─── Helpers for 1-Click LinkedIn Autopilot ───────────────────────────────────
@@ -109,6 +143,7 @@ async function dispatchCurrentAutopilotLead() {
 }
 
 async function startAutopilotQueue(passedActions, makeFirstTabActive = true) {
+  await ensureAutoConnected().catch(() => {})
   const { dashToken, dashUrl } = await chrome.storage.local.get(['dashToken', 'dashUrl'])
   let rawList = Array.isArray(passedActions) ? passedActions : []
 
@@ -229,6 +264,13 @@ async function handleAutopilotStepDone({ actionId, ok, error, stopAll }) {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg.type !== 'string') return false
 
+  if (msg.type === 'AUTO_CONNECT_CHECK') {
+    ensureAutoConnected()
+      .then((res) => sendResponse(res))
+      .catch(() => sendResponse({ connected: false }))
+    return true
+  }
+
   if (msg.type === 'START_LINKEDIN_AUTOPILOT') {
     startAutopilotQueue(msg.actions, msg.background !== true)
       .then((res) => sendResponse(res))
@@ -239,6 +281,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'BOOTSTRAP_AUTOPILOT_FROM_TAB') {
     ;(async () => {
       try {
+        await ensureAutoConnected().catch(() => {})
         const { dashToken, dashUrl, autopilotState } = await chrome.storage.local.get([
           'dashToken',
           'dashUrl',

@@ -7,7 +7,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
-  Download,
+  ExternalLink,
   Loader2,
   MessageSquare,
   Puzzle,
@@ -17,6 +17,7 @@ import {
   X,
   Zap,
 } from 'lucide-react'
+import { CHROME_STORE_URL } from '@/lib/extension'
 import { cn } from '@/lib/cn'
 import {
   type AutopilotBatchState,
@@ -359,12 +360,13 @@ export function BulkLinkedInModal({
                     Start Auto-Sending Now
                   </button>
                   <a
-                    href="/outreachai-extension-v1.7.zip"
-                    download
+                    href={CHROME_STORE_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
                     className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-white dark:bg-gray-900 border border-blue-200 dark:border-blue-700 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-gray-800 whitespace-nowrap transition-colors"
                   >
-                    <Download className="w-3.5 h-3.5" />
-                    Download Extension v1.7 (.zip)
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Add to Chrome (1-Click)
                   </a>
                 </div>
               </div>
