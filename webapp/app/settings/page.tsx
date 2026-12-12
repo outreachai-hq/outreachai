@@ -864,12 +864,10 @@ export default function SettingsPage() {
   const SECTION_CATEGORY: Record<string, string> = Object.fromEntries(
     NAV_GROUPS.flatMap(g => g.items.map(i => [i.id, g.label]))
   )
-  const isSectionVisible = (id: string) =>
-    activeCategory === 'All' || SECTION_CATEGORY[id] === activeCategory
+  const ALL_SECTION_IDS = new Set(NAV_GROUPS.flatMap(g => g.items.map(i => i.id)))
+  const isSectionVisible = (id: string) => activeSection === id
 
-  const visibleNavItems = NAV_GROUPS.filter(
-    g => activeCategory === 'All' || g.label === activeCategory
-  ).flatMap(g => g.items)
+  const visibleNavItems = NAV_GROUPS.flatMap(g => g.items)
 
   const hasEmailConnected = emailAccounts.length > 0
   const hasLinkedInConnected = Boolean(linkedInStatus?.connected) || linkedInProfiles.length > 0 || extensionSynced
@@ -877,15 +875,11 @@ export default function SettingsPage() {
 
   function jumpToSection(id: string) {
     const cat = SECTION_CATEGORY[id]
-    if (activeCategory !== 'All' && cat && cat !== activeCategory) {
-      setActiveCategory(cat)
-    }
+    if (cat) setActiveCategory(cat)
     setActiveSection(id)
     history.replaceState(null, '', `#${id}`)
-    requestAnimationFrame(() => {
-      const el = document.getElementById(id)
-      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    })
+    const scrollRoot = document.querySelector('main') as HTMLElement | null
+    if (scrollRoot) scrollRoot.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
   useEffect(() => {
@@ -905,146 +899,126 @@ export default function SettingsPage() {
     setTimeout(() => setSnippetCopied(false), 2000)
   }
 
-  // Fix 5: useLayoutEffect + rAF waits for paint before scrolling, more reliable than setTimeout
+  // Sync active tab from URL hash on initial load and hash navigation
   useLayoutEffect(() => {
-    const hash = window.location.hash.slice(1)
-    if (!hash) return
-    requestAnimationFrame(() => {
-      const el = document.getElementById(hash)
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    const syncFromHash = () => {
+      const hash = window.location.hash.slice(1)
+      if (hash && ALL_SECTION_IDS.has(hash)) {
         setActiveSection(hash)
+        const cat = SECTION_CATEGORY[hash]
+        if (cat) setActiveCategory(cat)
       }
-    })
-  }, [])
-
-  useEffect(() => {
-    const sectionIds = NAV_GROUPS.flatMap(g => g.items.map(i => i.id))
-    const scrollRoot = document.querySelector('main') as HTMLElement | null
-    const observer = new IntersectionObserver(
-      entries => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            const id = entry.target.id
-            setActiveSection(id)
-            history.replaceState(null, '', `#${id}`)
-          }
-        }
-      },
-      { root: scrollRoot, rootMargin: '-10% 0px -75% 0px' }
-    )
-    for (const id of sectionIds) {
-      const el = document.getElementById(id)
-      if (el) observer.observe(el)
     }
-    return () => observer.disconnect()
+    syncFromHash()
+    window.addEventListener('hashchange', syncFromHash)
+    return () => window.removeEventListener('hashchange', syncFromHash)
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
-    <div className="p-4 md:p-8 min-w-0 max-w-full">
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Settings</h1>
-        <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">Manage your account, extension, and connected services.</p>
-      </div>
-
-      {/* Setup Health Summary Bar */}
-      <div className="mb-6 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4 min-w-0 max-w-full">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
-              Setup Health
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <button
-              type="button"
-              onClick={() => jumpToSection('email-accounts')}
-              className={cn(
-                'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors',
-                hasEmailConnected
-                  ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
-                  : 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50'
-              )}
-            >
-              {hasEmailConnected ? (
-                <CheckCircle2 className="w-3.5 h-3.5" />
-              ) : (
-                <Circle className="w-3 h-3" />
-              )}
-              <span>Email Account:</span>
-              <span className="font-semibold">{hasEmailConnected ? 'Connected' : 'Not set'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => jumpToSection('linkedin')}
-              className={cn(
-                'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors',
-                hasLinkedInConnected
-                  ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
-                  : 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50'
-              )}
-            >
-              {hasLinkedInConnected ? (
-                <CheckCircle2 className="w-3.5 h-3.5" />
-              ) : (
-                <Circle className="w-3 h-3" />
-              )}
-              <span>LinkedIn:</span>
-              <span className="font-semibold">{hasLinkedInConnected ? 'Connected' : 'Not set'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => jumpToSection('ai-providers')}
-              className={cn(
-                'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors',
-                hasAiProvider
-                  ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
-                  : 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50'
-              )}
-            >
-              {hasAiProvider ? (
-                <CheckCircle2 className="w-3.5 h-3.5" />
-              ) : (
-                <Circle className="w-3 h-3" />
-              )}
-              <span>AI Provider:</span>
-              <span className="font-semibold">{hasAiProvider ? 'Active' : 'Not set'}</span>
-            </button>
-
-            <Link
-              href="/welcome-extension"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border bg-blue-50 dark:bg-blue-950/60 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 transition-colors"
-            >
-              <Puzzle className="w-3.5 h-3.5" />
-              <span>Chrome Extension</span>
-              <ArrowRight className="w-3 h-3" />
-            </Link>
-          </div>
+    <div className="p-4 sm:p-6 md:p-8 max-w-6xl mx-auto min-w-0">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900 dark:text-white tracking-tight">Settings</h1>
+          <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">
+            Connect your email, LinkedIn, AI engine, and outreach preferences in one place.
+          </p>
         </div>
+        <Link
+          href="/billing"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition-colors"
+        >
+          Plans &amp; Billing <ArrowRight className="w-3.5 h-3.5" />
+        </Link>
       </div>
 
-      {/* Category Filter Tabs (all viewports) */}
-      <div className="mb-4 flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 max-w-full">
-        {['All', ...NAV_GROUPS.map(g => g.label)].map(cat => (
-          <button
-            key={cat}
-            type="button"
-            onClick={() => setActiveCategory(cat)}
-            className={cn(
-              'flex-shrink-0 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors border',
-              activeCategory === cat
-                ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800'
-            )}
-          >
-            {cat}
-          </button>
-        ))}
+      {/* Quick Setup Cards */}
+      <div className="mb-6 grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <button
+          type="button"
+          onClick={() => jumpToSection('email-accounts')}
+          className={cn(
+            'text-left p-3.5 rounded-2xl border transition-all flex items-center justify-between gap-3',
+            activeSection === 'email-accounts'
+              ? 'border-blue-600 ring-1 ring-blue-600 bg-blue-50/40 dark:bg-blue-950/30'
+              : 'bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800 hover:border-gray-300',
+          )}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center flex-shrink-0">
+              <Mail className="w-4 h-4 text-emerald-600" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-gray-900 dark:text-white truncate">1. Email Mailbox</p>
+              <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
+                {hasEmailConnected ? `${emailAccounts.length} connected` : 'Connect Gmail / Outlook'}
+              </p>
+            </div>
+          </div>
+          {hasEmailConnected ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+          ) : (
+            <span className="text-[11px] font-semibold text-blue-600 flex-shrink-0">Connect →</span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => jumpToSection('linkedin')}
+          className={cn(
+            'text-left p-3.5 rounded-2xl border transition-all flex items-center justify-between gap-3',
+            activeSection === 'linkedin'
+              ? 'border-blue-600 ring-1 ring-blue-600 bg-blue-50/40 dark:bg-blue-950/30'
+              : 'bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800 hover:border-gray-300',
+          )}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/60 flex items-center justify-center flex-shrink-0">
+              <span className="text-xs font-black text-blue-600">in</span>
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-gray-900 dark:text-white truncate">2. LinkedIn Account</p>
+              <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
+                {hasLinkedInConnected ? 'Connected & Ready' : 'Link in 10 seconds'}
+              </p>
+            </div>
+          </div>
+          {hasLinkedInConnected ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+          ) : (
+            <span className="text-[11px] font-semibold text-blue-600 flex-shrink-0">Connect →</span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => jumpToSection('ai-providers')}
+          className={cn(
+            'text-left p-3.5 rounded-2xl border transition-all flex items-center justify-between gap-3',
+            activeSection === 'ai-providers'
+              ? 'border-blue-600 ring-1 ring-blue-600 bg-blue-50/40 dark:bg-blue-950/30'
+              : 'bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800 hover:border-gray-300',
+          )}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-purple-50 dark:bg-purple-950/60 flex items-center justify-center flex-shrink-0">
+              <Puzzle className="w-4 h-4 text-purple-600" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-gray-900 dark:text-white truncate">3. AI Personalization</p>
+              <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
+                {hasAiProvider ? 'AI key active' : 'Gemini / OpenAI / Claude'}
+              </p>
+            </div>
+          </div>
+          {hasAiProvider ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+          ) : (
+            <span className="text-[11px] font-semibold text-blue-600 flex-shrink-0">Set up →</span>
+          )}
+        </button>
       </div>
 
-      {/* Mobile/Tablet sticky horizontal section jump bar */}
+      {/* Mobile/Tablet horizontal tab bar */}
       <div className="lg:hidden sticky top-0 z-20 -mx-4 px-4 py-2.5 mb-5 bg-white/95 dark:bg-gray-950/95 backdrop-blur border-y border-gray-200 dark:border-gray-800">
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           {visibleNavItems.map(item => (
@@ -1053,9 +1027,9 @@ export default function SettingsPage() {
               type="button"
               onClick={() => jumpToSection(item.id)}
               className={cn(
-                'flex-shrink-0 px-2.5 py-1 rounded-full text-xs font-medium transition-colors',
+                'flex-shrink-0 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors',
                 activeSection === item.id
-                  ? 'bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-200 ring-1 ring-blue-200 dark:ring-blue-800'
+                  ? 'bg-blue-600 text-white shadow-sm'
                   : 'text-gray-600 dark:text-gray-400 bg-gray-100 dark:bg-gray-800/80 hover:text-gray-900 dark:hover:text-gray-200'
               )}
             >
@@ -1065,77 +1039,82 @@ export default function SettingsPage() {
         </div>
       </div>
 
-      <div className="flex gap-8 items-start">
-        {/* Sticky sidebar nav */}
-        <aside className="hidden lg:block w-48 flex-shrink-0">
-          <nav className="sticky top-4 space-y-5">
-            {NAV_GROUPS.filter(g => activeCategory === 'All' || g.label === activeCategory).map(group => (
+      <div className="flex gap-6 items-start">
+        {/* Clean Boxed Left Tab Navigation */}
+        <aside className="hidden lg:block w-56 flex-shrink-0">
+          <nav className="sticky top-4 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-3 space-y-4 shadow-sm">
+            {NAV_GROUPS.map(group => (
               <div key={group.label}>
-                <p className="text-[10px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-widest mb-1.5 px-2">{group.label}</p>
+                <p className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-1 px-2.5">
+                  {group.label}
+                </p>
                 <div className="space-y-0.5">
-                  {group.items.map(item => (
-                    <a
-                      key={item.id}
-                      href={`#${item.id}`}
-                      onClick={e => {
-                        e.preventDefault()
-                        jumpToSection(item.id)
-                      }}
-                      className={`block px-2 py-1.5 text-sm rounded-lg transition-colors ${
-                        activeSection === item.id
-                          ? 'bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-200 font-medium'
-                          : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-gray-200'
-                      }`}
-                    >
-                      {item.label}
-                    </a>
-                  ))}
+                  {group.items.map(item => {
+                    const isConnectedDot =
+                      (item.id === 'email-accounts' && hasEmailConnected) ||
+                      (item.id === 'linkedin' && hasLinkedInConnected) ||
+                      (item.id === 'ai-providers' && hasAiProvider)
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => jumpToSection(item.id)}
+                        className={cn(
+                          'w-full flex items-center justify-between px-2.5 py-2 text-xs sm:text-sm rounded-xl transition-colors text-left',
+                          activeSection === item.id
+                            ? 'bg-blue-600 text-white font-semibold shadow-sm'
+                            : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 font-medium',
+                        )}
+                      >
+                        <span className="truncate">{item.label}</span>
+                        {isConnectedDot && (
+                          <span
+                            className={cn(
+                              'w-2 h-2 rounded-full flex-shrink-0',
+                              activeSection === item.id ? 'bg-emerald-300' : 'bg-emerald-500',
+                            )}
+                          />
+                        )}
+                      </button>
+                    )
+                  })}
                 </div>
               </div>
             ))}
           </nav>
         </aside>
 
-        {/* Main content */}
-        <div className="flex-1 min-w-0 max-w-2xl flex flex-col gap-6">
+        {/* Focused Active Settings Panel */}
+        <div className="flex-1 min-w-0 max-w-3xl flex flex-col gap-6">
         {/* Connect Extension */}
-        <div id="chrome-extension" hidden={!isSectionVisible('chrome-extension')} className={cn('bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6', !isSectionVisible('chrome-extension') && 'hidden')}>
+        <div id="chrome-extension" hidden={!isSectionVisible('chrome-extension')} className={cn('bg-white dark:bg-gray-900 rounded-2xl border border-gray-200 dark:border-gray-800 p-6 shadow-sm', !isSectionVisible('chrome-extension') && 'hidden')}>
           <div className="flex items-center gap-3 mb-4">
-            <div className="flex items-center justify-center w-9 h-9 bg-blue-50 dark:bg-blue-950 rounded-lg">
+            <div className="flex items-center justify-center w-10 h-10 bg-blue-50 dark:bg-blue-950 rounded-xl">
               <Puzzle className="w-5 h-5 text-blue-600" />
             </div>
             <div>
-              <h2 className="text-base font-semibold text-gray-900 dark:text-white">Connect Chrome Extension</h2>
+              <h2 className="text-base font-semibold text-gray-900 dark:text-white">Chrome Extension (1-Click Auto-DM)</h2>
               <p className="text-xs text-gray-500 dark:text-gray-400">
-                Sign in to the extension with your OutreachAI account to sync contacts and templates.
+                Add to Chrome once — connects automatically with zero manual login or API keys.
               </p>
             </div>
           </div>
 
-          <div className="mb-4">
+          <div className="flex flex-wrap items-center gap-2.5">
             <Link
-              href="/welcome-extension"
-              className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-colors"
+              href="/download-extension"
+              className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2.5 rounded-xl transition-colors shadow-sm"
             >
               <Puzzle className="w-4 h-4" />
-              Launch one-click Extension Connect →
+              Get Chrome Extension (1-Click) →
+            </Link>
+            <Link
+              href="/welcome-extension"
+              className="inline-flex items-center gap-2 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200 text-sm font-medium px-4 py-2.5 rounded-xl transition-colors"
+            >
+              Sync Account Status
             </Link>
           </div>
-
-          <ol className="space-y-2 text-sm text-gray-600 dark:text-gray-400">
-            <li className="flex items-start gap-2">
-              <span className="flex-shrink-0 w-5 h-5 rounded-full bg-blue-100 dark:bg-blue-900 text-blue-700 dark:text-blue-200 text-xs font-bold flex items-center justify-center mt-0.5">1</span>
-              <span>Click the OutreachAI extension icon in your Chrome toolbar.</span>
-            </li>
-            <li className="flex items-start gap-2">
-              <span className="flex-shrink-0 w-5 h-5 rounded-full bg-blue-100 dark:bg-blue-900 text-blue-700 dark:text-blue-200 text-xs font-bold flex items-center justify-center mt-0.5">2</span>
-              <span>Under <strong className="text-gray-800 dark:text-gray-200">Dashboard Sync</strong>, enter your OutreachAI email and password, then click <strong className="text-gray-800 dark:text-gray-200">Sign In</strong>.</span>
-            </li>
-            <li className="flex items-start gap-2">
-              <span className="flex-shrink-0 w-5 h-5 rounded-full bg-blue-100 dark:bg-blue-900 text-blue-700 dark:text-blue-200 text-xs font-bold flex items-center justify-center mt-0.5">3</span>
-              <span>Done — contacts, templates, and AI personalization will sync automatically.</span>
-            </li>
-          </ol>
         </div>
 
         {/* LinkedIn Account — Simple 1-Click Connect + Optional Advanced OAuth */}
@@ -1550,11 +1529,12 @@ export default function SettingsPage() {
             </div>
           )}
 
-          {emailAccounts.length === 0 && !addingEmail ? (
-            <div className="text-center py-6 border border-dashed border-gray-200 dark:border-gray-700 rounded-lg">
-              <p className="text-sm text-gray-500 dark:text-gray-400 mb-2">No email accounts connected yet.</p>
-              <button onClick={() => { setAddingEmail(true); setAddingSES(false); setAddingSendGrid(false) }} className="text-sm text-emerald-600 hover:underline">+ Connect email</button>
-            </div>
+          {emailAccounts.length === 0 && !addingSES && !addingSendGrid ? (
+            <ConnectEmailForm
+              className="mt-3"
+              onConnected={handleEmailConnected}
+              onCancel={addingEmail ? () => setAddingEmail(false) : undefined}
+            />
           ) : (
             <div className="space-y-2">
               {emailAccounts.map(acc => {
@@ -1677,7 +1657,7 @@ export default function SettingsPage() {
             </div>
           )}
 
-          {addingEmail && (
+          {addingEmail && emailAccounts.length > 0 && (
             <ConnectEmailForm
               className="mt-3"
               onConnected={handleEmailConnected}

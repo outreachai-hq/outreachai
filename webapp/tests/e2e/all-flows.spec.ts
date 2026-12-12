@@ -363,7 +363,7 @@ test.describe('11. Password Change', () => {
   test.beforeEach(async ({ page }) => { await login(page) })
 
   test('settings page has password section and validates input', async ({ page }) => {
-    await page.goto('/settings')
+    await page.goto('/settings#password')
     await page.waitForLoadState('networkidle').catch(() => {})
 
     // Password section visible
@@ -482,7 +482,7 @@ test.describe('16. Enrichment API Key Settings', () => {
   test.beforeEach(async ({ page }) => { await login(page) })
 
   test('settings page shows Apollo and Hunter key inputs', async ({ page }) => {
-    await page.goto('/settings')
+    await page.goto('/settings#enrichment-keys')
     await page.waitForLoadState('networkidle').catch(() => {})
 
     await expect(page.getByText('Apollo.io').first()).toBeVisible({ timeout: 8_000 })

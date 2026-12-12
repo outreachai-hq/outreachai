@@ -101,6 +101,7 @@ export interface AgentRunSummary {
     firstName: string
     lastName: string | null
     email: string | null
+    linkedinUrl?: string | null
     company: string | null
     headline: string | null
     score: number

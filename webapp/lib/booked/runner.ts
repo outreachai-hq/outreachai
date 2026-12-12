@@ -644,7 +644,10 @@ export async function topUpAgentLeads(agentId: string, deadlineMs: number) {
 async function pickAgentSender(agent: { userId: string; emailAccountId: string | null; timezone: string }) {
   const account = agent.emailAccountId
     ? await prisma.emailAccount.findFirst({ where: { id: agent.emailAccountId, userId: agent.userId } })
-    : await prisma.emailAccount.findFirst({ where: { userId: agent.userId, isDefault: true } })
+    : await prisma.emailAccount.findFirst({
+        where: { userId: agent.userId },
+        orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+      })
 
   if (!account) return { account: null, reason: 'No email sending account connected' }
   if (
@@ -684,6 +687,7 @@ export async function sendAgentEmailForRun(opts: {
   subject: string
   body: string
   inReplyTo?: string | null
+  ignoreSendWindow?: boolean
 }) {
   // Global unsubscribe / bounce suppression check (cross-user safe)
   const suppressed = await prisma.unsubscribe.findFirst({
@@ -694,7 +698,7 @@ export async function sendAgentEmailForRun(opts: {
     return { skippedReason: 'suppressed' as const }
   }
 
-  if (!isWithinSendWindow(opts.timezone, 9, 18)) {
+  if (!opts.ignoreSendWindow && !isWithinSendWindow(opts.timezone, 9, 18)) {
     return { deferUntil: new Date(Date.now() + 60 * 60 * 1000) }
   }
 

@@ -76,6 +76,40 @@ function parseJsonDraft(raw: string): GeneratedDraft | null {
   }
 }
 
+export function buildFallbackColdDraft(opts: {
+  offerBrief: string
+  senderName: string
+  lead: {
+    firstName: string
+    company?: string | null
+    headline?: string | null
+  }
+}): GeneratedDraft {
+  const first = (opts.lead.firstName || 'there').replace(/[\[\]{}]/g, '').trim() || 'there'
+  const company = (opts.lead.company || 'your team').replace(/[\[\]{}]/g, '').trim() || 'your team'
+  const briefClean = (opts.offerBrief || 'helping B2B teams automate outbound prospecting and book qualified calls')
+    .replace(/https?:\/\/\S+/gi, '')
+    .replace(/[\[\]{}]/g, '')
+    .trim()
+    .slice(0, 260)
+  const sender = (opts.senderName || 'Outreach Team').replace(/[\[\]{}]/g, '').trim() || 'Outreach Team'
+
+  const subject = `Quick idea for ${company}`.slice(0, 110)
+  const body = [
+    `Hi ${first},`,
+    '',
+    `Noticed your work${opts.lead.company ? ` at ${company}` : ''} and wanted to reach out briefly.`,
+    briefClean.endsWith('.') ? briefClean : `${briefClean}.`,
+    '',
+    'Would you be open to a quick 15-minute chat this week to see if this is relevant?',
+    '',
+    `Best,`,
+    sender,
+  ].join('\n')
+
+  return { subject, body }
+}
+
 export async function generateSafeColdDraft(opts: {
   userId: string
   offerBrief: string
@@ -113,6 +147,7 @@ export async function generateSafeColdDraft(opts: {
 
   let lastDraft: GeneratedDraft | null = null
   let lastErrors: string[] = []
+  let providerErrored = false
 
   for (let attempt = 1; attempt <= 2; attempt++) {
     const prompt =
@@ -120,11 +155,18 @@ export async function generateSafeColdDraft(opts: {
         ? basePrompt
         : `${basePrompt}\n\nYour previous draft failed validation:\n- ${lastErrors.join('\n- ')}\nFix every issue and output valid JSON {"subject","body"}.`
 
-    const raw = await generateText(prompt, {
-      userId: opts.userId,
-      systemPrompt,
-      maxTokens: 350,
-    })
+    let raw = ''
+    try {
+      raw = await generateText(prompt, {
+        userId: opts.userId,
+        systemPrompt,
+        maxTokens: 350,
+      })
+    } catch (err) {
+      providerErrored = true
+      lastErrors = [err instanceof Error ? err.message : 'AI provider unavailable']
+      break
+    }
 
     const parsed = parseJsonDraft(raw)
     if (!parsed) {
@@ -138,6 +180,19 @@ export async function generateSafeColdDraft(opts: {
       return { ok: true, draft: parsed, attemptsUsed: attempt }
     }
     lastErrors = check.errors
+  }
+
+  // If AI key was missing/expired (e.g. 401), seamlessly synthesize a clean personalized draft so runs never stall!
+  if (providerErrored) {
+    const fallback = buildFallbackColdDraft({
+      offerBrief: brief,
+      senderName: opts.senderName,
+      lead: opts.lead,
+    })
+    const check = validateOutreachDraft(fallback)
+    if (check.valid) {
+      return { ok: true, draft: fallback, attemptsUsed: 1 }
+    }
   }
 
   return { ok: false, draft: lastDraft, errors: lastErrors }

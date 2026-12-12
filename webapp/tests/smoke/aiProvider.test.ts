@@ -6,6 +6,7 @@ vi.mock('@/lib/encryption', () => ({ safeDecrypt: (v: string | null) => v || nul
 
 const calls: Array<{ provider: string; model: string; apiKey: string }> = []
 let geminiFailModel: string | null = null
+let anthropicFail401 = false
 
 vi.mock('@anthropic-ai/sdk', () => ({
   default: class {
@@ -13,6 +14,7 @@ vi.mock('@anthropic-ai/sdk', () => ({
     constructor(o: { apiKey: string }) { this.apiKey = o.apiKey }
     messages = {
       create: async (req: { model: string }) => {
+        if (anthropicFail401) throw new Error('401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}')
         calls.push({ provider: 'anthropic', model: req.model, apiKey: this.apiKey })
         return { content: [{ type: 'text', text: ' claude says hi ' }] }
       },
@@ -66,6 +68,7 @@ function userKeys(keys: { aiKeyAnthropic?: string; aiKeyOpenai?: string; aiKeyGe
 beforeEach(() => {
   calls.length = 0
   geminiFailModel = null
+  anthropicFail401 = false
   for (const k of ENV_KEYS) { saved[k] = process.env[k]; delete process.env[k] }
 })
 afterEach(() => {
@@ -133,6 +136,16 @@ describe('AI provider selection', () => {
     process.env.ANTHROPIC_API_KEY = 'server-anthropic'
     userKeys({ aiKeyGemini: 'user-gemini' })
     expect(await getAvailableProviders('u1')).toEqual(['anthropic', 'gemini'])
+  })
+
+  it('automatically falls back to Gemini when Anthropic fails with 401 invalid x-api-key', async () => {
+    anthropicFail401 = true
+    process.env.ANTHROPIC_API_KEY = 'expired-claude-key'
+    process.env.GEMINI_API_KEY = 'valid-gemini-key'
+    userKeys({})
+    const out = await generateText('Write intro', { userId: 'u1' })
+    expect(out).toBe('gemini says hi')
+    expect(calls[0]).toMatchObject({ provider: 'gemini', apiKey: 'valid-gemini-key' })
   })
 })
 
