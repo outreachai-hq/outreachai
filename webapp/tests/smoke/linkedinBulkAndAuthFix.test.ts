@@ -1,0 +1,176 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { NextRequest } from 'next/server'
+import { prisma } from '@/lib/prisma'
+import { cleanEnvSecret } from '@/lib/cleanEnvSecret'
+import {
+  extractLinkedInProfileId,
+  handleLinkedInInboundReplies,
+  renderLinkedInTemplate,
+} from '@/lib/linkedinAutoReply'
+import { POST as bulkLinkedInRoute } from '@/app/api/linkedin-actions/bulk/route'
+import { POST as quickConnectLinkedInRoute } from '@/app/api/linkedin-accounts/route'
+
+vi.mock('@/lib/ai', () => ({
+  getAvailableProviders: vi.fn().mockResolvedValue(['gemini']),
+  generateText: vi.fn().mockResolvedValue(
+    'Thanks for replying Priya! Let us hop on a quick 15-min call — pick any slot here: https://outreachai.in/meet/arjun-demo',
+  ),
+}))
+
+vi.mock('@/lib/classifyReply', () => ({
+  classifyReplyIfNeeded: vi.fn().mockResolvedValue(undefined),
+}))
+
+describe('OAuth Configuration Error Guard (cleanEnvSecret)', () => {
+  it('strips trailing newlines, whitespace, and accidental quotes from Vercel env secrets', () => {
+    expect(cleanEnvSecret('GOCSPX-secret123\n')).toBe('GOCSPX-secret123')
+    expect(cleanEnvSecret('  "GOCSPX-quoted\r\n"  ')).toBe('GOCSPX-quoted')
+    expect(cleanEnvSecret("'single-quoted'")).toBe('single-quoted')
+    expect(cleanEnvSecret(undefined)).toBe('')
+  })
+})
+
+describe('Simple LinkedIn Profile Quick-Connect (POST /api/linkedin-accounts)', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('normalizes bare LinkedIn usernames into full profile URLs without requiring developer keys', async () => {
+    vi.mocked(prisma.linkedInAccount.count).mockResolvedValueOnce(0)
+    vi.mocked(prisma.linkedInAccount.create).mockResolvedValueOnce({
+      id: 'li_1',
+      name: 'Shaurya Mishra',
+      profileUrl: 'https://www.linkedin.com/in/shaurya-mishra',
+    } as never)
+
+    const req = new NextRequest('http://localhost:3000/api/linkedin-accounts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Shaurya Mishra', profileUrl: 'shaurya-mishra' }),
+    })
+    const res = await quickConnectLinkedInRoute(req)
+    expect(res.status).toBe(201)
+    const json = await res.json()
+    expect(json.account.profileUrl).toBe('https://www.linkedin.com/in/shaurya-mishra')
+  })
+})
+
+describe('Bulk LinkedIn Outreach & Reply-to-Meeting Loop', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('extracts LinkedIn profile slugs and renders personalized templates with meeting links', () => {
+    expect(extractLinkedInProfileId('https://www.linkedin.com/in/priya-sharma-99/?trk=public')).toBe('priya-sharma-99')
+    expect(extractLinkedInProfileId('@rohan-k')).toBe('rohan-k')
+
+    const msg = renderLinkedInTemplate(
+      'Hi {{firstName}}, loved what {{company}} is building! Grab a slot: {{meetingLink}}',
+      {
+        firstName: 'Priya',
+        company: 'CloudScale',
+        meetingLink: 'https://outreachai.in/meet/shaurya',
+      },
+    )
+    expect(msg).toBe('Hi Priya, loved what CloudScale is building! Grab a slot: https://outreachai.in/meet/shaurya')
+  })
+
+  it('POST /api/linkedin-actions/bulk queues personalized messages, creates Inbox threads, and enables auto-reply', async () => {
+    vi.mocked(prisma.meetingPage.findUnique).mockResolvedValueOnce({
+      id: 'mp_1',
+      slug: 'shaurya-call',
+      active: true,
+    } as never)
+    vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({
+      aiReplyAutoDraft: 'off',
+    } as never)
+    vi.mocked(prisma.user.update).mockResolvedValueOnce({} as never)
+    vi.mocked(prisma.lead.findMany).mockResolvedValueOnce([
+      {
+        id: 'lead_1',
+        firstName: 'Priya',
+        lastName: 'Sharma',
+        company: 'CloudScale',
+        headline: 'VP Engineering',
+        linkedinUrl: 'https://www.linkedin.com/in/priya-sharma',
+        aiOpener: null,
+      },
+      {
+        id: 'lead_2',
+        firstName: 'Rohan',
+        lastName: 'Kulkarni',
+        company: 'FinPulse',
+        headline: 'Founder',
+        linkedinUrl: 'https://www.linkedin.com/in/rohan-kulkarni',
+        aiOpener: null,
+      },
+    ] as never)
+    vi.mocked(prisma.contact.findFirst).mockResolvedValue(null)
+    vi.mocked(prisma.contact.create).mockResolvedValue({ id: 'ct_1' } as never)
+    vi.mocked(prisma.conversation.upsert).mockResolvedValue({ id: 'conv_1' } as never)
+    vi.mocked(prisma.linkedInAction.create)
+      .mockResolvedValueOnce({ id: 'act_1' } as never)
+      .mockResolvedValueOnce({ id: 'act_2' } as never)
+    vi.mocked(prisma.message.create).mockResolvedValue({} as never)
+    vi.mocked(prisma.lead.update).mockResolvedValue({} as never)
+
+    const req = new NextRequest('https://outreachai.in/api/linkedin-actions/bulk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        leadIds: ['lead_1', 'lead_2'],
+        actionType: 'chat_message',
+        messageTemplate: 'Hi {{firstName}} at {{company}} — let us chat: {{meetingLink}}',
+        autoReplyAndBook: true,
+      }),
+    })
+
+    const res = await bulkLinkedInRoute(req)
+    expect(res.status).toBe(201)
+    const json = await res.json()
+    expect(json.queuedCount).toBe(2)
+    expect(json.queuedItems[0].message).toContain('https://outreachai.in/meet/shaurya-call')
+    expect(prisma.user.update).toHaveBeenCalledWith({
+      where: { id: 'user_test_123' },
+      data: { aiReplyAutoDraft: 'linkedin' },
+    })
+  })
+
+  it('handleLinkedInInboundReplies drafts an AI conversational reply + booking link when prospect replies', async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({
+      aiReplyAutoDraft: 'linkedin',
+    } as never)
+    vi.mocked(prisma.conversation.findMany).mockResolvedValueOnce([
+      {
+        id: 'conv_priya',
+        leadId: 'lead_1',
+        contactId: 'ct_1',
+        participantName: 'Priya Sharma',
+        messages: [{ direction: 'in', body: 'Sure, tell me more — how does next Tuesday look?' }],
+      },
+    ] as never)
+    vi.mocked(prisma.draftMessage.findFirst).mockResolvedValueOnce(null)
+    vi.mocked(prisma.conversation.findFirst).mockResolvedValueOnce({
+      id: 'conv_priya',
+      participantName: 'Priya Sharma',
+      messages: [
+        { direction: 'out', body: 'Hi Priya, saw CloudScale is scaling!' },
+        { direction: 'in', body: 'Sure, tell me more — how does next Tuesday look?' },
+      ],
+    } as never)
+    vi.mocked(prisma.meetingPage.findUnique).mockResolvedValueOnce({
+      id: 'mp_1',
+      slug: 'arjun-demo',
+      active: true,
+    } as never)
+    vi.mocked(prisma.draftMessage.create).mockResolvedValueOnce({ id: 'draft_li_1' } as never)
+
+    const drafted = await handleLinkedInInboundReplies('user_test_123', ['priya-sharma'])
+    expect(drafted).toBe(1)
+    expect(prisma.draftMessage.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          channel: 'linkedin',
+          conversationId: 'conv_priya',
+          status: 'pending',
+        }),
+      }),
+    )
+  })
+})

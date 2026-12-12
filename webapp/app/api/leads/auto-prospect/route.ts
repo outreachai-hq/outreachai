@@ -20,6 +20,7 @@ interface RawLead {
 interface SavedLead {
     id: string; name: string; score: number; tier: string
     headline: string | null; company: string | null; location: string | null; about: string | null
+    linkedinUrl?: string | null
 }
 
 export async function GET(req: NextRequest) {
@@ -71,6 +72,7 @@ export async function GET(req: NextRequest) {
             company: lead.company ?? null,
             location: parsed.location || null,
             about: lead.linkedinAbout ?? lead.aboutSection ?? null,
+            linkedinUrl: lead.linkedinUrl ?? null,
             email: lead.email ?? null,
             phone: lead.phone ?? null,
             websiteUrl: typeof meta?.websiteUrl === 'string' ? meta.websiteUrl : null,
@@ -292,12 +294,12 @@ export async function POST(req: NextRequest) {
     }
 
     // ── Save in one round-trip ─────────────────────────────────────
-    let created: Array<{ id: string; firstName: string; lastName: string | null; score: number; headline: string | null; company: string | null; linkedinAbout: string | null }> = []
+    let created: Array<{ id: string; firstName: string; lastName: string | null; score: number; headline: string | null; company: string | null; linkedinAbout: string | null; linkedinUrl: string | null }> = []
     if (toCreate.length) {
         try {
             created = await prisma.lead.createManyAndReturn({
                 data: toCreate.map(t => t.data),
-                select: { id: true, firstName: true, lastName: true, score: true, headline: true, company: true, linkedinAbout: true },
+                select: { id: true, firstName: true, lastName: true, score: true, headline: true, company: true, linkedinAbout: true, linkedinUrl: true },
             })
         } catch (error: unknown) {
             console.error('[auto-prospect] saving leads failed', error)
@@ -315,6 +317,7 @@ export async function POST(req: NextRequest) {
         company: lead.company,
         location: toCreate[i].location,
         about: lead.linkedinAbout,
+        linkedinUrl: lead.linkedinUrl,
     }))
 
     savedLeads.sort((a, b) => b.score - a.score)

@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { getProviders, signIn } from 'next-auth/react'
 import { Loader2 } from 'lucide-react'
 
@@ -15,7 +15,6 @@ function GoogleIcon() {
   )
 }
 
-
 function GitHubIcon() {
   return (
     <svg className="w-4 h-4 flex-shrink-0" viewBox="0 0 24 24" fill="currentColor">
@@ -29,25 +28,76 @@ const BUTTONS = [
   { provider: 'github', label: 'GitHub', Icon: GitHubIcon },
 ]
 
+interface ProviderMeta {
+  id: string
+  callbackUrl?: string
+}
+
 /**
- * OAuth sign-in buttons for /login and /signup. Only providers that the server
- * actually registered (see lib/auth.ts) are shown, so an unconfigured Google or
- * GitHub app never sends the user to a broken OAuth redirect. Renders nothing
- * (including the divider) when no OAuth provider is enabled.
+ * OAuth sign-in buttons for /login and /signup.
+ * Also guards against cross-origin PKCE cookie mismatches (e.g. clicking Google
+ * on a `*.vercel.app` preview URL or `www.` subdomain when `NEXTAUTH_URL` points
+ * to `https://outreachai.in`) by initiating OAuth on the exact callback origin.
  */
 export function OAuthButtons({ callbackUrl, dividerText }: { callbackUrl: string; dividerText: string }) {
-  const [enabled, setEnabled] = useState<string[] | null>(null)
+  const [providerMap, setProviderMap] = useState<Record<string, ProviderMeta> | null>(null)
   const [loading, setLoading] = useState<string | null>(null)
+  const autoStartedRef = useRef(false)
 
   useEffect(() => {
     let active = true
     getProviders()
-      .then(p => { if (active) setEnabled(p ? Object.keys(p) : []) })
-      .catch(() => { if (active) setEnabled([]) })
-    return () => { active = false }
+      .then((p) => {
+        if (!active) return
+        setProviderMap((p as Record<string, ProviderMeta> | null) ?? {})
+      })
+      .catch(() => {
+        if (active) setProviderMap({})
+      })
+    return () => {
+      active = false
+    }
   }, [])
 
-  const visible = BUTTONS.filter(b => enabled?.includes(b.provider))
+  // Auto-resume OAuth when redirected here from a preview/www host (`?oauth=google`)
+  useEffect(() => {
+    if (!providerMap || autoStartedRef.current || typeof window === 'undefined') return
+    const params = new URLSearchParams(window.location.search)
+    const autoProvider = params.get('oauth')
+    if (!autoProvider || !providerMap[autoProvider]) return
+
+    const requestedCb = params.get('callbackUrl') || callbackUrl
+    const safeCb = requestedCb.startsWith('/') && !requestedCb.startsWith('//') ? requestedCb : callbackUrl
+    autoStartedRef.current = true
+    setLoading(autoProvider)
+    signIn(autoProvider, { callbackUrl: safeCb })
+  }, [providerMap, callbackUrl])
+
+  function handleOAuthClick(provider: string) {
+    setLoading(provider)
+    if (typeof window !== 'undefined') {
+      const cbUrl = providerMap?.[provider]?.callbackUrl
+      if (cbUrl) {
+        try {
+          const callbackOrigin = new URL(cbUrl).origin
+          if (callbackOrigin && callbackOrigin !== window.location.origin) {
+            // Hop to canonical origin first so __Secure-authjs.pkce.code_verifier
+            // is set on the exact domain that receives /api/auth/callback/<provider>.
+            const target = new URL(window.location.pathname, callbackOrigin)
+            target.searchParams.set('oauth', provider)
+            target.searchParams.set('callbackUrl', callbackUrl)
+            window.location.assign(target.toString())
+            return
+          }
+        } catch {
+          // Fall through to standard signIn
+        }
+      }
+    }
+    signIn(provider, { callbackUrl })
+  }
+
+  const visible = BUTTONS.filter((b) => Boolean(providerMap?.[b.provider]))
   if (visible.length === 0) return null
 
   return (
@@ -57,7 +107,7 @@ export function OAuthButtons({ callbackUrl, dividerText }: { callbackUrl: string
           <button
             key={provider}
             type="button"
-            onClick={() => { setLoading(provider); signIn(provider, { callbackUrl }) }}
+            onClick={() => handleOAuthClick(provider)}
             disabled={loading !== null}
             className="flex items-center justify-center gap-2 border border-gray-300 dark:border-gray-700 rounded-lg py-3 text-sm font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors disabled:opacity-60"
           >

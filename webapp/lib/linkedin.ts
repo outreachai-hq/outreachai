@@ -9,10 +9,25 @@ export async function getUserLinkedInCredentials(userId: string): Promise<{ clie
     where: { id: userId },
     select: { linkedInClientId: true, linkedInClientSecret: true },
   })
-  const clientId = user?.linkedInClientId ? safeDecrypt(user.linkedInClientId) : null
-  const clientSecret = user?.linkedInClientSecret ? safeDecrypt(user.linkedInClientSecret) : null
-  if (!clientId || !clientSecret) return null
-  return { clientId, clientSecret }
+  const userClientId = user?.linkedInClientId ? safeDecrypt(user.linkedInClientId)?.trim() : null
+  const userClientSecret = user?.linkedInClientSecret ? safeDecrypt(user.linkedInClientSecret)?.trim() : null
+  if (userClientId && userClientSecret) {
+    return { clientId: userClientId, clientSecret: userClientSecret }
+  }
+
+  // Platform-level OAuth fallback so normal users never have to create a LinkedIn Developer App
+  const envClientId = process.env.LINKEDIN_CLIENT_ID?.trim()
+  const envClientSecret = process.env.LINKEDIN_CLIENT_SECRET?.trim()
+  if (
+    envClientId &&
+    envClientSecret &&
+    envClientId !== 'placeholder' &&
+    envClientSecret !== 'placeholder'
+  ) {
+    return { clientId: envClientId, clientSecret: envClientSecret }
+  }
+
+  return null
 }
 
 export function getLinkedInOAuthUrl(state: string, clientId: string): string {

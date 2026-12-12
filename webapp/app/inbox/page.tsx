@@ -297,20 +297,39 @@ export default function InboxPage() {
     }
   }, [selectedIds, selected, toast])
 
-  const handleInsertBookingLink = useCallback(() => {
-    if (!meetingSlug) {
+  const handleInsertBookingLink = useCallback(async () => {
+    let slug = meetingSlug
+    let resolvedUrl = slug ? `${typeof window !== 'undefined' ? window.location.origin : 'https://outreachai.in'}/meet/${slug}` : ''
+
+    if (!slug) {
+      try {
+        const res = await fetch('/api/meetings/ensure', { method: 'POST' })
+        if (res.ok) {
+          const data = await res.json()
+          if (data?.slug) {
+            slug = data.slug
+            setMeetingSlug(data.slug)
+            resolvedUrl = data.url || `${window.location.origin}/meet/${data.slug}`
+          }
+        }
+      } catch {
+        // fallback toast below
+      }
+    }
+
+    if (!resolvedUrl) {
       toast({
         title: 'No booking link configured',
-        description: 'Set up your personal booking page in Settings → Meeting link.',
+        description: 'Set up your personal booking page in Bookings.',
         variant: 'info',
         action: {
-          label: 'Open Settings',
-          onClick: () => router.push('/settings'),
+          label: 'Open Bookings',
+          onClick: () => router.push('/bookings'),
         },
       })
       return
     }
-    const url = `https://outreachai.in/meet/${meetingSlug}`
+    const url = resolvedUrl
     const el = replyRef.current
     if (el && typeof el.selectionStart === 'number') {
       const start = el.selectionStart
@@ -338,6 +357,17 @@ export default function InboxPage() {
     if (aiConfigured === 'missing') { router.push('/settings#ai-providers'); return }
     setAiLoading(true)
     try {
+      let bookingUrl = meetingSlug
+        ? `${typeof window !== 'undefined' ? window.location.origin : 'https://outreachai.in'}/meet/${meetingSlug}`
+        : ''
+      if (!bookingUrl) {
+        const ens = await fetch('/api/meetings/ensure', { method: 'POST' }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+        if (ens?.slug) {
+          setMeetingSlug(ens.slug)
+          bookingUrl = ens.url || `${window.location.origin}/meet/${ens.slug}`
+        }
+      }
+
       const lastMessage = selected.messages?.[selected.messages.length - 1]?.body ?? ''
       const res = await fetch('/api/ai/suggest-reply', {
         method: 'POST',
@@ -347,6 +377,9 @@ export default function InboxPage() {
           leadName: selected.participantName,
           lastMessage,
           lastSenderIsMe: selected.lastSenderIsMe,
+          context: bookingUrl
+            ? `Reply warmly and naturally to continue the conversation, and if appropriate invite them to schedule a quick call here: ${bookingUrl}`
+            : undefined,
           threadMessages: (selected.messages ?? []).slice(-6).map((m) => ({
             sender: m.direction === 'out' ? 'You' : selected.participantName,
             text: m.body,
@@ -360,7 +393,7 @@ export default function InboxPage() {
       }
     } catch { /* ignore */ }
     setAiLoading(false)
-  }, [selected, aiConfigured, router])
+  }, [selected, aiConfigured, meetingSlug, router])
 
   const handleSend = useCallback(async () => {
     if (!replyText.trim() || !selected) return

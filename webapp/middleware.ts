@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization',
 }
 
@@ -12,10 +12,15 @@ const EXTENSION_ROUTES = new Set([
   '/api/contacts',
   '/api/contacts/by-profile',
   '/api/inbox/sync',
+  '/api/linkedin-actions',
 ])
 
 function isExtensionRoute(pathname: string) {
-  return pathname.startsWith('/api/extension/') || EXTENSION_ROUTES.has(pathname)
+  return (
+    pathname.startsWith('/api/extension/') ||
+    pathname.startsWith('/api/linkedin-actions/') ||
+    EXTENSION_ROUTES.has(pathname)
+  )
 }
 
 export function middleware(req: NextRequest) {
@@ -34,6 +39,8 @@ export function middleware(req: NextRequest) {
 export const config = {
   matcher: [
     '/api/extension/:path*',
+    '/api/linkedin-actions',
+    '/api/linkedin-actions/:path*',
     '/api/leads/enrich-from-extension',
     '/api/captured-posts',
     '/api/contacts',
