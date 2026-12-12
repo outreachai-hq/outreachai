@@ -88,7 +88,7 @@ export default function AnalyticsPage() {
   }, [status, load, router, dateRange])
 
   if (status === 'loading' || loading || !stats) {
-    return <div className="p-8 text-center text-gray-400 text-sm">Loading analytics…</div>
+    return <div className="p-4 md:p-8 text-center text-gray-400 text-sm">Loading analytics…</div>
   }
 
   // Contact status breakdown
@@ -137,19 +137,19 @@ export default function AnalyticsPage() {
   ]
 
   return (
-    <div className="p-8 max-w-5xl">
+    <div className="p-4 md:p-8 max-w-5xl">
       {/* Header + date range */}
-      <div className="flex items-start justify-between mb-6">
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 mb-6">
         <div>
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Analytics</h1>
           <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">Performance across all your outreach channels</p>
         </div>
-        <div className="flex gap-0.5 bg-gray-100 dark:bg-gray-800 rounded-lg p-1">
+        <div className="flex flex-wrap gap-0.5 bg-gray-100 dark:bg-gray-800 rounded-lg p-1 self-start sm:self-auto">
           {(['7d', '30d', '90d'] as DateRange[]).map((r) => (
             <button
               key={r}
               onClick={() => setDateRange(r)}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
                 dateRange === r
                   ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-sm'
                   : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'
@@ -164,7 +164,7 @@ export default function AnalyticsPage() {
       {/* KPI cards with trend indicators */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-6">
         {kpiCards.map(({ label, value, icon: Icon, color, bg, sub }) => (
-            <div key={label} className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl p-5">
+            <div key={label} className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl p-4 sm:p-5">
               <div className="flex items-center gap-2 mb-3">
                 <div className={`w-9 h-9 ${bg} rounded-lg flex items-center justify-center`}>
                   <Icon className={`w-4 h-4 ${color}`} />
@@ -179,7 +179,7 @@ export default function AnalyticsPage() {
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
         {/* Contact status breakdown */}
-        <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl p-6">
+        <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl p-4 sm:p-6">
           <h2 className="text-sm font-semibold text-gray-900 dark:text-white mb-5">Contact status breakdown</h2>
           <div className="space-y-4">
             {[
@@ -205,7 +205,7 @@ export default function AnalyticsPage() {
         </div>
 
         {/* Weekly activity */}
-        <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl p-6">
+        <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl p-4 sm:p-6">
           <h2 className="text-sm font-semibold text-gray-900 dark:text-white mb-5">Contacts messaged — last 7 days</h2>
           <div className="flex items-end gap-2 h-24">
             {days.map(({ label, count }) => (
@@ -225,7 +225,7 @@ export default function AnalyticsPage() {
 
       {/* Campaign performance table — improved */}
       <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl mb-6">
-        <div className="px-6 py-4 border-b border-gray-100 dark:border-gray-800">
+        <div className="px-4 sm:px-6 py-4 border-b border-gray-100 dark:border-gray-800">
           <h2 className="text-sm font-semibold text-gray-900 dark:text-white">Campaign performance</h2>
         </div>
         {campStats.length === 0 ? (
@@ -275,12 +275,12 @@ export default function AnalyticsPage() {
       </div>
 
       {/* Channel breakdown */}
-      <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl p-6 mb-6">
+      <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl p-4 sm:p-6 mb-6">
         <h2 className="text-sm font-semibold text-gray-900 dark:text-white mb-5">Channel breakdown</h2>
         <div className="space-y-5">
           {/* Email */}
           <div>
-            <div className="flex items-center justify-between mb-2">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-2">
               <div className="flex items-center gap-2">
                 <span className="text-base">📧</span>
                 <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Email</span>
@@ -296,7 +296,7 @@ export default function AnalyticsPage() {
           </div>
           {/* LinkedIn */}
           <div>
-            <div className="flex items-center justify-between mb-2">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-2">
               <div className="flex items-center gap-2">
                 <span className="text-base">💼</span>
                 <span className="text-sm font-medium text-gray-700 dark:text-gray-300">LinkedIn</span>
@@ -315,7 +315,7 @@ export default function AnalyticsPage() {
 
       {/* Top performing templates */}
       <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl">
-        <div className="px-6 py-4 border-b border-gray-100 dark:border-gray-800">
+        <div className="px-4 sm:px-6 py-4 border-b border-gray-100 dark:border-gray-800">
           <div className="flex items-center gap-2">
             <h2 className="text-sm font-semibold text-gray-900 dark:text-white">Top performing templates</h2>
             <span className="text-xs text-gray-400 italic">(sample data)</span>

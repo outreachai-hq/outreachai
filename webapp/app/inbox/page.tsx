@@ -662,7 +662,7 @@ export default function InboxPage() {
           {selected ? (
             <>
               {/* Conversation header */}
-              <div className="flex items-center gap-2.5 md:gap-3 px-4 md:px-6 py-3.5 bg-white dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700 flex-shrink-0">
+              <div className="flex flex-wrap items-center gap-2 md:gap-3 px-4 md:px-6 py-3 md:py-3.5 bg-white dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700 flex-shrink-0">
                 <button
                   onClick={() => setSelected(null)}
                   className="md:hidden flex-shrink-0 -ml-1 p-1.5 rounded-lg text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
@@ -683,7 +683,7 @@ export default function InboxPage() {
                     <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">{selected.subject}</p>
                   )}
                 </div>
-                <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
+                <div className="flex flex-wrap items-center gap-2 flex-shrink-0 ml-auto">
                   <AddToPipelineButton
                     key={`hdr-${selected.id}`}
                     contactId={selected.contactId ?? undefined}
@@ -857,7 +857,7 @@ export default function InboxPage() {
 
                 {/* Collapsible right-hand Prospect Context panel */}
                 {showContext && (
-                  <aside className="absolute inset-y-0 right-0 z-20 w-72 lg:static lg:z-auto flex flex-col border-l border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 overflow-y-auto shadow-xl lg:shadow-none flex-shrink-0">
+                  <aside className="absolute inset-y-0 right-0 z-20 w-full sm:w-80 lg:w-72 lg:static lg:z-auto flex flex-col border-l border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 overflow-y-auto shadow-xl lg:shadow-none flex-shrink-0">
                     <div className="flex items-center justify-between px-4 py-3 border-b border-gray-200 dark:border-gray-800">
                       <span className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
                         Prospect Context

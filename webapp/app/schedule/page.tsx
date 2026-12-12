@@ -32,9 +32,9 @@ function ConnectedToast() {
   if (!show) return null
 
   return (
-    <div className="mb-5 p-4 bg-green-50 border border-green-200 rounded-xl text-sm text-green-700 flex items-center justify-between">
+    <div className="mb-5 p-4 bg-green-50 border border-green-200 rounded-xl text-sm text-green-700 flex items-start sm:items-center justify-between gap-3">
       <span className="font-medium">LinkedIn connected! Your posts will now publish automatically.</span>
-      <button onClick={() => setShow(false)} className="text-green-500 hover:text-green-700 ml-4 text-lg leading-none">&times;</button>
+      <button onClick={() => setShow(false)} className="text-green-500 hover:text-green-700 flex-shrink-0 text-lg leading-none">&times;</button>
     </div>
   )
 }
@@ -181,17 +181,17 @@ export default function SchedulePage() {
   const summary    = nextPostSummary(slots, postHour, postTz)
 
   return (
-    <div className="p-8 max-w-3xl">
+    <div className="p-4 md:p-8 max-w-3xl">
       {/* Header */}
-      <div className="flex items-start justify-between mb-6 flex-wrap gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between mb-6 gap-3 sm:gap-4">
         <div>
           <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
-            <Calendar className="w-6 h-6" style={{ color: '#0A66C2' }} />
+            <Calendar className="w-6 h-6 flex-shrink-0" style={{ color: '#0A66C2' }} />
             LinkedIn Scheduler
           </h1>
           <TimePicker hour={postHour} tz={postTz} onSave={saveTimePref} />
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <span className="text-sm text-gray-500">{summary}</span>
           <button
             onClick={saveAll}

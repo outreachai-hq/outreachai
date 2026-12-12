@@ -118,7 +118,7 @@ function StatsBar({ stats, loading }: { stats: Stats | null; loading: boolean })
     { label: 'Close Rate', value: stats ? `${stats.closeRate}%` : '—' },
   ]
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-6">
+    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 mb-6">
       {items.map(({ label, value }) => (
         <div key={label} className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl p-4">
           <p className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wide mb-1">{label}</p>
@@ -407,7 +407,7 @@ function DealSlideOver({
       {/* Backdrop */}
       <div className="flex-1 bg-black/30 backdrop-blur-sm" onClick={onClose} />
       {/* Panel */}
-      <div className="w-full max-w-[480px] bg-white dark:bg-gray-950 border-l border-gray-200 dark:border-gray-800 flex flex-col overflow-hidden shadow-2xl">
+      <div className="w-full sm:max-w-lg bg-white dark:bg-gray-950 border-l border-gray-200 dark:border-gray-800 flex flex-col overflow-hidden shadow-2xl">
         {/* Header */}
         <div className="px-5 py-4 border-b border-gray-100 dark:border-gray-800">
           <div className="flex items-start gap-3">
@@ -776,7 +776,7 @@ export default function PipelinePage() {
   }
 
   if (status === 'loading') {
-    return <div className="p-8 text-center text-gray-400 text-sm">Loading…</div>
+    return <div className="p-4 md:p-8 text-center text-gray-400 text-sm">Loading…</div>
   }
 
   const stages = selectedPipeline?.stages ?? []
@@ -784,8 +784,8 @@ export default function PipelinePage() {
   return (
     <div className="p-4 md:p-6 lg:p-8 flex flex-col min-h-0 h-full">
       {/* Header */}
-      <div className="flex items-center justify-between mb-4 gap-3 flex-wrap">
-        <div className="flex items-center gap-3">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-4 gap-3">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           <TrendingUp className="w-6 h-6 text-blue-600" />
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Pipeline</h1>
 
@@ -818,7 +818,7 @@ export default function PipelinePage() {
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {/* View toggle */}
           <div className="flex items-center border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden">
             <button
@@ -860,7 +860,7 @@ export default function PipelinePage() {
         />
       ) : (
         /* Board */
-        <div className="flex-1 overflow-x-auto pb-4">
+        <div className="flex-1 overflow-x-auto pb-4 -mx-4 px-4 sm:mx-0 sm:px-0">
           {stages.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-20 text-center">
               <TrendingUp className="w-12 h-12 text-gray-200 dark:text-gray-700 mb-4" />

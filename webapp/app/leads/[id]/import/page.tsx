@@ -272,32 +272,34 @@ export default function LeadImportPage() {
   const previewRows = csvRows.slice(0, 3)
 
   if (status === 'loading') {
-    return <div className="p-8 text-center text-gray-400 dark:text-gray-500 text-sm">Loading…</div>
+    return <div className="p-4 md:p-8 text-center text-gray-400 dark:text-gray-500 text-sm">Loading…</div>
   }
 
   return (
     <div className="fixed inset-0 z-50 bg-white dark:bg-gray-900 flex flex-col">
       {/* Top bar */}
-      <div className="flex items-center justify-between px-6 py-3 border-b border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 flex-shrink-0">
-        {/* Close */}
-        <Link
-          href={`/leads/${listId}`}
-          className="p-2 text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-colors"
-        >
-          <X className="w-5 h-5" />
-        </Link>
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-6 py-3 border-b border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 flex-shrink-0">
+        <div className="flex items-center gap-2">
+          {/* Close */}
+          <Link
+            href={`/leads/${listId}`}
+            className="p-2 text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-colors"
+          >
+            <X className="w-5 h-5" />
+          </Link>
 
-        <h1 className="text-base font-semibold text-gray-900 dark:text-white">Import Leads</h1>
+          <h1 className="text-base font-semibold text-gray-900 dark:text-white">Import Leads</h1>
+        </div>
 
         {/* Step tabs */}
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full w-full sm:w-auto">
           {stepLabels.map(({ num, label }, idx) => {
             const isCompleted = num < step
             const isCurrent = num === step
             return (
-              <div key={num} className="flex items-center">
+              <div key={num} className="flex items-center flex-shrink-0">
                 <div
-                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium ${
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap ${
                     isCurrent
                       ? 'bg-blue-50 text-blue-700'
                       : isCompleted
@@ -306,7 +308,7 @@ export default function LeadImportPage() {
                   }`}
                 >
                   <span
-                    className={`inline-flex items-center justify-center w-4 h-4 rounded-full text-xs font-bold ${
+                    className={`inline-flex items-center justify-center w-4 h-4 rounded-full text-xs font-bold flex-shrink-0 ${
                       isCompleted
                         ? 'bg-green-100 text-green-700'
                         : isCurrent
@@ -319,7 +321,7 @@ export default function LeadImportPage() {
                   {label}
                 </div>
                 {idx < stepLabels.length - 1 && (
-                  <ChevronRight className="w-3.5 h-3.5 text-gray-300 dark:text-gray-600 mx-0.5" />
+                  <ChevronRight className="w-3.5 h-3.5 text-gray-300 dark:text-gray-600 mx-0.5 flex-shrink-0" />
                 )}
               </div>
             )
@@ -331,7 +333,7 @@ export default function LeadImportPage() {
       <div className="flex-1 overflow-auto bg-gray-50 dark:bg-gray-900">
         {/* STEP 1 */}
         {step === 1 && (
-          <div className="max-w-3xl mx-auto px-6 py-8">
+          <div className="max-w-3xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
             <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-1">How do you want to import leads?</h2>
             <p className="text-sm text-gray-500 dark:text-gray-400 mb-6">Choose your import method below.</p>
 
@@ -362,7 +364,7 @@ export default function LeadImportPage() {
                   onDragLeave={() => setIsDragging(false)}
                   onDrop={handleDrop}
                   onClick={() => fileInputRef.current?.click()}
-                  className={`border-2 border-dashed rounded-xl p-12 text-center cursor-pointer transition-colors ${
+                  className={`border-2 border-dashed rounded-xl p-6 sm:p-12 text-center cursor-pointer transition-colors ${
                     isDragging
                       ? 'border-blue-400 bg-blue-50'
                       : csvRows.length > 0
@@ -444,14 +446,14 @@ export default function LeadImportPage() {
                         Import your leads and refresh this page.<br />
                         Do a LinkedIn search and import your leads.
                       </p>
-                      <div className="flex items-center justify-between">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div className="flex items-center gap-2">
-                          <div className="w-7 h-7 rounded-full bg-red-500 flex items-center justify-center text-white text-xs font-bold">
+                          <div className="w-7 h-7 rounded-full bg-red-500 flex items-center justify-center text-white text-xs font-bold flex-shrink-0">
                             {extUserName.slice(0, 2).toUpperCase()}
                           </div>
                           <span className="text-sm text-gray-600 dark:text-gray-400">Only you use this integration</span>
                         </div>
-                        <div className="flex gap-2">
+                        <div className="flex flex-wrap gap-2">
                           <button
                             onClick={disconnectExtension}
                             className="px-4 py-1.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700"
@@ -479,7 +481,7 @@ export default function LeadImportPage() {
                       <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
                         Install the OutreachAI Chrome extension, then sign in from the extension popup to connect it to your account.
                       </p>
-                      <div className="flex gap-3">
+                      <div className="flex flex-wrap gap-3">
                         <button
                           onClick={checkExtensionStatus}
                           className="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700"
@@ -503,7 +505,7 @@ export default function LeadImportPage() {
                 {extConnected && (
                   <div>
                     <h3 className="text-base font-semibold text-gray-900 dark:text-white mb-4">Follow this recommended workflow</h3>
-                    <div className="grid grid-cols-3 gap-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                       {[
                         { icon: '🔍', title: 'Do a lead search', desc: 'Search for relevant LinkedIn profiles to import into your campaign' },
                         { icon: '✨', title: 'Enrich your leads', desc: 'Select an enrichment option to find the information about your leads', badge: 'New' },
@@ -542,7 +544,7 @@ export default function LeadImportPage() {
 
         {/* STEP 2 */}
         {step === 2 && (
-          <div className="max-w-4xl mx-auto px-6 py-8">
+          <div className="max-w-4xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
             <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-1">Map your columns</h2>
             <p className="text-sm text-gray-500 dark:text-gray-400 mb-6">
               Match your CSV headers to the correct fields.
@@ -586,20 +588,20 @@ export default function LeadImportPage() {
               <p className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-4">Column mapping</p>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {(Object.keys(FIELD_LABELS) as FieldKey[]).map((field) => (
-                  <div key={field} className="flex items-center gap-3">
-                    <div className="w-32 flex-shrink-0">
+                  <div key={field} className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-3">
+                    <div className="sm:w-32 flex-shrink-0 flex items-center gap-2 sm:block">
                       <p className="text-xs font-medium text-gray-600 dark:text-gray-400">{FIELD_LABELS[field]}</p>
                       {field === 'firstName' && (
                         <p className="text-xs text-red-500">required</p>
                       )}
                     </div>
-                    <ChevronRight className="w-4 h-4 text-gray-300 dark:text-gray-600 flex-shrink-0" />
+                    <ChevronRight className="hidden sm:block w-4 h-4 text-gray-300 dark:text-gray-600 flex-shrink-0" />
                     <select
                       value={columnMapping[field]}
                       onChange={(e) =>
                         setColumnMapping((prev) => ({ ...prev, [field]: e.target.value }))
                       }
-                      className="flex-1 px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent bg-gray-50 dark:bg-gray-800 dark:text-white dark:placeholder-gray-500"
+                      className="w-full sm:flex-1 px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent bg-gray-50 dark:bg-gray-800 dark:text-white dark:placeholder-gray-500"
                     >
                       <option value="">— skip —</option>
                       {csvHeaders.map((h) => (
@@ -615,7 +617,7 @@ export default function LeadImportPage() {
 
         {/* STEP 3 */}
         {step === 3 && (
-          <div className="max-w-2xl mx-auto px-6 py-8">
+          <div className="max-w-2xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
             <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-1">Pick AI columns</h2>
             <div className="flex items-center gap-2 mb-6 bg-blue-50 border border-blue-200 rounded-lg px-4 py-2.5">
               <Sparkles className="w-4 h-4 text-blue-500 flex-shrink-0" />
@@ -625,7 +627,7 @@ export default function LeadImportPage() {
             </div>
 
             {/* AI sub-tabs */}
-            <div className="flex gap-1 bg-gray-100 dark:bg-gray-700 rounded-lg p-1 mb-6 w-fit">
+            <div className="flex gap-1 bg-gray-100 dark:bg-gray-700 rounded-lg p-1 mb-6 w-fit max-w-full overflow-x-auto no-scrollbar">
               {(['recommended', 'copywrite', 'research'] as AITab[]).map((t) => (
                 <button
                   key={t}
@@ -681,7 +683,7 @@ export default function LeadImportPage() {
 
         {/* STEP 4 */}
         {step === 4 && (
-          <div className="max-w-2xl mx-auto px-6 py-8">
+          <div className="max-w-2xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
             <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-1">Enrich your leads data</h2>
             <p className="text-sm text-gray-500 dark:text-gray-400 mb-6">
               Automatically fill in missing information for your leads.
@@ -762,7 +764,7 @@ export default function LeadImportPage() {
 
       {/* Bottom nav */}
       {!importDone && (
-        <div className="flex items-center justify-between px-6 py-4 border-t border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 flex-shrink-0">
+        <div className="flex items-center justify-between px-4 sm:px-6 py-3 sm:py-4 border-t border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 flex-shrink-0">
           <button
             onClick={() => step > 1 ? setStep((s) => (s - 1) as WizardStep) : router.push(`/leads/${listId}`)}
             className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-gray-600 dark:text-gray-400 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"

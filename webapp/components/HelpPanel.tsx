@@ -46,11 +46,14 @@ export function HelpPanel({ title, description, sections }: HelpPanelProps) {
 
   return (
     <>
-      {/* Floating ? button — uses brand blue, visible in both modes */}
+      {/* Floating ? button — uses brand blue, visible in both modes; raised on mobile to clear MobileBottomNav */}
       <button
+        type="button"
         onClick={() => setOpen(true)}
         title="How does this work?"
-        className="fixed bottom-6 right-6 z-40 w-10 h-10 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white shadow-lg flex items-center justify-center transition-all hover:scale-110"
+        aria-label="How does this work?"
+        data-testid="help-panel-trigger"
+        className="fixed bottom-20 right-4 md:bottom-6 md:right-6 z-40 w-10 h-10 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white shadow-lg flex items-center justify-center transition-all hover:scale-110 active:scale-95"
       >
         <HelpCircle className="w-5 h-5" />
       </button>
@@ -60,9 +63,13 @@ export function HelpPanel({ title, description, sections }: HelpPanelProps) {
       {/* Panel — slate-based so it doesn't interact with the gray CSS hack */}
       <div
         ref={panelRef}
-        className={`fixed top-0 right-0 z-50 h-full w-full max-w-sm shadow-2xl transform transition-transform duration-300 ease-in-out flex flex-col
+        role="dialog"
+        aria-modal={open}
+        aria-label={title}
+        aria-hidden={!open}
+        className={`fixed top-0 right-0 z-50 h-full w-full sm:w-96 max-w-full pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-2xl transform transition-transform duration-300 ease-in-out flex flex-col
           bg-white dark:bg-slate-900
-          ${open ? 'translate-x-0' : 'translate-x-full'}`}
+          ${open ? 'translate-x-0' : 'translate-x-full pointer-events-none'}`}
       >
         {/* Header */}
         <div className="flex items-start justify-between px-5 py-4 border-b border-slate-100 dark:border-slate-700 flex-shrink-0">

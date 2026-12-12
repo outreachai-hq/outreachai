@@ -166,7 +166,7 @@ function AddTaskModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-      <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl w-full max-w-md mx-4 p-6">
+      <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl w-full max-w-md mx-4 max-h-[90dvh] overflow-y-auto p-5 sm:p-6">
         <div className="flex items-center justify-between mb-5">
           <h2 className="text-base font-semibold text-gray-900 dark:text-white">Add task</h2>
           <button
@@ -322,7 +322,7 @@ export default function TasksPage() {
 
   if (status === 'loading' || loading) {
     return (
-      <div className="p-8 text-center text-gray-400 dark:text-gray-500 text-sm">
+      <div className="p-4 md:p-8 text-center text-gray-400 dark:text-gray-500 text-sm">
         Loading tasks…
       </div>
     )
@@ -339,21 +339,22 @@ export default function TasksPage() {
 
       <div className="p-4 md:p-8">
         {/* Header */}
-        <div className="flex items-center justify-between mb-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
           <div>
             <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Tasks</h1>
             <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
               Manual outreach steps and follow-up reminders.
             </p>
           </div>
-          <button
-            onClick={() => setShowModal(true)}
-            className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-colors"
-          >
-            <Plus className="w-4 h-4" />
-            <span className="hidden sm:inline">Add task</span>
-            <span className="sm:hidden">Add</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => setShowModal(true)}
+              className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-colors"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add task</span>
+            </button>
+          </div>
         </div>
 
         {/* Tabs */}
@@ -364,7 +365,7 @@ export default function TasksPage() {
               <button
                 key={tab.key}
                 onClick={() => setActiveTab(tab.key)}
-                className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors -mb-px ${
+                className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors -mb-px whitespace-nowrap flex-shrink-0 ${
                   activeTab === tab.key
                     ? 'border-blue-600 text-blue-600 dark:text-blue-400 dark:border-blue-400'
                     : 'border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300'
@@ -389,7 +390,7 @@ export default function TasksPage() {
 
         {/* Empty state */}
         {filteredTasks.length === 0 ? (
-          <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 py-20 text-center">
+          <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 py-16 sm:py-20 px-4 text-center">
             <CheckSquare className="w-12 h-12 text-gray-200 dark:text-gray-700 mx-auto mb-4" />
             <p className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-1">{emptyMsg.title}</p>
             <p className="text-xs text-gray-400 dark:text-gray-500 max-w-sm mx-auto">{emptyMsg.body}</p>
@@ -402,52 +403,54 @@ export default function TasksPage() {
               const isOverdue = !!due?.isOverdue && !task.completedAt
 
               return (
-                <div key={task.id} className={`flex items-start gap-4 px-5 py-4 hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors border-l-4 ${isOverdue ? 'border-l-red-400 dark:border-l-red-500' : 'border-l-transparent'}`}>
-                  {/* Type icon */}
-                  <div
-                    className={`w-9 h-9 rounded-lg flex items-center justify-center text-base flex-shrink-0 mt-0.5 ${TYPE_STYLES[task.type]}`}
-                  >
-                    {TYPE_ICONS[task.type]}
-                  </div>
+                <div key={task.id} className={`flex flex-col sm:flex-row sm:items-start gap-3 sm:gap-4 px-4 sm:px-5 py-3.5 sm:py-4 hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors border-l-4 ${isOverdue ? 'border-l-red-400 dark:border-l-red-500' : 'border-l-transparent'}`}>
+                  <div className="flex items-start gap-3 flex-1 min-w-0">
+                    {/* Type icon */}
+                    <div
+                      className={`w-9 h-9 rounded-lg flex items-center justify-center text-base flex-shrink-0 mt-0.5 ${TYPE_STYLES[task.type]}`}
+                    >
+                      {TYPE_ICONS[task.type]}
+                    </div>
 
-                  {/* Content */}
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-semibold text-gray-900 dark:text-white">{task.title}</p>
-                    {task.notes && (
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">{task.notes}</p>
-                    )}
-                    <div className="flex flex-wrap items-center gap-2 mt-1.5">
-                      {task.leadName && (
-                        <span className="text-xs text-blue-600 dark:text-blue-400 hover:underline cursor-pointer">
-                          {task.leadName}
-                          {task.leadCompany && (
-                            <span className="text-gray-400 dark:text-gray-500"> · {task.leadCompany}</span>
-                          )}
-                        </span>
+                    {/* Content */}
+                    <div className="flex-1 min-w-0">
+                      <p className="text-sm font-semibold text-gray-900 dark:text-white">{task.title}</p>
+                      {task.notes && (
+                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">{task.notes}</p>
                       )}
-                      {task.campaignName && (
-                        <span className="text-xs bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 px-2 py-0.5 rounded-full">
-                          {task.campaignName}
-                        </span>
-                      )}
-                      {due && (
-                        <span
-                          className={`text-xs font-medium ${
-                            due.isOverdue && !task.completedAt
-                              ? 'text-red-500 dark:text-red-400'
-                              : 'text-gray-400 dark:text-gray-500'
-                          }`}
-                        >
-                          {due.isOverdue && !task.completedAt ? 'Overdue · ' : ''}
-                          {due.text}
-                        </span>
-                      )}
+                      <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                        {task.leadName && (
+                          <span className="text-xs text-blue-600 dark:text-blue-400 hover:underline cursor-pointer">
+                            {task.leadName}
+                            {task.leadCompany && (
+                              <span className="text-gray-400 dark:text-gray-500"> · {task.leadCompany}</span>
+                            )}
+                          </span>
+                        )}
+                        {task.campaignName && (
+                          <span className="text-xs bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 px-2 py-0.5 rounded-full">
+                            {task.campaignName}
+                          </span>
+                        )}
+                        {due && (
+                          <span
+                            className={`text-xs font-medium ${
+                              due.isOverdue && !task.completedAt
+                                ? 'text-red-500 dark:text-red-400'
+                                : 'text-gray-400 dark:text-gray-500'
+                            }`}
+                          >
+                            {due.isOverdue && !task.completedAt ? 'Overdue · ' : ''}
+                            {due.text}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
 
                   {/* Actions */}
                   {activeTab !== 'completed' && (
-                    <div className="flex flex-col sm:flex-row items-end sm:items-center gap-1.5 sm:gap-2 flex-shrink-0">
+                    <div className="flex items-center justify-end gap-2 flex-shrink-0 pl-12 sm:pl-0">
                       <button
                         onClick={() => markDone(task.id)}
                         className="bg-green-50 dark:bg-green-900/20 hover:bg-green-100 dark:hover:bg-green-900/40 text-green-700 dark:text-green-400 text-xs px-3 py-1.5 rounded-md transition-colors border border-green-200 dark:border-green-800 whitespace-nowrap"

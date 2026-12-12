@@ -63,12 +63,12 @@ export default function WarmupDetailPage({ params }: { params: Promise<{ id: str
   }, [id, status])
 
   if (status === 'loading' || loading) {
-    return <div className="p-8 text-center text-gray-400 text-sm">Loading…</div>
+    return <div className="p-4 md:p-8 text-center text-gray-400 text-sm">Loading…</div>
   }
 
   if (!account) {
     return (
-      <div className="p-8 text-center">
+      <div className="p-4 md:p-8 text-center">
         <p className="text-sm text-gray-500">Warmup account not found.</p>
         <Link href="/warmup" className="mt-4 inline-flex items-center gap-1 text-sm text-blue-600 hover:underline">
           <ArrowLeft className="w-4 h-4" /> Back to Warmup
@@ -83,7 +83,7 @@ export default function WarmupDetailPage({ params }: { params: Promise<{ id: str
       : 'bg-yellow-50 text-yellow-700 border border-yellow-200 dark:bg-yellow-950 dark:text-yellow-300 dark:border-yellow-700'
 
   return (
-    <div className="p-8 max-w-4xl">
+    <div className="p-4 md:p-8 max-w-4xl">
       {/* Back */}
       <Link
         href="/warmup"
@@ -94,21 +94,21 @@ export default function WarmupDetailPage({ params }: { params: Promise<{ id: str
       </Link>
 
       {/* Account header */}
-      <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6 mb-6">
-        <div className="flex items-start justify-between gap-4 mb-4">
-          <div>
+      <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-4 sm:p-6 mb-6">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 mb-4">
+          <div className="min-w-0">
             <h1 className="text-xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
-              <Flame className="w-5 h-5 text-orange-500" />
-              {account.emailAccount.name}
+              <Flame className="w-5 h-5 text-orange-500 flex-shrink-0" />
+              <span className="truncate">{account.emailAccount.name}</span>
             </h1>
-            <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">{account.emailAccount.email}</p>
+            <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5 break-all">{account.emailAccount.email}</p>
           </div>
-          <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold capitalize ${statusCls}`}>
+          <span className={`inline-flex items-center self-start px-2.5 py-1 rounded-full text-xs font-semibold capitalize flex-shrink-0 ${statusCls}`}>
             {account.status}
           </span>
         </div>
 
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
           {[
             { label: 'Day', value: account.currentDay },
             { label: 'Total Sent', value: account.totalSent },
@@ -122,7 +122,7 @@ export default function WarmupDetailPage({ params }: { params: Promise<{ id: str
           ))}
         </div>
 
-        <div className="mt-4 text-xs text-gray-500 dark:text-gray-400 flex gap-4">
+        <div className="mt-4 text-xs text-gray-500 dark:text-gray-400 flex flex-wrap gap-x-4 gap-y-1">
           <span>Daily target: <strong className="text-gray-700 dark:text-gray-300">{account.dailyTarget}</strong></span>
           <span>Started: <strong className="text-gray-700 dark:text-gray-300">{formatDate(account.startedAt)}</strong></span>
           {account.lastRunAt && (

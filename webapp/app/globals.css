@@ -64,13 +64,28 @@ body {
    scroller, so this only clips accidental overflow — it never hides real
    horizontally-scrollable regions. */
 html, body {
-  overflow-x: hidden;
+  overflow-x: clip;
   max-width: 100%;
+  -webkit-tap-highlight-color: transparent;
 }
 
-/* Minimum touch target size for interactive elements — helps mobile usability. */
+/* Minimum touch target size and zero-delay taps for mobile usability. */
 button, a, [role="button"] {
   min-height: 36px;
+  touch-action: manipulation;
+}
+
+/* Smooth momentum scrolling on horizontal scroll containers (tables, kanban, tabs). */
+.overflow-x-auto {
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Safe-area helpers for notched mobile devices. */
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
 }
 
 /* Standardised focus ring — brand blue everywhere, no per-component variation. */

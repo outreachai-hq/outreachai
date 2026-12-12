@@ -99,8 +99,8 @@ export default function BookingsPage() {
           </div>
 
           {slug && (
-            <div className="flex items-center gap-2 bg-indigo-50 dark:bg-indigo-900/20 border border-indigo-200 dark:border-indigo-800 rounded-xl px-3 py-2">
-              <span className="text-xs text-indigo-600 dark:text-indigo-400 font-mono truncate max-w-[180px]">
+            <div className="flex items-center gap-2 bg-indigo-50 dark:bg-indigo-900/20 border border-indigo-200 dark:border-indigo-800 rounded-xl px-3 py-2 max-w-full">
+              <span className="text-xs text-indigo-600 dark:text-indigo-400 font-mono truncate max-w-[200px] sm:max-w-[180px]">
                 outreachai.in/meet/{slug}
               </span>
               <button
@@ -185,9 +185,9 @@ export default function BookingsPage() {
                         : 'border-gray-200 dark:border-gray-800'
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-4">
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 sm:gap-4">
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2 mb-1.5">
+                        <div className="flex items-center flex-wrap gap-2 mb-1.5">
                           <Clock className="w-4 h-4 text-indigo-500 flex-shrink-0" />
                           <span className="text-sm font-semibold text-gray-900 dark:text-white">
                             {formatBookingTime(booking.startAt, booking.endAt)}
@@ -201,8 +201,8 @@ export default function BookingsPage() {
                         <p className="text-sm font-medium text-gray-700 dark:text-gray-300">
                           {booking.guestName}
                         </p>
-                        <p className="text-xs text-gray-500 flex items-center gap-1 mt-0.5">
-                          <Mail className="w-3 h-3" />
+                        <p className="text-xs text-gray-500 flex items-center gap-1 mt-0.5 break-all">
+                          <Mail className="w-3 h-3 flex-shrink-0" />
                           {booking.guestEmail}
                         </p>
                         {booking.notes && (
@@ -216,7 +216,7 @@ export default function BookingsPage() {
                         <button
                           onClick={() => cancelBooking(booking.id)}
                           disabled={cancellingId === booking.id}
-                          className="flex-shrink-0 flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-600 border border-red-200 rounded-lg hover:bg-red-50 transition-colors disabled:opacity-50"
+                          className="self-start sm:self-auto flex-shrink-0 flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-600 border border-red-200 rounded-lg hover:bg-red-50 transition-colors disabled:opacity-50"
                           title="Cancel booking"
                         >
                           {cancellingId === booking.id ? (

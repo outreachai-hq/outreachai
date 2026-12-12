@@ -111,31 +111,33 @@ export default function MarketingPage() {
   }, [status, fetchCampaigns, router])
 
   if (status === 'loading' || loading) {
-    return <div className="p-8 text-center text-gray-400 text-sm">Loading campaigns…</div>
+    return <div className="p-4 md:p-8 text-center text-gray-400 text-sm">Loading campaigns…</div>
   }
 
   return (
-    <div className="p-8">
+    <div className="p-4 md:p-8">
       {/* Header */}
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
         <div>
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Marketing</h1>
           <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
             Send broadcast emails to your lead lists.
           </p>
         </div>
-        <Link
-          href="/marketing/new"
-          className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-colors"
-        >
-          <Plus className="w-4 h-4" />
-          New Campaign
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/marketing/new"
+            className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-colors"
+          >
+            <Plus className="w-4 h-4" />
+            New Campaign
+          </Link>
+        </div>
       </div>
 
       {/* Empty state */}
       {campaigns.length === 0 ? (
-        <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 py-20 text-center">
+        <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 py-16 sm:py-20 px-4 text-center">
           <Megaphone className="w-12 h-12 text-gray-200 mx-auto mb-4" />
           <p className="text-sm font-medium text-gray-500 dark:text-gray-400">
             No marketing campaigns yet. Create your first one.
@@ -189,7 +191,7 @@ export default function MarketingPage() {
                 </p>
 
                 {/* Stats row */}
-                <div className="flex items-center gap-3 text-xs text-gray-500 dark:text-gray-400 mb-3">
+                <div className="flex flex-wrap items-center gap-3 text-xs text-gray-500 dark:text-gray-400 mb-3">
                   <span className="flex items-center gap-1.5">
                     <Mail className="w-3.5 h-3.5 text-gray-400" />
                     {stats?.sent ?? c._count.sends} sent

@@ -20,7 +20,11 @@ export default function MobileBottomNav({ onMoreClick }: MobileBottomNavProps) {
 
   return (
     // Fix 1: pb-[env(safe-area-inset-bottom)] for iPhone home bar; pb-safe was invalid
-    <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white dark:bg-gray-950 border-t border-gray-200 dark:border-gray-800 flex items-center justify-around pb-[env(safe-area-inset-bottom)]">
+    <nav
+      aria-label="Mobile navigation"
+      data-testid="mobile-bottom-nav"
+      className="md:hidden fixed bottom-0 inset-x-0 z-30 backdrop-blur-md bg-white/95 dark:bg-gray-950/95 border-t border-gray-200 dark:border-gray-800 flex items-center justify-around pb-[env(safe-area-inset-bottom)]"
+    >
       {BOTTOM_TABS.map(({ href, label, icon: Icon }) => {
         const isActive =
           pathname === href || (href !== '/dashboard' && pathname.startsWith(href + '/'))
@@ -28,13 +32,20 @@ export default function MobileBottomNav({ onMoreClick }: MobileBottomNavProps) {
           <Link
             key={href}
             href={href}
-            className={`flex flex-col items-center justify-center gap-1 flex-1 h-16 transition-colors ${
+            aria-current={isActive ? 'page' : undefined}
+            className={`relative flex flex-col items-center justify-center gap-1 flex-1 min-h-[48px] min-w-[44px] h-16 transition-all active:scale-95 ${
               isActive
                 ? 'text-blue-600 dark:text-blue-400'
-                : 'text-gray-500 dark:text-gray-400'
+                : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'
             }`}
           >
-            {/* Fix 4: use strokeWidth prop instead of stroke-[2.5] className */}
+            {isActive && (
+              <span
+                aria-hidden="true"
+                className="absolute top-0 inset-x-3 h-0.5 rounded-b-full bg-blue-600 dark:bg-blue-400"
+              />
+            )}
+            {/* Fix 4: use strokeWidth prop instead of stroke-[2.5] class */}
             <Icon className="w-5 h-5" strokeWidth={isActive ? 2.5 : 2} />
             <span className="text-[10px] font-medium leading-none">{label}</span>
           </Link>
@@ -42,9 +53,10 @@ export default function MobileBottomNav({ onMoreClick }: MobileBottomNavProps) {
       })}
       {/* Fix 8: aria-label for screen readers */}
       <button
+        type="button"
         onClick={onMoreClick}
         aria-label="Open navigation menu"
-        className="flex flex-col items-center justify-center gap-1 flex-1 h-16 transition-colors text-gray-500 dark:text-gray-400"
+        className="relative flex flex-col items-center justify-center gap-1 flex-1 min-h-[48px] min-w-[44px] h-16 transition-all active:scale-95 text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200"
       >
         <MoreHorizontal className="w-5 h-5" />
         <span className="text-[10px] font-medium leading-none">More</span>

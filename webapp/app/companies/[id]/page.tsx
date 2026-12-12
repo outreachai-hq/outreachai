@@ -177,34 +177,34 @@ export default function CompanyDetailPage() {
   }
 
   if (loading || !company) {
-    return <div className="p-8 text-center text-gray-400 text-sm">Loading…</div>
+    return <div className="p-4 md:p-8 text-center text-gray-400 text-sm">Loading…</div>
   }
 
   return (
-    <div className="p-6 md:p-8 max-w-5xl mx-auto">
+    <div className="p-4 md:p-8 max-w-5xl mx-auto">
       {/* Header */}
       <div className="mb-5">
         <Link href="/companies" className="inline-flex items-center gap-1.5 text-sm text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 mb-3">
           <ArrowLeft className="w-4 h-4" />
           Back to companies
         </Link>
-        <div className="flex items-start justify-between gap-3">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
             <div className="w-12 h-12 rounded-xl bg-blue-50 dark:bg-blue-900/20 flex items-center justify-center flex-shrink-0">
               <Building2 className="w-6 h-6 text-blue-500" />
             </div>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               {editMode ? (
                 <input
                   value={draft.name ?? ''}
                   onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                  className="text-2xl font-bold bg-white dark:bg-gray-900 border border-blue-300 dark:border-blue-600 rounded px-2 py-0.5 focus:outline-none focus:ring-2 focus:ring-blue-600 text-gray-900 dark:text-white"
+                  className="w-full max-w-full text-2xl font-bold bg-white dark:bg-gray-900 border border-blue-300 dark:border-blue-600 rounded px-2 py-0.5 focus:outline-none focus:ring-2 focus:ring-blue-600 text-gray-900 dark:text-white"
                 />
               ) : (
                 <h1 className="text-2xl font-bold text-gray-900 dark:text-white break-words">{company.name}</h1>
               )}
-              <div className="flex items-center gap-2 mt-1">
-                {company.domain && <span className="text-sm text-gray-500 dark:text-gray-400">{company.domain}</span>}
+              <div className="flex items-center gap-2 mt-1 flex-wrap">
+                {company.domain && <span className="text-sm text-gray-500 dark:text-gray-400 break-all">{company.domain}</span>}
                 {company.websiteUrl && (
                   <a href={company.websiteUrl} target="_blank" rel="noopener noreferrer" className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300">
                     <ExternalLink className="w-3.5 h-3.5" />
@@ -213,7 +213,7 @@ export default function CompanyDetailPage() {
               </div>
             </div>
           </div>
-          <div className="flex items-center gap-2 flex-shrink-0">
+          <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
             {editMode ? (
               <>
                 <button onClick={save} disabled={saving} className="inline-flex items-center gap-1.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-lg px-3 py-1.5">
@@ -243,7 +243,7 @@ export default function CompanyDetailPage() {
       </div>
 
       {/* Aggregate strip */}
-      <div className="grid grid-cols-3 gap-3 mb-6">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-6">
         <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-4">
           <p className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wide">Contacts</p>
           <p className="text-2xl font-bold text-gray-900 dark:text-white mt-1 tabular-nums">{company.contactCount}</p>
@@ -252,7 +252,7 @@ export default function CompanyDetailPage() {
           <p className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wide">Leads</p>
           <p className="text-2xl font-bold text-gray-900 dark:text-white mt-1 tabular-nums">{company.leadCount}</p>
         </div>
-        <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-4">
+        <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-4 col-span-2 sm:col-span-1">
           <p className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wide">Last activity</p>
           <p className="text-sm font-semibold text-gray-900 dark:text-white mt-2">
             {company.lastActivityAt ? new Date(company.lastActivityAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '—'}
@@ -261,12 +261,12 @@ export default function CompanyDetailPage() {
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-1 border-b border-gray-200 dark:border-gray-700 mb-5">
+      <div className="flex gap-1 border-b border-gray-200 dark:border-gray-700 mb-5 overflow-x-auto no-scrollbar">
         {(['overview', 'contacts', 'leads', 'activity'] as const).map((t) => (
           <button
             key={t}
             onClick={() => setTab(t)}
-            className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${
+            className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors whitespace-nowrap flex-shrink-0 ${
               tab === t
                 ? 'border-blue-600 text-blue-700 dark:text-blue-400'
                 : 'border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'
@@ -291,7 +291,7 @@ export default function CompanyDetailPage() {
           initialAiRuns={(company.aiColumnRuns ?? {}) as Parameters<typeof CustomFieldsPanel>[0]['initialAiRuns']}
           onChange={load}
         />
-        <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
+        <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-4 sm:p-6">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Field label="Industry" value={company.industry} editMode={editMode} draft={draft} setDraft={setDraft} field="industry" />
             <Field label="Size"     value={company.size}     editMode={editMode} draft={draft} setDraft={setDraft} field="size"     placeholder="11-50" />

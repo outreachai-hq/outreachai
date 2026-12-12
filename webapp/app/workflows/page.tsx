@@ -120,8 +120,8 @@ function RunLogModal({ workflow, onClose }: { workflow: Workflow; onClose: () =>
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <div className="bg-white dark:bg-gray-900 rounded-xl shadow-2xl w-full max-w-lg max-h-[80vh] flex flex-col">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
+      <div className="bg-white dark:bg-gray-900 rounded-xl shadow-2xl w-full max-w-lg mx-4 max-h-[90dvh] overflow-y-auto flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100 dark:border-gray-800">
           <h2 className="text-base font-semibold text-gray-900 dark:text-gray-100 truncate">
@@ -190,20 +190,22 @@ function WorkflowRow({
   const firstAction = workflow.actions[0]?.key
 
   return (
-    <div className="flex items-center gap-4 p-4 bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 hover:border-gray-300 dark:hover:border-gray-700 transition-colors">
-      {/* Status dot */}
-      <div className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${workflow.active ? 'bg-emerald-400' : 'bg-gray-300'}`} />
+    <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4 p-4 bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 hover:border-gray-300 dark:hover:border-gray-700 transition-colors">
+      <div className="flex items-center gap-3 flex-1 min-w-0">
+        {/* Status dot */}
+        <div className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${workflow.active ? 'bg-emerald-400' : 'bg-gray-300'}`} />
 
-      {/* Info */}
-      <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-2">
-          <span className="text-sm font-semibold text-gray-900 dark:text-gray-100 truncate">{workflow.name}</span>
+        {/* Info */}
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2">
+            <span className="text-sm font-semibold text-gray-900 dark:text-gray-100 truncate">{workflow.name}</span>
+          </div>
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">
+            {getTriggerLabel(workflow.triggerKey)}
+            {firstAction && <> &rarr; {getActionLabel(firstAction)}</>}
+            {workflow.actions.length > 1 && ` +${workflow.actions.length - 1} more`}
+          </p>
         </div>
-        <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">
-          {getTriggerLabel(workflow.triggerKey)}
-          {firstAction && <> &rarr; {getActionLabel(firstAction)}</>}
-          {workflow.actions.length > 1 && ` +${workflow.actions.length - 1} more`}
-        </p>
       </div>
 
       {/* Stats */}
@@ -216,37 +218,42 @@ function WorkflowRow({
       </div>
 
       {/* Actions */}
-      <div className="flex items-center gap-2 flex-shrink-0">
-        {/* Active toggle */}
-        <button
-          onClick={() => onToggle(workflow.id, !workflow.active)}
-          title={workflow.active ? 'Pause' : 'Enable'}
-          className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
-            workflow.active ? 'bg-emerald-400' : 'bg-gray-200 dark:bg-gray-700'
-          }`}
-        >
-          <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${workflow.active ? 'translate-x-4' : 'translate-x-1'}`} />
-        </button>
+      <div className="flex items-center justify-between sm:justify-end gap-2 flex-shrink-0">
+        <span className="text-xs text-gray-400 sm:hidden">
+          {workflow.runCount} runs · {relativeTime(workflow.lastRunAt)}
+        </span>
+        <div className="flex items-center gap-2">
+          {/* Active toggle */}
+          <button
+            onClick={() => onToggle(workflow.id, !workflow.active)}
+            title={workflow.active ? 'Pause' : 'Enable'}
+            className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+              workflow.active ? 'bg-emerald-400' : 'bg-gray-200 dark:bg-gray-700'
+            }`}
+          >
+            <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${workflow.active ? 'translate-x-4' : 'translate-x-1'}`} />
+          </button>
 
-        <button
-          onClick={() => router.push(`/workflows/${workflow.id}`)}
-          className="px-3 py-1.5 text-xs font-medium text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors"
-        >
-          Edit
-        </button>
-        <button
-          onClick={() => onLogs(workflow)}
-          className="px-3 py-1.5 text-xs font-medium text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors"
-        >
-          Logs
-        </button>
-        <button
-          onClick={() => onDelete(workflow.id)}
-          className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950 rounded-lg transition-colors"
-          title="Delete"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
+          <button
+            onClick={() => router.push(`/workflows/${workflow.id}`)}
+            className="px-3 py-1.5 text-xs font-medium text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors"
+          >
+            Edit
+          </button>
+          <button
+            onClick={() => onLogs(workflow)}
+            className="px-3 py-1.5 text-xs font-medium text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors"
+          >
+            Logs
+          </button>
+          <button
+            onClick={() => onDelete(workflow.id)}
+            className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950 rounded-lg transition-colors"
+            title="Delete"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
     </div>
   )
@@ -330,9 +337,9 @@ export default function WorkflowsPage() {
 
   return (
     <div className="flex-1 overflow-y-auto bg-gray-50 dark:bg-gray-950 min-h-screen">
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8">
+      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
         {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-8">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 sm:mb-8">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-violet-100 dark:bg-violet-900 flex items-center justify-center">
               <Zap className="w-5 h-5 text-violet-600 dark:text-violet-400" />

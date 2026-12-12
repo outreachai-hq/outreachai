@@ -75,32 +75,32 @@ function PostCard({ post, onTransformDone }: { post: CapturedPost; onTransformDo
   return (
     <div style={{ background: 'white', border: '1px solid #e5e7eb', borderRadius: 10, padding: 16, marginBottom: 12 }}>
       {/* Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 8 }}>
-        <div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8, marginBottom: 8 }}>
+        <div style={{ minWidth: 0, flex: 1, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '2px 8px' }}>
           <a
             href={post.profileUrl || `https://www.linkedin.com/in/${post.profileId}`}
             target="_blank" rel="noopener noreferrer"
-            style={{ fontWeight: 600, color: '#0a66c2', textDecoration: 'none', fontSize: 14 }}
+            style={{ fontWeight: 600, color: '#0a66c2', textDecoration: 'none', fontSize: 14, overflowWrap: 'anywhere' }}
           >
             {post.profileName}
           </a>
-          {post.postedAt && <span style={{ fontSize: 11, color: '#9ca3af', marginLeft: 8 }}>{post.postedAt}</span>}
+          {post.postedAt && <span style={{ fontSize: 11, color: '#9ca3af' }}>{post.postedAt}</span>}
           {(post.likes != null || post.comments != null) && (
-            <span style={{ fontSize: 11, color: '#9ca3af', marginLeft: 8 }}>
+            <span style={{ fontSize: 11, color: '#9ca3af' }}>
               {post.likes != null ? `${post.likes} likes` : ''}{post.likes != null && post.comments != null ? ' · ' : ''}{post.comments != null ? `${post.comments} comments` : ''}
             </span>
           )}
         </div>
         <button
           onClick={() => setExpanded(e => !e)}
-          style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#6b7280', padding: 2 }}
+          style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#6b7280', padding: 2, flexShrink: 0 }}
         >
           {expanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
         </button>
       </div>
 
       {/* Post text preview */}
-      <p style={{ fontSize: 13, color: '#374151', margin: 0, lineHeight: 1.5, whiteSpace: 'pre-wrap' }}>
+      <p style={{ fontSize: 13, color: '#374151', margin: 0, lineHeight: 1.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
         {expanded ? post.postText : post.postText.slice(0, 200) + (post.postText.length > 200 ? '…' : '')}
       </p>
       {post.postText.length > 200 && (
@@ -136,8 +136,8 @@ function PostCard({ post, onTransformDone }: { post: CapturedPost; onTransformDo
       {activeFormat && (
         <div style={{ marginTop: 12, background: '#f9fafb', border: `1px solid ${error ? '#fca5a5' : '#e5e7eb'}`, borderRadius: 8, padding: 12 }}>
           {error ? (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <p style={{ margin: 0, color: '#dc2626', fontSize: 12, flex: 1 }}>❌ {error}</p>
+            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <p style={{ margin: 0, color: '#dc2626', fontSize: 12, flex: 1, minWidth: 0 }}>❌ {error}</p>
               <button
                 onClick={() => { setError(null); transform(activeFormat) }}
                 style={{
@@ -159,7 +159,7 @@ function PostCard({ post, onTransformDone }: { post: CapturedPost; onTransformDo
                   {copiedFormat === activeFormat ? 'Copied!' : 'Copy'}
                 </button>
               </div>
-              <pre style={{ margin: 0, fontSize: 12, color: '#374151', whiteSpace: 'pre-wrap', fontFamily: 'inherit', lineHeight: 1.6 }}>
+              <pre style={{ margin: 0, fontSize: 12, color: '#374151', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', wordBreak: 'break-word', fontFamily: 'inherit', lineHeight: 1.6 }}>
                 {activeContent}
               </pre>
             </>

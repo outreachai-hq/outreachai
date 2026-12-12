@@ -299,7 +299,7 @@ export default function LinkedInFinderPage() {
       </div>
 
       {/* Search Form */}
-      <form onSubmit={handleSearch} className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-5 mb-6 shadow-sm">
+      <form onSubmit={handleSearch} className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-4 sm:p-5 mb-6 shadow-sm">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 mb-4">
           {/* Target Role */}
           <div>
@@ -443,7 +443,7 @@ export default function LinkedInFinderPage() {
             <span className="text-xs sm:text-sm font-medium text-emerald-800 dark:text-emerald-300">
               ✅ {results.message}
             </span>
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
               <button
                 onClick={handleEnrichAll}
                 disabled={enrichingAll}
@@ -684,7 +684,7 @@ export default function LinkedInFinderPage() {
 
       {/* Empty State */}
       {!results && !loading && !error && (
-        <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 py-16 text-center shadow-sm">
+        <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 py-16 px-4 text-center shadow-sm">
           <UserSearch className="w-12 h-12 text-gray-300 dark:text-gray-600 mx-auto mb-3" />
           <p className="text-sm font-medium text-gray-600 dark:text-gray-300">Enter your target criteria above and click &ldquo;Find Leads&rdquo;</p>
           <p className="text-xs text-gray-400 mt-1">Leads will be scored against your ICP and saved to your &ldquo;Auto-Prospect Leads&rdquo; list.</p>
