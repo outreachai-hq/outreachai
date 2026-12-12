@@ -8,6 +8,7 @@ import {
   Star, ArrowRight, Mail,
   TrendingUp, Shield, Globe, Sparkles,
   Flame, Megaphone, Newspaper, Calendar, Puzzle,
+  Menu, X,
 } from 'lucide-react'
 
 // ─── Data ────────────────────────────────────────────────────────────────────
@@ -215,6 +216,38 @@ const faqs = [
   },
 ]
 
+const landingJsonLd = {
+  '@context': 'https://schema.org',
+  '@graph': [
+    {
+      '@type': 'FAQPage',
+      '@id': 'https://outreachai.in/#faq',
+      mainEntity: faqs.map(({ q, a }) => ({
+        '@type': 'Question',
+        name: q,
+        acceptedAnswer: {
+          '@type': 'Answer',
+          text: a,
+        },
+      })),
+    },
+    {
+      '@type': 'HowTo',
+      '@id': 'https://outreachai.in/#howto',
+      name: 'How to launch an AI-personalised LinkedIn & cold email outreach campaign with OutreachAI',
+      description: 'Get your OutreachAI outreach campaign running in under 10 minutes — install the Chrome extension, save prospects, build a sequence, and track replies.',
+      totalTime: 'PT10M',
+      step: steps.map(({ num, title, desc }, idx) => ({
+        '@type': 'HowToStep',
+        position: idx + 1,
+        name: `${num}. ${title}`,
+        text: desc,
+        url: `https://outreachai.in/#how-it-works`,
+      })),
+    },
+  ],
+}
+
 // ─── Sub-components ───────────────────────────────────────────────────────────
 
 function FAQItem({ q, a }: { q: string; a: string }) {
@@ -222,10 +255,12 @@ function FAQItem({ q, a }: { q: string; a: string }) {
   return (
     <div className="border-b border-gray-200 last:border-0">
       <button
-        className="w-full flex items-center justify-between py-5 text-left gap-4"
+        type="button"
+        aria-expanded={open}
+        className="w-full flex items-center justify-between min-h-[52px] py-4 sm:py-5 text-left gap-4"
         onClick={() => setOpen(!open)}
       >
-        <span className="font-semibold text-gray-900 text-base">{q}</span>
+        <span className="font-semibold text-gray-900 text-sm sm:text-base">{q}</span>
         <ChevronDown
           className={`w-5 h-5 text-gray-400 flex-shrink-0 transition-transform duration-200 ${open ? 'rotate-180' : ''}`}
         />
@@ -240,22 +275,29 @@ function FAQItem({ q, a }: { q: string; a: string }) {
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
 export default function LandingPage() {
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+
   return (
-    <div className="min-h-screen bg-white font-sans antialiased">
+    <div className="min-h-screen bg-white font-sans antialiased overflow-x-clip">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(landingJsonLd) }}
+      />
 
       {/* ── Nav ── */}
-      <nav className="sticky top-0 z-50 bg-white/90 backdrop-blur border-b border-gray-100">
-        <div className="max-w-7xl mx-auto px-4 md:px-6 h-14 md:h-16 flex items-center justify-between">
-          <div className="flex items-center gap-2">
+      <nav className="sticky top-0 z-50 bg-white/95 backdrop-blur border-b border-gray-100">
+        <div className="max-w-7xl mx-auto px-4 md:px-6 h-14 md:h-16 flex items-center justify-between gap-2">
+          <Link href="/" className="flex items-center gap-2 shrink-0">
             <div className="flex items-center justify-center w-8 h-8 rounded-lg shadow-sm" style={{ backgroundColor: '#0A66C2' }}>
               <span className="text-white font-black text-[13px] leading-none" style={{ fontFamily: 'Georgia, serif' }}>in</span>
             </div>
-            <span className="text-lg font-extrabold text-gray-900 tracking-tight">
+            <span className="text-base sm:text-lg font-extrabold text-gray-900 tracking-tight">
               OutReachAI<span style={{ color: '#0A66C2' }}>.in</span>
             </span>
-          </div>
+          </Link>
 
-          <div className="hidden md:flex items-center gap-8 text-sm font-medium text-gray-600">
+          <div className="hidden md:flex items-center gap-7 text-sm font-medium text-gray-600">
+            <Link href="/features" className="hover:text-gray-900 transition-colors">Features</Link>
             <a href="#linkedin" className="hover:text-gray-900 transition-colors">LinkedIn</a>
             <a href="#email" className="hover:text-gray-900 transition-colors">Email</a>
             <a href="#platform" className="hover:text-gray-900 transition-colors">CRM &amp; Automation</a>
@@ -264,25 +306,139 @@ export default function LandingPage() {
               <Sparkles className="w-3.5 h-3.5" />
               MCP
             </a>
-            <Link href="/vs/lemlist" className="hover:text-gray-900 transition-colors">vs Lemlist</Link>
+            <Link href="/vs/lemlist" className="hover:text-gray-900 transition-colors">Compare</Link>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <Link href="/login" className="text-sm font-medium text-gray-600 hover:text-gray-900 transition-colors px-2 md:px-3 py-2 whitespace-nowrap">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <Link href="/login" className="hidden sm:inline-flex items-center min-h-[40px] text-sm font-medium text-gray-600 hover:text-gray-900 transition-colors px-3 py-2 whitespace-nowrap">
               Log in
             </Link>
             <Link
               href="/signup"
-              className="text-sm font-semibold text-white bg-gradient-to-r from-blue-600 to-violet-600 hover:from-blue-700 hover:to-violet-700 transition-all px-3 md:px-4 py-2 rounded-lg shadow-sm whitespace-nowrap"
+              className="inline-flex items-center justify-center min-h-[40px] text-xs sm:text-sm font-semibold text-white bg-gradient-to-r from-blue-600 to-violet-600 hover:from-blue-700 hover:to-violet-700 transition-all px-3 sm:px-4 py-2 rounded-lg shadow-sm whitespace-nowrap"
             >
               Start free
             </Link>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+              aria-expanded={mobileMenuOpen}
+              className="md:hidden inline-flex items-center justify-center w-11 h-11 rounded-lg text-gray-700 hover:bg-gray-100 transition-colors"
+            >
+              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+            </button>
           </div>
         </div>
+
+        {/* Mobile collapsible drawer */}
+        {mobileMenuOpen && (
+          <div className="md:hidden border-t border-gray-100 bg-white px-4 pt-3 pb-5 shadow-lg">
+            <div className="space-y-1">
+              <Link
+                href="/features"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex items-center justify-between min-h-[44px] px-3 rounded-lg text-sm font-semibold text-gray-900 hover:bg-gray-50"
+              >
+                Features
+                <ArrowRight className="w-4 h-4 text-gray-400" />
+              </Link>
+              <a
+                href="#linkedin"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex items-center min-h-[44px] px-3 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50"
+              >
+                LinkedIn Automation
+              </a>
+              <a
+                href="#email"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex items-center min-h-[44px] px-3 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50"
+              >
+                Email Outreach
+              </a>
+              <a
+                href="#platform"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex items-center min-h-[44px] px-3 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50"
+              >
+                CRM &amp; Automation
+              </a>
+              <a
+                href="#pricing"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex items-center min-h-[44px] px-3 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50"
+              >
+                Pricing
+              </a>
+              <a
+                href="#mcp"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex items-center gap-2 min-h-[44px] px-3 rounded-lg text-sm font-semibold text-violet-600 hover:bg-violet-50"
+              >
+                <Sparkles className="w-4 h-4" />
+                MCP Server
+              </a>
+              <a
+                href={CHROME_STORE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex items-center gap-2 min-h-[44px] px-3 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50"
+              >
+                <Puzzle className="w-4 h-4 text-blue-600" />
+                Chrome Extension
+              </a>
+            </div>
+
+            <div className="mt-4 pt-4 border-t border-gray-100">
+              <p className="px-3 mb-2 text-xs font-semibold uppercase tracking-wider text-gray-400">
+                Compare OutreachAI
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                {[
+                  { href: '/vs/lemlist', label: 'vs Lemlist' },
+                  { href: '/vs/hubspot', label: 'vs HubSpot' },
+                  { href: '/vs/instantly', label: 'vs Instantly' },
+                  { href: '/vs/apollo', label: 'vs Apollo' },
+                  { href: '/vs/saleshandy', label: 'vs Saleshandy' },
+                  { href: '/vs/webengage', label: 'vs WebEngage' },
+                ].map((item) => (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="flex items-center justify-center min-h-[44px] px-3 rounded-lg border border-gray-200 bg-gray-50 text-xs font-semibold text-gray-700 hover:border-blue-300 hover:text-blue-700 transition-colors"
+                  >
+                    {item.label}
+                  </Link>
+                ))}
+              </div>
+            </div>
+
+            <div className="mt-4 pt-4 border-t border-gray-100 flex flex-col gap-2">
+              <Link
+                href="/login"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex items-center justify-center min-h-[44px] w-full rounded-lg border border-gray-200 text-sm font-semibold text-gray-700 hover:bg-gray-50"
+              >
+                Log in
+              </Link>
+              <Link
+                href="/signup"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex items-center justify-center gap-2 min-h-[44px] w-full rounded-lg bg-gradient-to-r from-blue-600 to-violet-600 text-sm font-semibold text-white shadow-sm"
+              >
+                Start free
+                <ArrowRight className="w-4 h-4" />
+              </Link>
+            </div>
+          </div>
+        )}
       </nav>
 
       {/* ── Hero ── */}
-      <section className="relative overflow-hidden bg-gray-950 pt-20 pb-32">
+      <section className="relative overflow-hidden bg-gray-950 pt-14 sm:pt-20 pb-20 sm:pb-32">
         {/* Background glow */}
         <div className="absolute inset-0 overflow-hidden pointer-events-none">
           <div className="absolute -top-40 left-1/2 -translate-x-1/2 w-[800px] h-[600px] bg-gradient-to-br from-blue-600/20 via-violet-600/15 to-transparent rounded-full blur-3xl" />
@@ -291,11 +447,11 @@ export default function LandingPage() {
         </div>
 
         <div className="relative max-w-5xl mx-auto px-4 md:px-6 text-center">
-          <a href="https://www.producthunt.com/@outreachai" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 bg-orange-500/20 text-orange-300 text-xs font-semibold px-4 py-2 rounded-full mb-6 md:mb-8 border border-orange-500/30 backdrop-blur hover:bg-orange-500/30 transition-colors">
+          <a href="https://www.producthunt.com/@outreachai" target="_blank" rel="noopener noreferrer" className="inline-flex items-center justify-center gap-2 bg-orange-500/20 text-orange-300 text-xs font-semibold px-3.5 sm:px-4 py-2 rounded-full mb-6 md:mb-8 border border-orange-500/30 backdrop-blur hover:bg-orange-500/30 transition-colors max-w-full leading-snug">
             🚀 Launching free on Product Hunt — all features included
           </a>
 
-          <h1 className="text-3xl sm:text-5xl md:text-7xl font-extrabold text-white tracking-tight leading-[1.05] mb-6 md:mb-8">
+          <h1 className="text-3xl sm:text-5xl md:text-7xl font-extrabold text-white tracking-tight leading-[1.08] sm:leading-[1.05] mb-6 md:mb-8">
             Stop cold messaging.<br />
             <span className="bg-gradient-to-r from-blue-400 via-violet-400 to-rose-400 bg-clip-text text-transparent">
               Start warm conversations.
@@ -307,10 +463,10 @@ export default function LandingPage() {
             then automates follow-ups so you never lose a lead to the inbox black hole.
           </p>
 
-          <div className="flex flex-col sm:flex-row items-center justify-center gap-4 mb-10 md:mb-16">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3 sm:gap-4 mb-10 md:mb-16">
             <Link
               href="/signup"
-              className="inline-flex items-center gap-2 bg-gradient-to-r from-blue-500 to-violet-600 hover:from-blue-600 hover:to-violet-700 text-white font-bold px-8 py-4 rounded-xl transition-all shadow-lg shadow-blue-500/25 text-base"
+              className="inline-flex items-center justify-center gap-2 w-full sm:w-auto min-h-[48px] bg-gradient-to-r from-blue-500 to-violet-600 hover:from-blue-600 hover:to-violet-700 text-white font-bold px-6 sm:px-8 py-3.5 sm:py-4 rounded-xl transition-all shadow-lg shadow-blue-500/25 text-base"
             >
               Get started for free
               <ArrowRight className="w-4 h-4" />
@@ -319,7 +475,7 @@ export default function LandingPage() {
               href={CHROME_STORE_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 bg-white/10 hover:bg-white/15 border border-white/20 text-white font-bold px-8 py-4 rounded-xl transition-colors text-base"
+              className="inline-flex items-center justify-center gap-2 w-full sm:w-auto min-h-[48px] bg-white/10 hover:bg-white/15 border border-white/20 text-white font-bold px-6 sm:px-8 py-3.5 sm:py-4 rounded-xl transition-colors text-base"
             >
               <Puzzle className="w-4 h-4" />
               Add to Chrome — free
@@ -330,10 +486,10 @@ export default function LandingPage() {
           </div>
 
           {/* Stats bar */}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-6 max-w-3xl mx-auto">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 sm:gap-6 max-w-3xl mx-auto">
             {stats.map(({ value, label }) => (
               <div key={label} className="text-center">
-                <div className="text-3xl font-extrabold text-white mb-1">{value}</div>
+                <div className="text-2xl sm:text-3xl font-extrabold text-white mb-1">{value}</div>
                 <div className="text-xs text-gray-500 font-medium">{label}</div>
               </div>
             ))}
@@ -343,11 +499,11 @@ export default function LandingPage() {
 
       {/* ── Social proof logos ── */}
       <section className="bg-gray-50 border-y border-gray-100 py-8">
-        <div className="max-w-5xl mx-auto px-6">
-          <p className="text-center text-xs font-semibold text-gray-400 uppercase tracking-widest mb-6">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6">
+          <p className="text-center text-xs font-semibold text-gray-400 uppercase tracking-widest mb-5 sm:mb-6">
             Trusted by teams at
           </p>
-          <div className="flex flex-wrap items-center justify-center gap-x-12 gap-y-4">
+          <div className="flex flex-wrap items-center justify-center gap-x-6 sm:gap-x-12 gap-y-3 sm:gap-y-4">
             {logos.map((logo) => (
               <span key={logo} className="text-gray-400 font-bold text-sm tracking-tight">
                 {logo}
@@ -395,17 +551,17 @@ export default function LandingPage() {
                   </ul>
                 </div>
                 <div className="flex-1 w-full">
-                  <div className={`relative bg-gradient-to-br ${color} rounded-2xl p-8 aspect-video flex items-center justify-center shadow-2xl`}>
+                  <div className={`relative bg-gradient-to-br ${color} rounded-2xl p-5 sm:p-8 min-h-[210px] sm:min-h-0 sm:aspect-video flex items-center justify-center shadow-2xl`}>
                     <div className="absolute inset-0 bg-black/10 rounded-2xl" />
-                    <Icon className="w-24 h-24 text-white/30" />
-                    <div className="absolute bottom-6 left-6 right-6 bg-white/95 backdrop-blur rounded-xl p-4 shadow-lg">
+                    <Icon className="w-20 h-20 sm:w-24 sm:h-24 text-white/30" />
+                    <div className="absolute bottom-4 left-4 right-4 sm:bottom-6 sm:left-6 sm:right-6 bg-white/95 backdrop-blur rounded-xl p-3 sm:p-4 shadow-lg">
                       <div className="flex items-center gap-3 mb-2">
-                        <div className="w-8 h-8 rounded-full bg-gray-200 flex items-center justify-center text-xs font-bold text-gray-600">A</div>
-                        <div>
-                          <div className="text-xs font-semibold text-gray-900">{tag}</div>
+                        <div className="w-8 h-8 rounded-full bg-gray-200 flex items-center justify-center text-xs font-bold text-gray-600 shrink-0">A</div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-gray-900 truncate">{tag}</div>
                           <div className="text-xs text-gray-400">OutreachAI</div>
                         </div>
-                        <span className="ml-auto text-xs bg-green-100 text-green-700 font-semibold px-2 py-0.5 rounded-full">Live</span>
+                        <span className="ml-auto text-xs bg-green-100 text-green-700 font-semibold px-2 py-0.5 rounded-full shrink-0">Live</span>
                       </div>
                       <p className="text-xs text-gray-600 italic">&quot;{bullets[0]}&quot;</p>
                     </div>
@@ -454,17 +610,17 @@ export default function LandingPage() {
                   </ul>
                 </div>
                 <div className="flex-1 w-full">
-                  <div className={`relative bg-gradient-to-br ${color} rounded-2xl p-8 aspect-video flex items-center justify-center shadow-2xl`}>
+                  <div className={`relative bg-gradient-to-br ${color} rounded-2xl p-5 sm:p-8 min-h-[210px] sm:min-h-0 sm:aspect-video flex items-center justify-center shadow-2xl`}>
                     <div className="absolute inset-0 bg-black/10 rounded-2xl" />
-                    <Icon className="w-24 h-24 text-white/30" />
-                    <div className="absolute bottom-6 left-6 right-6 bg-white/95 backdrop-blur rounded-xl p-4 shadow-lg">
+                    <Icon className="w-20 h-20 sm:w-24 sm:h-24 text-white/30" />
+                    <div className="absolute bottom-4 left-4 right-4 sm:bottom-6 sm:left-6 sm:right-6 bg-white/95 backdrop-blur rounded-xl p-3 sm:p-4 shadow-lg">
                       <div className="flex items-center gap-3 mb-2">
-                        <div className="w-8 h-8 rounded-full bg-gray-200 flex items-center justify-center text-xs font-bold text-gray-600">A</div>
-                        <div>
-                          <div className="text-xs font-semibold text-gray-900">{tag}</div>
+                        <div className="w-8 h-8 rounded-full bg-gray-200 flex items-center justify-center text-xs font-bold text-gray-600 shrink-0">A</div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-gray-900 truncate">{tag}</div>
                           <div className="text-xs text-gray-400">OutreachAI</div>
                         </div>
-                        <span className="ml-auto text-xs bg-green-100 text-green-700 font-semibold px-2 py-0.5 rounded-full">Live</span>
+                        <span className="ml-auto text-xs bg-green-100 text-green-700 font-semibold px-2 py-0.5 rounded-full shrink-0">Live</span>
                       </div>
                       <p className="text-xs text-gray-600 italic">&quot;{bullets[0]}&quot;</p>
                     </div>
@@ -513,17 +669,17 @@ export default function LandingPage() {
                   </ul>
                 </div>
                 <div className="flex-1 w-full">
-                  <div className={`relative bg-gradient-to-br ${color} rounded-2xl p-8 aspect-video flex items-center justify-center shadow-2xl`}>
+                  <div className={`relative bg-gradient-to-br ${color} rounded-2xl p-5 sm:p-8 min-h-[210px] sm:min-h-0 sm:aspect-video flex items-center justify-center shadow-2xl`}>
                     <div className="absolute inset-0 bg-black/10 rounded-2xl" />
-                    <Icon className="w-24 h-24 text-white/30" />
-                    <div className="absolute bottom-6 left-6 right-6 bg-white/95 backdrop-blur rounded-xl p-4 shadow-lg">
+                    <Icon className="w-20 h-20 sm:w-24 sm:h-24 text-white/30" />
+                    <div className="absolute bottom-4 left-4 right-4 sm:bottom-6 sm:left-6 sm:right-6 bg-white/95 backdrop-blur rounded-xl p-3 sm:p-4 shadow-lg">
                       <div className="flex items-center gap-3 mb-2">
-                        <div className="w-8 h-8 rounded-full bg-gray-200 flex items-center justify-center text-xs font-bold text-gray-600">A</div>
-                        <div>
-                          <div className="text-xs font-semibold text-gray-900">{tag}</div>
+                        <div className="w-8 h-8 rounded-full bg-gray-200 flex items-center justify-center text-xs font-bold text-gray-600 shrink-0">A</div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-gray-900 truncate">{tag}</div>
                           <div className="text-xs text-gray-400">OutreachAI</div>
                         </div>
-                        <span className="ml-auto text-xs bg-green-100 text-green-700 font-semibold px-2 py-0.5 rounded-full">Live</span>
+                        <span className="ml-auto text-xs bg-green-100 text-green-700 font-semibold px-2 py-0.5 rounded-full shrink-0">Live</span>
                       </div>
                       <p className="text-xs text-gray-600 italic">&quot;{bullets[0]}&quot;</p>
                     </div>
@@ -550,8 +706,8 @@ export default function LandingPage() {
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-6">
             {steps.map(({ num, title, desc }) => (
-              <div key={num} className="bg-white/5 border border-white/10 rounded-2xl p-8 hover:bg-white/8 transition-colors">
-                <div className="text-5xl font-extrabold text-white/10 mb-4">{num}</div>
+              <div key={num} className="bg-white/5 border border-white/10 rounded-2xl p-5 sm:p-8 hover:bg-white/8 transition-colors">
+                <div className="text-4xl sm:text-5xl font-extrabold text-white/10 mb-3 sm:mb-4">{num}</div>
                 <h3 className="text-lg font-bold text-white mb-2">{title}</h3>
                 <p className="text-gray-400 text-sm leading-relaxed">{desc}</p>
                 {num === '01' && (
@@ -559,7 +715,7 @@ export default function LandingPage() {
                     href={CHROME_STORE_URL}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 mt-4 text-sm font-semibold text-blue-400 hover:text-blue-300 transition-colors"
+                    className="inline-flex items-center gap-1.5 mt-4 min-h-[44px] text-sm font-semibold text-blue-400 hover:text-blue-300 transition-colors"
                   >
                     <Puzzle className="w-4 h-4" /> Get it on the Chrome Web Store
                     <ArrowRight className="w-3.5 h-3.5" />
@@ -572,7 +728,7 @@ export default function LandingPage() {
           <div className="text-center mt-10 md:mt-12">
             <Link
               href="/signup"
-              className="inline-flex items-center gap-2 bg-white hover:bg-gray-100 text-gray-900 font-bold px-6 py-3 rounded-xl transition-colors shadow-lg"
+              className="inline-flex items-center justify-center gap-2 w-full sm:w-auto min-h-[48px] bg-white hover:bg-gray-100 text-gray-900 font-bold px-6 py-3.5 rounded-xl transition-colors shadow-lg"
             >
               Start for free — takes 5 minutes
               <ArrowRight className="w-4 h-4" />
@@ -593,7 +749,7 @@ export default function LandingPage() {
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6 md:gap-8">
             {testimonials.map(({ quote, name, role, avatar, color, stars }) => (
-              <div key={name} className="bg-gray-50 rounded-2xl p-8 border border-gray-100 hover:shadow-md transition-shadow">
+              <div key={name} className="bg-gray-50 rounded-2xl p-5 sm:p-8 border border-gray-100 hover:shadow-md transition-shadow">
                 <div className="flex gap-1 mb-4">
                   {Array.from({ length: stars }).map((_, i) => (
                     <Star key={i} className="w-4 h-4 fill-amber-400 text-amber-400" />
@@ -716,7 +872,7 @@ export default function LandingPage() {
               </ul>
               <Link
                 href="/signup"
-                className="inline-flex items-center gap-2 bg-gradient-to-r from-violet-500 to-blue-600 hover:from-violet-600 hover:to-blue-700 text-white font-bold px-6 py-3 rounded-xl transition-all shadow-lg shadow-violet-500/20"
+                className="inline-flex items-center justify-center gap-2 w-full sm:w-auto min-h-[48px] bg-gradient-to-r from-violet-500 to-blue-600 hover:from-violet-600 hover:to-blue-700 text-white font-bold px-6 py-3.5 rounded-xl transition-all shadow-lg shadow-violet-500/20"
               >
                 Get your MCP config
                 <ArrowRight className="w-4 h-4" />
@@ -724,7 +880,7 @@ export default function LandingPage() {
             </div>
 
             {/* Code block */}
-            <div className="flex-1 w-full">
+            <div className="flex-1 w-full min-w-0">
               <div className="bg-gray-900 border border-white/10 rounded-2xl overflow-hidden shadow-2xl">
                 <div className="flex items-center gap-2 px-4 py-3 border-b border-white/10 bg-white/5">
                   <div className="w-3 h-3 rounded-full bg-red-500/70" />
@@ -732,7 +888,7 @@ export default function LandingPage() {
                   <div className="w-3 h-3 rounded-full bg-green-500/70" />
                   <span className="ml-2 text-xs text-gray-500 font-mono">.mcp.json</span>
                 </div>
-                <pre className="p-6 text-xs font-mono leading-relaxed overflow-x-auto text-gray-300">{`{
+                <pre className="p-4 sm:p-6 text-xs font-mono leading-relaxed overflow-x-auto text-gray-300">{`{
   "mcpServers": {
     "outreachai": {
       "type": "http",
@@ -744,7 +900,7 @@ export default function LandingPage() {
     }
   }
 }`}</pre>
-                <div className="px-6 pb-6">
+                <div className="px-4 sm:px-6 pb-5 sm:pb-6">
                   <div className="bg-white/5 border border-white/10 rounded-xl p-4">
                     <p className="text-xs text-gray-400 mb-3 font-semibold uppercase tracking-widest">Available tools</p>
                     <div className="flex flex-wrap gap-1.5">
@@ -820,15 +976,15 @@ export default function LandingPage() {
               </p>
             </div>
 
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-10 text-sm">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-8 sm:gap-10 text-sm w-full md:w-auto">
               <div>
                 <div className="text-white font-semibold mb-3">Product</div>
                 <div className="space-y-2 text-gray-500">
-                  <a href="#features" className="block hover:text-gray-300 transition-colors">Features</a>
-                  <a href="#pricing" className="block hover:text-gray-300 transition-colors">Pricing</a>
-                  <a href="#how-it-works" className="block hover:text-gray-300 transition-colors">How it works</a>
-                  <a href={CHROME_STORE_URL} target="_blank" rel="noopener noreferrer" className="block hover:text-gray-300 transition-colors">Chrome extension</a>
-                  <Link href="/changelog" className="block hover:text-gray-300 transition-colors">Changelog</Link>
+                  <Link href="/features" className="block py-0.5 hover:text-gray-300 transition-colors">Features</Link>
+                  <a href="#pricing" className="block py-0.5 hover:text-gray-300 transition-colors">Pricing</a>
+                  <a href="#how-it-works" className="block py-0.5 hover:text-gray-300 transition-colors">How it works</a>
+                  <a href={CHROME_STORE_URL} target="_blank" rel="noopener noreferrer" className="block py-0.5 hover:text-gray-300 transition-colors">Chrome extension</a>
+                  <Link href="/changelog" className="block py-0.5 hover:text-gray-300 transition-colors">Changelog</Link>
                 </div>
               </div>
               <div>

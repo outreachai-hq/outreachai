@@ -99,7 +99,7 @@ export default function WebsiteTrackingPage() {
   }
 
   if (status === 'loading' || loading) {
-    return <div className="p-8 text-center text-gray-400 text-sm">Loading…</div>
+    return <div className="p-4 md:p-8 text-center text-gray-400 text-sm">Loading…</div>
   }
 
   const identifiedCount = visits.filter(
@@ -127,8 +127,8 @@ export default function WebsiteTrackingPage() {
       </div>
 
       {/* Setup section */}
-      <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-6 mb-6">
-        <div className="flex items-center justify-between mb-4">
+      <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-4 sm:p-6 mb-6">
+        <div className="flex flex-wrap items-start sm:items-center justify-between gap-2 mb-4">
           <div>
             <h2 className="text-base font-semibold text-gray-900 dark:text-white">Snippet setup</h2>
             <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
@@ -145,7 +145,7 @@ export default function WebsiteTrackingPage() {
 
         {setup?.snippet && (
           <div className="relative">
-            <pre className="bg-gray-900 text-emerald-400 text-xs rounded-xl p-4 overflow-x-auto font-mono leading-relaxed">
+            <pre className="bg-gray-900 text-emerald-400 text-xs rounded-xl p-4 pr-20 overflow-x-auto font-mono leading-relaxed">
               {setup.snippet}
             </pre>
             <button
@@ -158,13 +158,13 @@ export default function WebsiteTrackingPage() {
           </div>
         )}
 
-        <p className="text-xs text-gray-400 dark:text-gray-500 mt-3">
+        <p className="text-xs text-gray-400 dark:text-gray-500 mt-3 break-all">
           Tracking ID: <code className="bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded font-mono text-[11px] text-gray-600 dark:text-gray-300">{setup?.trackingId ?? '—'}</code>
         </p>
       </div>
 
       {/* Stats bar */}
-      <div className="grid grid-cols-3 gap-3 mb-6">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-6">
         <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4">
           <p className="text-xs text-gray-500 dark:text-gray-400">Total visits</p>
           <p className="text-2xl font-bold text-gray-900 dark:text-white mt-1">{visits.length}</p>
@@ -173,7 +173,7 @@ export default function WebsiteTrackingPage() {
           <p className="text-xs text-gray-500 dark:text-gray-400">Identified</p>
           <p className="text-2xl font-bold text-emerald-600 mt-1">{identifiedCount}</p>
         </div>
-        <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4">
+        <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4 col-span-2 sm:col-span-1">
           <p className="text-xs text-gray-500 dark:text-gray-400">Identify rate</p>
           <p className="text-2xl font-bold text-gray-900 dark:text-white mt-1">
             {visits.length > 0 ? `${Math.round((identifiedCount / visits.length) * 100)}%` : '—'}

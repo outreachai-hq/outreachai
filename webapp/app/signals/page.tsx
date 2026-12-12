@@ -186,13 +186,13 @@ export default function SignalsPage() {
   }, [expandedWl, wlSignals])
 
   if (status === 'loading' || loading) {
-    return <div className="p-8 text-center text-gray-400 text-sm">Loading…</div>
+    return <div className="p-4 md:p-8 text-center text-gray-400 text-sm">Loading…</div>
   }
 
   return (
     <div className="max-w-4xl mx-auto px-4 md:px-6 py-6">
       {/* Header */}
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
         <div>
           <h1 className="text-xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
             <Zap className="w-5 h-5 text-purple-500" /> Signal Agents
@@ -201,21 +201,23 @@ export default function SignalsPage() {
             Get notified when prospects show buying intent
           </p>
         </div>
-        <button
-          onClick={() => setShowCreate(true)}
-          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-purple-600 text-white text-sm font-medium hover:bg-purple-700 transition-colors"
-        >
-          <Plus className="w-4 h-4" /> New watchlist
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setShowCreate(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-purple-600 text-white text-sm font-medium hover:bg-purple-700 transition-colors"
+          >
+            <Plus className="w-4 h-4" /> New watchlist
+          </button>
+        </div>
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-0.5 bg-gray-100 dark:bg-gray-800 rounded-lg p-1 mb-6 w-fit">
+      <div className="flex gap-0.5 bg-gray-100 dark:bg-gray-800 rounded-lg p-1 mb-6 w-fit max-w-full overflow-x-auto no-scrollbar">
         {(['watchlists', 'feed', 'website'] as const).map((t) => (
           <button
             key={t}
             onClick={() => setTab(t)}
-            className={`px-4 py-1.5 rounded-md text-sm font-medium transition-colors ${
+            className={`px-4 py-1.5 rounded-md text-sm font-medium transition-colors whitespace-nowrap flex-shrink-0 ${
               tab === t
                 ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-sm'
                 : 'text-gray-500 dark:text-gray-400 hover:text-gray-700'
@@ -250,23 +252,25 @@ export default function SignalsPage() {
               const meta = signalMeta(wl.signalType)
               return (
                 <div key={wl.id} className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl">
-                  <div className="flex items-center gap-4 px-4 py-3.5">
-                    <div className="text-2xl flex-shrink-0">{meta.icon}</div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-sm font-semibold text-gray-900 dark:text-white">{wl.name}</span>
-                        <span className="text-xs px-2 py-0.5 rounded-full bg-purple-50 dark:bg-purple-900 text-purple-700 dark:text-purple-400 border border-purple-100 dark:border-purple-800">
-                          {meta.label}
-                        </span>
-                        {!wl.active && (
-                          <span className="text-xs px-2 py-0.5 rounded-full bg-gray-100 dark:bg-gray-800 text-gray-500">Paused</span>
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4 px-4 py-3.5">
+                    <div className="flex items-center gap-3 flex-1 min-w-0">
+                      <div className="text-2xl flex-shrink-0">{meta.icon}</div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-semibold text-gray-900 dark:text-white">{wl.name}</span>
+                          <span className="text-xs px-2 py-0.5 rounded-full bg-purple-50 dark:bg-purple-900 text-purple-700 dark:text-purple-400 border border-purple-100 dark:border-purple-800">
+                            {meta.label}
+                          </span>
+                          {!wl.active && (
+                            <span className="text-xs px-2 py-0.5 rounded-full bg-gray-100 dark:bg-gray-800 text-gray-500">Paused</span>
+                          )}
+                        </div>
+                        {wl.description && (
+                          <p className="text-xs text-gray-400 dark:text-gray-500 mt-0.5 truncate">{wl.description}</p>
                         )}
                       </div>
-                      {wl.description && (
-                        <p className="text-xs text-gray-400 dark:text-gray-500 mt-0.5 truncate">{wl.description}</p>
-                      )}
                     </div>
-                    <div className="flex items-center gap-3 flex-shrink-0">
+                    <div className="flex items-center justify-between sm:justify-end gap-3 flex-shrink-0 pl-9 sm:pl-0">
                       <span className="text-xs text-gray-400">{wl._count.signals} signals</span>
                       <button
                         onClick={() => handleExpandSignals(wl.id)}
@@ -357,7 +361,7 @@ export default function SignalsPage() {
       {/* Website tab */}
       {tab === 'website' && (
         <div>
-          <div className="flex items-center justify-between mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <p className="text-sm text-gray-500 dark:text-gray-400">Last 5 website visits</p>
             <a
               href="/signals/website"
@@ -423,8 +427,8 @@ export default function SignalsPage() {
 
       {/* Create watchlist modal */}
       {showCreate && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
-          <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl w-full max-w-md">
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50">
+          <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl w-full max-w-md mx-4 max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100 dark:border-gray-800">
               <h2 className="text-base font-semibold text-gray-900 dark:text-white">New watchlist</h2>
               <button onClick={() => setShowCreate(false)} className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200">
@@ -445,7 +449,7 @@ export default function SignalsPage() {
               </div>
               <div>
                 <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-2">Signal type</label>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {SIGNAL_TYPES.map((t) => (
                     <button
                       key={t.value}

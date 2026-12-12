@@ -81,17 +81,17 @@ export default function LeadsPage() {
   )
 
   if (status === 'loading' || loading) {
-    return <div className="p-8 text-center text-gray-400 text-sm">Loading lead lists…</div>
+    return <div className="p-4 md:p-8 text-center text-gray-400 text-sm">Loading lead lists…</div>
   }
 
   return (
-    <div className="p-8">
-      <div className="flex items-center justify-between mb-8">
+    <div className="p-4 md:p-8">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 sm:mb-8">
         <div>
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Lead Lists</h1>
           <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">Manage your prospect lists for campaigns.</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Link
             href="/leads/linkedin-finder"
             className="inline-flex items-center gap-2 bg-green-600 hover:bg-green-700 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-colors"
@@ -111,14 +111,14 @@ export default function LeadsPage() {
 
       {/* New List inline form */}
       {showForm && (
-        <div className="bg-white dark:bg-gray-900 rounded-xl border border-blue-200 shadow-sm p-5 mb-6">
+        <div className="bg-white dark:bg-gray-900 rounded-xl border border-blue-200 shadow-sm p-4 sm:p-5 mb-6">
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-base font-semibold text-gray-900 dark:text-white">New Lead List</h2>
             <button onClick={() => setShowForm(false)} className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300">
               <X className="w-4 h-4" />
             </button>
           </div>
-          <form onSubmit={createList} className="flex items-center gap-3">
+          <form onSubmit={createList} className="flex flex-col sm:flex-row sm:items-center gap-3">
             <input
               type="text"
               required
@@ -126,12 +126,12 @@ export default function LeadsPage() {
               value={formName}
               onChange={(e) => setFormName(e.target.value)}
               placeholder="e.g. SaaS Founders Batch 1"
-              className="flex-1 px-3 py-2.5 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent dark:bg-gray-800 dark:border-gray-700 dark:text-white"
+              className="w-full sm:flex-1 px-3 py-2.5 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent dark:bg-gray-800 dark:border-gray-700 dark:text-white"
             />
             <button
               type="submit"
               disabled={saving}
-              className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-colors"
+              className="inline-flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-colors"
             >
               <Check className="w-4 h-4" />
               {saving ? 'Creating…' : 'Create'}
@@ -142,7 +142,7 @@ export default function LeadsPage() {
 
       {/* Search filter */}
       {lists.length > 0 && (
-        <div className="relative mb-5 max-w-md">
+        <div className="relative mb-5 w-full sm:max-w-md">
           <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"

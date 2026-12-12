@@ -152,7 +152,7 @@ export default function ContactsPage() {
     return matchSearch && matchStatus
   })
 
-  if (status === 'loading' || loading) return <div className="p-8 text-center text-gray-400 text-sm">Loading contacts…</div>
+  if (status === 'loading' || loading) return <div className="p-4 md:p-8 text-center text-gray-400 text-sm">Loading contacts…</div>
 
   return (
     <div className="p-4 md:p-8">
@@ -186,30 +186,30 @@ export default function ContactsPage() {
       </div>
 
       {importResult && (
-        <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 mb-4 flex items-center justify-between">
+        <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 mb-4 flex items-center justify-between gap-3">
           <span className="text-sm text-emerald-700 font-medium">✅ Imported {importResult.imported} contacts{importResult.skipped > 0 ? `, ${importResult.skipped} skipped` : ''}</span>
-          <button onClick={() => setImportResult(null)}><X className="w-4 h-4 text-emerald-500" /></button>
+          <button onClick={() => setImportResult(null)} className="flex-shrink-0"><X className="w-4 h-4 text-emerald-500" /></button>
         </div>
       )}
 
       {importError && (
-        <div className="bg-red-50 border border-red-200 rounded-xl p-4 mb-4 flex items-center justify-between">
-          <div>
+        <div className="bg-red-50 border border-red-200 rounded-xl p-4 mb-4 flex items-center justify-between gap-3">
+          <div className="min-w-0">
             <span className="text-sm text-red-700 font-medium block">❌ Import failed</span>
             <span className="text-xs text-red-600">{importError}</span>
           </div>
-          <button onClick={() => setImportError(null)}><X className="w-4 h-4 text-red-400" /></button>
+          <button onClick={() => setImportError(null)} className="flex-shrink-0"><X className="w-4 h-4 text-red-400" /></button>
         </div>
       )}
 
       <div className="flex flex-wrap items-center gap-3 mb-4">
-        <div className="relative flex-1 min-w-[160px] max-w-sm">
+        <div className="relative w-full sm:w-auto sm:flex-1 sm:min-w-[160px] sm:max-w-sm">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
           <input type="text" placeholder="Search by name or company…" value={search} onChange={e => setSearch(e.target.value)}
             className="w-full pl-9 pr-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 dark:bg-gray-800 dark:border-gray-700 dark:text-white" />
         </div>
         <select value={filterStatus} onChange={e => setFilterStatus(e.target.value)}
-          className="text-sm border border-gray-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-600 dark:bg-gray-800 dark:border-gray-700 dark:text-white">
+          className="w-full sm:w-auto text-sm border border-gray-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-600 dark:bg-gray-800 dark:border-gray-700 dark:text-white">
           <option value="all">All statuses</option>
           <option value="sent">Messaged</option>
           <option value="followup">Follow-up</option>
@@ -220,7 +220,7 @@ export default function ContactsPage() {
 
       <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden">
         {filtered.length === 0 ? (
-          <div className="py-16 text-center">
+          <div className="py-16 px-4 text-center">
             <Users className="w-10 h-10 text-gray-300 mx-auto mb-3" />
             <p className="text-sm text-gray-500 dark:text-gray-400">{contacts.length === 0 ? 'No contacts yet. Import a CSV or use the Chrome extension.' : 'No contacts match your filter.'}</p>
           </div>
@@ -230,28 +230,28 @@ export default function ContactsPage() {
               <thead>
                 <tr className="bg-gray-50 dark:bg-gray-800 border-b border-gray-100 dark:border-gray-700">
                   {['Name', 'Email', 'Company', 'Status', 'Sent date', ''].map(h => (
-                    <th key={h} className="text-left px-6 py-3 text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide">{h}</th>
+                    <th key={h} className="text-left px-4 sm:px-6 py-3 text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide whitespace-nowrap">{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-50 dark:divide-gray-800">
                 {filtered.map(c => (
                   <tr key={c.id} className="hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
-                    <td className="px-6 py-4">
+                    <td className="px-4 sm:px-6 py-4">
                       <p className="font-medium text-gray-900 dark:text-white">{c.name}</p>
                       {c.headline && <p className="text-xs text-gray-400 mt-0.5 truncate max-w-[200px]">{c.headline}</p>}
                     </td>
-                    <td className="px-6 py-4 text-gray-600 dark:text-gray-400 text-sm break-all">{c.email ?? '—'}</td>
-                    <td className="px-6 py-4 text-gray-600 dark:text-gray-400">{c.company ?? '—'}</td>
-                    <td className="px-6 py-4">
+                    <td className="px-4 sm:px-6 py-4 text-gray-600 dark:text-gray-400 text-sm break-all">{c.email ?? '—'}</td>
+                    <td className="px-4 sm:px-6 py-4 text-gray-600 dark:text-gray-400">{c.company ?? '—'}</td>
+                    <td className="px-4 sm:px-6 py-4">
                       <span className={STATUS_STYLES[c.status] ?? 'chip chip-pending'}>
                         {c.status}
                       </span>
                     </td>
-                    <td className="px-6 py-4 text-gray-500 dark:text-gray-400">
+                    <td className="px-4 sm:px-6 py-4 text-gray-500 dark:text-gray-400 whitespace-nowrap">
                       {c.sentAt ? new Date(c.sentAt).toLocaleDateString('en-IN', { month: 'short', day: 'numeric', year: 'numeric' }) : '—'}
                     </td>
-                    <td className="px-6 py-4">
+                    <td className="px-4 sm:px-6 py-4">
                       <AddToPipelineButton contactId={c.id} contactName={c.name} />
                     </td>
                   </tr>

@@ -167,7 +167,7 @@ export default function DeliverabilityPage() {
 
   if (status === 'loading' || loading) {
     return (
-      <div className="p-8 text-center text-gray-400 dark:text-gray-500 text-sm">
+      <div className="p-4 md:p-8 text-center text-gray-400 dark:text-gray-500 text-sm">
         Loading deliverability data…
       </div>
     )
@@ -179,9 +179,9 @@ export default function DeliverabilityPage() {
   const alerts = data?.alerts ?? []
 
   return (
-    <div className="p-8 max-w-5xl">
+    <div className="p-4 md:p-8 max-w-5xl">
       {/* Header */}
-      <div className="flex items-center justify-between mb-8">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 sm:mb-8">
         <div>
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
             <Shield className="w-6 h-6 text-blue-600 dark:text-blue-400" />
@@ -193,9 +193,9 @@ export default function DeliverabilityPage() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6 sm:mb-8">
         {/* Overall health score */}
-        <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6 flex flex-col items-center justify-center gap-3">
+        <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-4 sm:p-6 flex flex-col items-center justify-center gap-3">
           <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Overall health</p>
           {domains.length === 0 ? (
             <div className="text-center py-2">
@@ -223,7 +223,7 @@ export default function DeliverabilityPage() {
         </div>
 
         {/* Alerts */}
-        <div className="lg:col-span-2 bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
+        <div className="lg:col-span-2 bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-4 sm:p-6">
           <h2 className="text-sm font-semibold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-yellow-500" />
             Alerts
@@ -251,7 +251,7 @@ export default function DeliverabilityPage() {
 
       {/* Sending domains table */}
       <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden mb-6">
-        <div className="px-6 py-4 border-b border-gray-100 dark:border-gray-800 flex items-center gap-2">
+        <div className="px-4 sm:px-6 py-4 border-b border-gray-100 dark:border-gray-800 flex items-center gap-2">
           <Mail className="w-4 h-4 text-gray-400" />
           <h2 className="text-sm font-semibold text-gray-900 dark:text-white">Sending domains</h2>
         </div>
@@ -325,8 +325,8 @@ export default function DeliverabilityPage() {
       </div>
 
       {/* Alert rules */}
-      <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6 mb-6">
-        <div className="flex items-center justify-between mb-4">
+      <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-4 sm:p-6 mb-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <h2 className="text-sm font-semibold text-gray-900 dark:text-white flex items-center gap-2">
             <Bell className="w-4 h-4 text-blue-500" />
             Alert rules
@@ -344,7 +344,7 @@ export default function DeliverabilityPage() {
           <div className="mb-4 p-4 bg-gray-50 dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 space-y-3">
             <p className="text-xs font-semibold text-gray-700 dark:text-gray-300">New alert rule</p>
             <div className="flex flex-wrap gap-3 items-end">
-              <div>
+              <div className="w-full sm:w-auto">
                 <label className="block text-xs text-gray-500 dark:text-gray-400 mb-1">Metric</label>
                 <select
                   value={newAlert.metric}
@@ -352,23 +352,23 @@ export default function DeliverabilityPage() {
                     const m = METRICS.find((x) => x.value === e.target.value)
                     setNewAlert({ metric: e.target.value, condition: m?.defaultCondition ?? 'above', threshold: String(m?.defaultThreshold ?? 5) })
                   }}
-                  className="px-3 py-1.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  className="w-full sm:w-auto px-3 py-1.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
                 >
                   {METRICS.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
                 </select>
               </div>
-              <div>
+              <div className="w-full sm:w-auto">
                 <label className="block text-xs text-gray-500 dark:text-gray-400 mb-1">Condition</label>
                 <select
                   value={newAlert.condition}
                   onChange={(e) => setNewAlert((prev) => ({ ...prev, condition: e.target.value }))}
-                  className="px-3 py-1.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  className="w-full sm:w-auto px-3 py-1.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
                 >
                   <option value="above">Above</option>
                   <option value="below">Below</option>
                 </select>
               </div>
-              <div>
+              <div className="w-full sm:w-auto">
                 <label className="block text-xs text-gray-500 dark:text-gray-400 mb-1">Threshold ({metricUnit(newAlert.metric)})</label>
                 <input
                   type="number"
@@ -376,7 +376,7 @@ export default function DeliverabilityPage() {
                   step="0.1"
                   value={newAlert.threshold}
                   onChange={(e) => setNewAlert((prev) => ({ ...prev, threshold: e.target.value }))}
-                  className="w-24 px-3 py-1.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  className="w-full sm:w-24 px-3 py-1.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
                 />
               </div>
               <div className="flex gap-2">
@@ -406,7 +406,7 @@ export default function DeliverabilityPage() {
         ) : (
           <div className="space-y-2">
             {alertRules.map((rule) => (
-              <div key={rule.id} className="flex items-center justify-between gap-4 px-4 py-3 bg-gray-50 dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700">
+              <div key={rule.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-gray-50 dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700">
                 <div className="flex-1 min-w-0">
                   <span className="text-sm font-medium text-gray-900 dark:text-white">
                     {metricLabel(rule.metric)}
@@ -438,7 +438,7 @@ export default function DeliverabilityPage() {
       </div>
 
       {/* Tips */}
-      <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
+      <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-4 sm:p-6">
         <h2 className="text-sm font-semibold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
           <Zap className="w-4 h-4 text-amber-400" />
           Deliverability tips

@@ -226,7 +226,7 @@ export default function LeadListDetailPage() {
   }
 
   if (status === 'loading' || loading) {
-    return <div className="p-8 text-center text-gray-400 text-sm">Loading lead list…</div>
+    return <div className="p-4 md:p-8 text-center text-gray-400 text-sm">Loading lead list…</div>
   }
   if (!list) return null
 
@@ -244,9 +244,9 @@ export default function LeadListDetailPage() {
   })
 
   return (
-    <div className="flex flex-col h-screen bg-white dark:bg-gray-900">
+    <div className="flex flex-col h-[100dvh] bg-white dark:bg-gray-900">
       {/* Header */}
-      <div className="flex items-center gap-3 px-6 py-4 border-b border-gray-200 dark:border-gray-700 flex-shrink-0">
+      <div className="flex items-center gap-3 px-4 sm:px-6 py-3 sm:py-4 border-b border-gray-200 dark:border-gray-700 flex-shrink-0">
         <Link
           href="/leads"
           className="p-1.5 text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-colors flex-shrink-0"
@@ -260,9 +260,9 @@ export default function LeadListDetailPage() {
       </div>
 
       {/* Toolbar */}
-      <div className="flex items-center gap-2 px-6 py-3 border-b border-gray-100 dark:border-gray-800 flex-shrink-0 flex-wrap">
+      <div className="flex items-center gap-2 px-4 sm:px-6 py-3 border-b border-gray-100 dark:border-gray-800 flex-shrink-0 flex-wrap">
         {/* Search */}
-        <div className="relative min-w-[200px] max-w-xs flex-1">
+        <div className="relative w-full sm:w-auto sm:min-w-[200px] sm:max-w-xs sm:flex-1">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
           <input
             type="text"
@@ -286,7 +286,7 @@ export default function LeadListDetailPage() {
           <ChevronDown className="w-3.5 h-3.5" />
         </button>
 
-        <div className="flex-1" />
+        <div className="hidden sm:block flex-1" />
 
         {/* Add leads */}
         <Link
@@ -490,7 +490,7 @@ export default function LeadListDetailPage() {
 
       {/* Footer row count */}
       {filteredLeads.length > 0 && (
-        <div className="px-6 py-2 border-t border-gray-100 dark:border-gray-800 bg-white dark:bg-gray-900 flex-shrink-0">
+        <div className="px-4 sm:px-6 py-2 border-t border-gray-100 dark:border-gray-800 bg-white dark:bg-gray-900 flex-shrink-0">
           <p className="text-xs text-gray-400">
             1 – {filteredLeads.length} of {filteredLeads.length}
           </p>
@@ -546,7 +546,7 @@ export default function LeadListDetailPage() {
                       </div>
                       {editingLeadId === lead.id ? (
                         <div className="space-y-2">
-                          <div className="grid grid-cols-2 gap-2">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                             <input
                               type="text"
                               placeholder="First name"

@@ -96,31 +96,33 @@ export default function CompaniesPage() {
   const countries  = Array.from(new Set(companies.map((c) => c.country).filter(Boolean))) as string[]
 
   if (status === 'loading' || (loading && companies.length === 0)) {
-    return <div className="p-8 text-center text-gray-400 text-sm">Loading companies…</div>
+    return <div className="p-4 md:p-8 text-center text-gray-400 text-sm">Loading companies…</div>
   }
 
   return (
     <div className="p-4 md:p-6 lg:p-8 max-w-7xl mx-auto">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
         <div>
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Companies</h1>
           <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">
             Account-based view of every company across your contacts and leads.
           </p>
         </div>
-        <button
-          onClick={() => setShowAdd(true)}
-          className="inline-flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-3.5 py-2 rounded-lg transition-colors"
-        >
-          <Plus className="w-4 h-4" />
-          Add company
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setShowAdd(true)}
+            className="inline-flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-3.5 py-2 rounded-lg transition-colors"
+          >
+            <Plus className="w-4 h-4" />
+            Add company
+          </button>
+        </div>
       </div>
 
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-2 mb-4">
-        <div className="relative flex-1 max-w-sm">
+        <div className="relative w-full sm:w-auto sm:flex-1 sm:max-w-sm">
           <Search className="absolute top-2.5 left-3 w-4 h-4 text-gray-400" />
           <input
             value={search}
@@ -135,7 +137,7 @@ export default function CompaniesPage() {
           <select
             value={filterIndustry}
             onChange={(e) => setFilterIndustry(e.target.value)}
-            className="text-sm border border-gray-300 dark:border-gray-700 rounded-lg px-3 py-2 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            className="w-full sm:w-auto text-sm border border-gray-300 dark:border-gray-700 rounded-lg px-3 py-2 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-600"
           >
             <option value="all">All industries</option>
             {industries.map((i) => <option key={i} value={i}>{i}</option>)}
@@ -145,7 +147,7 @@ export default function CompaniesPage() {
           <select
             value={filterCountry}
             onChange={(e) => setFilterCountry(e.target.value)}
-            className="text-sm border border-gray-300 dark:border-gray-700 rounded-lg px-3 py-2 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            className="w-full sm:w-auto text-sm border border-gray-300 dark:border-gray-700 rounded-lg px-3 py-2 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-600"
           >
             <option value="all">All countries</option>
             {countries.map((c) => <option key={c} value={c}>{c}</option>)}
@@ -193,7 +195,7 @@ export default function CompaniesPage() {
 
       {/* List */}
       {companies.length === 0 ? (
-        <div className="flex flex-col items-center justify-center text-center py-16 border border-dashed border-gray-200 dark:border-gray-700 rounded-xl bg-white dark:bg-gray-900">
+        <div className="flex flex-col items-center justify-center text-center py-16 px-4 border border-dashed border-gray-200 dark:border-gray-700 rounded-xl bg-white dark:bg-gray-900">
           <Building2 className="w-10 h-10 text-gray-300 mb-3" />
           <p className="text-sm text-gray-500 dark:text-gray-400">No companies yet.</p>
           <p className="text-xs text-gray-400 dark:text-gray-500 mt-1 max-w-md">

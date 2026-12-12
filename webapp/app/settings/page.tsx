@@ -869,21 +869,21 @@ export default function SettingsPage() {
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
-    <div className="p-4 md:p-8">
+    <div className="p-4 md:p-8 min-w-0 max-w-full">
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Settings</h1>
         <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">Manage your account, extension, and connected services.</p>
       </div>
 
       {/* Setup Health Summary Bar */}
-      <div className="mb-6 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4">
+      <div className="mb-6 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4 min-w-0 max-w-full">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <span className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
               Setup Health
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => jumpToSection('email-accounts')}
@@ -954,7 +954,7 @@ export default function SettingsPage() {
       </div>
 
       {/* Category Filter Tabs (all viewports) */}
-      <div className="mb-4 flex items-center gap-1.5 overflow-x-auto pb-1">
+      <div className="mb-4 flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 max-w-full">
         {['All', ...NAV_GROUPS.map(g => g.label)].map(cat => (
           <button
             key={cat}
@@ -974,7 +974,7 @@ export default function SettingsPage() {
 
       {/* Mobile/Tablet sticky horizontal section jump bar */}
       <div className="lg:hidden sticky top-0 z-20 -mx-4 px-4 py-2.5 mb-5 bg-white/95 dark:bg-gray-950/95 backdrop-blur border-y border-gray-200 dark:border-gray-800">
-        <div className="flex items-center gap-1.5 overflow-x-auto">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           {visibleNavItems.map(item => (
             <button
               key={item.id}
@@ -1087,13 +1087,13 @@ export default function SettingsPage() {
 
           {/* 2-step flow guide — shown when not yet connected */}
           {linkedInStatus !== null && !linkedInStatus.connected && (
-            <div className="mb-4 flex items-center gap-0 text-xs font-medium">
-              <span className={`flex items-center gap-1.5 px-3 py-1.5 rounded-l-lg border ${linkedInStatus.configured ? 'bg-emerald-50 dark:bg-emerald-950 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-200' : 'bg-blue-50 dark:bg-blue-950 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-200'}`}>
+            <div className="mb-4 flex flex-wrap items-center gap-1.5 text-xs font-medium">
+              <span className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border ${linkedInStatus.configured ? 'bg-emerald-50 dark:bg-emerald-950 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-200' : 'bg-blue-50 dark:bg-blue-950 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-200'}`}>
                 <span className={`w-4 h-4 rounded-full text-[10px] font-bold flex items-center justify-center flex-shrink-0 ${linkedInStatus.configured ? 'bg-emerald-500 text-white' : 'bg-blue-500 text-white'}`}>1</span>
                 Save Client ID &amp; Secret
               </span>
-              <span className="text-gray-300 dark:text-gray-600 px-1">→</span>
-              <span className={`flex items-center gap-1.5 px-3 py-1.5 rounded-r-lg border ${linkedInStatus.configured ? 'bg-blue-50 dark:bg-blue-950 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-200' : 'bg-gray-50 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-400 dark:text-gray-500'}`}>
+              <span className="text-gray-300 dark:text-gray-600 px-0.5">→</span>
+              <span className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border ${linkedInStatus.configured ? 'bg-blue-50 dark:bg-blue-950 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-200' : 'bg-gray-50 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-400 dark:text-gray-500'}`}>
                 <span className={`w-4 h-4 rounded-full text-[10px] font-bold flex items-center justify-center flex-shrink-0 ${linkedInStatus.configured ? 'bg-blue-500 text-white' : 'bg-gray-300 dark:bg-gray-600 text-gray-600 dark:text-gray-400'}`}>2</span>
                 Authorize with LinkedIn
               </span>
@@ -1188,7 +1188,7 @@ export default function SettingsPage() {
                       </div>
                       )}
 
-                      <div className="grid grid-cols-2 gap-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         <div>
                           <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Client ID</label>
                           <input
@@ -1260,18 +1260,18 @@ export default function SettingsPage() {
         </div>
 
         {/* Email Accounts */}
-        <div id="email-accounts" hidden={!isSectionVisible('email-accounts')} className={cn('bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6', !isSectionVisible('email-accounts') && 'hidden')}>
-          <div className="flex items-center justify-between mb-4">
-            <div className="flex items-center gap-3">
-              <div className="flex items-center justify-center w-9 h-9 bg-emerald-50 dark:bg-emerald-950 rounded-lg">
+        <div id="email-accounts" hidden={!isSectionVisible('email-accounts')} className={cn('bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-4 sm:p-6', !isSectionVisible('email-accounts') && 'hidden')}>
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="flex items-center justify-center w-9 h-9 bg-emerald-50 dark:bg-emerald-950 rounded-lg flex-shrink-0">
                 <Mail className="w-5 h-5 text-emerald-600" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <h2 className="text-base font-semibold text-gray-900 dark:text-white">Email Accounts</h2>
                 <p className="text-xs text-gray-500 dark:text-gray-400">SMTP accounts and Amazon SES for email outreach campaigns.</p>
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 onClick={() => { setAddingEmail(true); setAddingSES(false) }}
                 className="flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-emerald-600 border border-emerald-200 rounded-lg hover:bg-emerald-50 transition-colors"
@@ -1408,7 +1408,7 @@ export default function SettingsPage() {
                 const expanded = expandedEmailId === acc.id
                 return (
                   <div key={acc.id} className="bg-gray-50 dark:bg-gray-800 rounded-lg overflow-hidden">
-                    <div className="flex items-center gap-3 px-3 py-2.5">
+                    <div className="flex flex-wrap items-center gap-2 sm:gap-3 px-3 py-2.5">
                       <div className="w-8 h-8 rounded-full bg-emerald-100 dark:bg-emerald-900 flex items-center justify-center flex-shrink-0">
                         <Mail className="w-4 h-4 text-emerald-600" />
                       </div>
@@ -1665,9 +1665,9 @@ export default function SettingsPage() {
 
 <<<<<<< Updated upstream
         {/* Billing */}
-        <section id="billing" hidden={!isSectionVisible('billing')} className={cn('bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-6', !isSectionVisible('billing') && 'hidden')}>
+        <section id="billing" hidden={!isSectionVisible('billing')} className={cn('bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-4 sm:p-6', !isSectionVisible('billing') && 'hidden')}>
           <h2 className="text-base font-semibold text-gray-900 dark:text-white mb-4">Billing</h2>
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <p className="text-sm text-gray-700 dark:text-gray-300">Current plan</p>
               <p className="text-xs text-gray-400 mt-0.5">Free plan — upgrade to unlock unlimited campaigns</p>
@@ -1728,8 +1728,8 @@ export default function SettingsPage() {
                       className="text-xs text-blue-600 hover:underline">Get API key →</a>
                   </div>
                   <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">{p.hint}</p>
-                  <div className="flex gap-2">
-                    <div className="relative flex-1">
+                  <div className="flex flex-wrap sm:flex-nowrap gap-2">
+                    <div className="relative flex-1 min-w-[180px]">
                       <input
                         type={isShowingMask ? 'text' : (aiShow[p.id] ? 'text' : 'password')}
                         placeholder={isShowingMask ? undefined : p.placeholder}
@@ -1813,8 +1813,8 @@ export default function SettingsPage() {
                   <a href={p.docsUrl} target="_blank" rel="noopener noreferrer" className="text-xs text-blue-600 hover:underline">Get API key →</a>
                 </div>
                 <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">{p.hint}</p>
-                <div className="flex gap-2">
-                  <div className="relative flex-1">
+                <div className="flex flex-wrap sm:flex-nowrap gap-2">
+                  <div className="relative flex-1 min-w-[180px]">
                     <input
                       type={enrichShow[p.id] ? 'text' : 'password'}
                       placeholder={p.placeholder}
@@ -2013,19 +2013,19 @@ export default function SettingsPage() {
         {/* QR code modal */}
         {waQrOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => { setWaQrOpen(false); setWaQrDataUrl(null) }}>
-            <div className="bg-white dark:bg-gray-900 rounded-2xl p-6 w-72 text-center shadow-xl" onClick={e => e.stopPropagation()}>
+            <div className="bg-white dark:bg-gray-900 rounded-2xl p-6 w-[calc(100vw-2rem)] max-w-xs text-center shadow-xl" onClick={e => e.stopPropagation()}>
               <h3 className="text-sm font-bold text-gray-900 dark:text-white mb-4">Scan to connect</h3>
               {waQrLoading ? (
-                <div className="w-60 h-60 mx-auto flex items-center justify-center bg-gray-100 dark:bg-gray-800 rounded-xl">
+                <div className="w-52 h-52 sm:w-60 sm:h-60 max-w-full mx-auto flex items-center justify-center bg-gray-100 dark:bg-gray-800 rounded-xl">
                   <Loader2 className="w-8 h-8 animate-spin text-gray-400" />
                 </div>
               ) : waQrDataUrl && !waQrExpired ? (
                 <div className="flex flex-col items-center gap-2">
-                  <img src={waQrDataUrl} alt="QR Code" className="w-60 h-60 rounded-xl" />
+                  <img src={waQrDataUrl} alt="QR Code" className="w-52 h-52 sm:w-60 sm:h-60 max-w-full rounded-xl" />
                   <WaQrCountdown key={waQrDataUrl} onExpired={() => setWaQrExpired(true)} />
                 </div>
               ) : (
-                <div className="w-60 h-60 mx-auto flex flex-col items-center justify-center gap-3 bg-gray-100 dark:bg-gray-800 rounded-xl">
+                <div className="w-52 h-52 sm:w-60 sm:h-60 max-w-full mx-auto flex flex-col items-center justify-center gap-3 bg-gray-100 dark:bg-gray-800 rounded-xl">
                   <p className="text-xs text-gray-500">{waQrExpired ? 'QR code expired' : 'QR not available'}</p>
                   <button onClick={() => waQrPhone && showWaQr(waQrPhone)}
                     className="text-xs px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 hover:bg-white dark:hover:bg-gray-700">
@@ -2047,7 +2047,7 @@ export default function SettingsPage() {
         {/* Pairing code modal */}
         {waPairOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => { setWaPairOpen(false); setWaPairCode(null); setWaPairConnected(false) }}>
-            <div className="bg-white dark:bg-gray-900 rounded-2xl p-6 w-72 shadow-xl" onClick={e => e.stopPropagation()}>
+            <div className="bg-white dark:bg-gray-900 rounded-2xl p-6 w-[calc(100vw-2rem)] max-w-xs shadow-xl" onClick={e => e.stopPropagation()}>
               <h3 className="text-sm font-bold text-gray-900 dark:text-white mb-4 text-center">Link with phone number</h3>
               {waPairConnected ? (
                 <div className="flex flex-col items-center gap-3 py-6">
@@ -2102,8 +2102,8 @@ export default function SettingsPage() {
         <div id="auto-draft" hidden={!isSectionVisible('auto-draft')} className={cn(!isSectionVisible('auto-draft') && 'hidden')}><AutoDraftSection /></div>
 
         {/* Webhooks */}
-        <div id="webhooks" hidden={!isSectionVisible('webhooks')} className={cn('bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6', !isSectionVisible('webhooks') && 'hidden')}>
-          <div className="flex items-center justify-between mb-5">
+        <div id="webhooks" hidden={!isSectionVisible('webhooks')} className={cn('bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-4 sm:p-6', !isSectionVisible('webhooks') && 'hidden')}>
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
             <div className="flex items-center gap-3">
               <div className="flex items-center justify-center w-9 h-9 bg-orange-50 dark:bg-orange-950 rounded-lg">
                 <Webhook className="w-5 h-5 text-orange-600" />
@@ -2202,7 +2202,7 @@ export default function SettingsPage() {
             <div className="space-y-4">
               {/* Claude Desktop */}
               <div>
-                <div className="flex items-center justify-between mb-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-1 mb-1.5">
                   <p className="text-xs font-semibold text-gray-700 dark:text-gray-300">Claude Desktop</p>
                   <p className="text-[10px] text-gray-400">Add to <code className="bg-gray-100 dark:bg-gray-800 px-1 rounded">claude_desktop_config.json</code> → mcpServers</p>
                 </div>
@@ -2223,7 +2223,7 @@ export default function SettingsPage() {
 
               {/* Claude Code */}
               <div>
-                <div className="flex items-center justify-between mb-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-1 mb-1.5">
                   <p className="text-xs font-semibold text-gray-700 dark:text-gray-300">Claude Code</p>
                   <p className="text-[10px] text-gray-400">Add to <code className="bg-gray-100 dark:bg-gray-800 px-1 rounded">.mcp.json</code> → mcpServers</p>
                 </div>
@@ -2302,7 +2302,7 @@ export default function SettingsPage() {
                 Your booking URL
               </label>
               <div className="flex items-center rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden">
-                <span className="bg-gray-50 dark:bg-gray-800 text-gray-500 text-xs px-3 py-2.5 border-r border-gray-200 dark:border-gray-700 whitespace-nowrap">
+                <span className="bg-gray-50 dark:bg-gray-800 text-gray-500 text-xs px-2.5 sm:px-3 py-2.5 border-r border-gray-200 dark:border-gray-700 whitespace-nowrap flex-shrink-0">
                   outreachai.in/meet/
                 </span>
                 <input
@@ -2310,7 +2310,7 @@ export default function SettingsPage() {
                   placeholder="your-name"
                   value={meetingForm.slug}
                   onChange={e => setMeetingForm(f => ({ ...f, slug: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '') }))}
-                  className="flex-1 px-3 py-2.5 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  className="flex-1 min-w-0 px-3 py-2.5 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
                 />
               </div>
               <p className="text-[11px] text-gray-400 mt-1">3–40 characters: lowercase letters, numbers, hyphens</p>
@@ -2341,7 +2341,7 @@ export default function SettingsPage() {
             </div>
 
             {/* Duration + Buffer row */}
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Duration</label>
                 <select
@@ -2395,7 +2395,7 @@ export default function SettingsPage() {
                   const val = meetingHours[day]
                   const hours = Array.from({ length: 17 }, (_, i) => i + 6) // 6am–10pm
                   return (
-                    <div key={day} className="flex items-center gap-3">
+                    <div key={day} className="flex flex-wrap items-center gap-2 sm:gap-3">
                       <input
                         type="checkbox"
                         id={`day-${day}`}
@@ -2555,7 +2555,7 @@ export default function SettingsPage() {
             </button>
           </div>
 
-          <div className="mt-3 flex items-center justify-between">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs text-gray-400 dark:text-gray-500">
               Tracking ID: <code className="bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded font-mono text-[11px] text-gray-600 dark:text-gray-300">{trackingId ?? '—'}</code>
             </p>
