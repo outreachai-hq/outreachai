@@ -5,6 +5,8 @@ import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 import { Zap, Plus, X, CheckCircle, AlertCircle, XCircle, Clock } from 'lucide-react'
 import { TRIGGERS, ACTIONS } from '@/lib/workflowCatalog'
+import { useConfirm } from '@/components/ConfirmDialogProvider'
+import { useToast } from '@/components/ToastProvider'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -255,6 +257,8 @@ function WorkflowRow({
 export default function WorkflowsPage() {
   const { data: session, status } = useSession()
   const router = useRouter()
+  const confirm = useConfirm()
+  const { toast } = useToast()
   const [workflows, setWorkflows] = useState<Workflow[]>([])
   const [loading, setLoading] = useState(true)
   const [logsWorkflow, setLogsWorkflow] = useState<Workflow | null>(null)
@@ -281,9 +285,20 @@ export default function WorkflowsPage() {
   }
 
   async function handleDelete(id: string) {
-    if (!confirm('Delete this workflow?')) return
-    await fetch(`/api/workflows/${id}`, { method: 'DELETE' })
-    setWorkflows((prev) => prev.filter((w) => w.id !== id))
+    const ok = await confirm({
+      title: 'Delete workflow?',
+      description: 'This workflow and its automation rules will be permanently removed.',
+      confirmLabel: 'Delete',
+      variant: 'danger',
+    })
+    if (!ok) return
+    const res = await fetch(`/api/workflows/${id}`, { method: 'DELETE' })
+    if (res.ok) {
+      setWorkflows((prev) => prev.filter((w) => w.id !== id))
+      toast({ title: 'Workflow deleted', variant: 'success' })
+    } else {
+      toast({ title: 'Failed to delete workflow', variant: 'error' })
+    }
   }
 
   async function handleTemplate(tpl: typeof TEMPLATES[0]) {

@@ -1,8 +1,8 @@
 'use client'
 
-import { useState } from 'react'
+import { Suspense, useState } from 'react'
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { signIn } from 'next-auth/react'
 import { Loader2 } from 'lucide-react'
 
@@ -31,8 +31,12 @@ const OAUTH_BUTTONS = [
   { provider: 'github', label: 'GitHub', Icon: GitHubIcon, cls: '' },
 ]
 
-export default function LoginPage() {
+function LoginForm() {
   const router = useRouter()
+  const searchParams = useSearchParams()
+  const isExtension = searchParams.get('source') === 'extension'
+  const redirectTarget = isExtension ? '/welcome-extension' : '/dashboard'
+
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -49,12 +53,12 @@ export default function LoginPage() {
       setLoading(false)
       return
     }
-    router.push('/dashboard')
+    router.push(redirectTarget)
   }
 
   async function handleOAuth(provider: string) {
     setOauthLoading(provider)
-    await signIn(provider, { callbackUrl: '/dashboard' })
+    await signIn(provider, { callbackUrl: redirectTarget })
   }
 
   return (
@@ -64,12 +68,21 @@ export default function LoginPage() {
           <div className="w-9 h-9 rounded-xl flex items-center justify-center" style={{ backgroundColor: '#0A66C2' }}>
             <span className="text-white font-black text-sm leading-none" style={{ fontFamily: 'Georgia, serif' }}>in</span>
           </div>
-          <span className="text-xl font-extrabold text-gray-900 tracking-tight">
+          <span className="text-xl font-extrabold text-gray-900 dark:text-white tracking-tight">
             OutReachAI<span style={{ color: '#0A66C2' }}>.in</span>
           </span>
         </div>
 
         <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-200 dark:border-gray-800 shadow-sm p-8">
+          {isExtension && (
+            <div className="mb-5 px-3.5 py-2.5 rounded-lg bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 flex items-center gap-2.5">
+              <span className="w-2 h-2 rounded-full bg-blue-600 dark:bg-blue-400 flex-shrink-0" />
+              <p className="text-xs font-medium text-blue-800 dark:text-blue-200">
+                Sign in to connect your OutreachAI Chrome Extension
+              </p>
+            </div>
+          )}
+
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white mb-1">Welcome back</h1>
           <p className="text-sm text-gray-500 mb-3">Sign in to your account to continue</p>
 
@@ -150,5 +163,13 @@ export default function LoginPage() {
         </div>
       </div>
     </div>
+  )
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense fallback={<div className="min-h-screen bg-gray-50 dark:bg-gray-950" />}>
+      <LoginForm />
+    </Suspense>
   )
 }

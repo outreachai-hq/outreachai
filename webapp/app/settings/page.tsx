@@ -1,8 +1,9 @@
 'use client'
 
 import { useState, useEffect, useLayoutEffect } from 'react'
+import Link from 'next/link'
 import { useSession, signOut } from 'next-auth/react'
-import { Copy, Check, User, Puzzle, Plus, Trash2, Mail, Bot, Eye, EyeOff, Webhook, Loader2, Terminal, Lock, Search, CheckCircle2, CalendarDays, Globe } from 'lucide-react'
+import { Copy, Check, User, Puzzle, Plus, Trash2, Mail, Bot, Eye, EyeOff, Webhook, Loader2, Terminal, Lock, Search, CheckCircle2, CalendarDays, Globe, ArrowRight, Circle } from 'lucide-react'
 import { cn } from '@/lib/cn'
 import { WEBHOOK_EVENTS, type WebhookEvent } from '@/lib/webhooks'
 import { SnippetsSection } from '@/components/SnippetsSection'
@@ -10,6 +11,8 @@ import { SchedulesSection } from '@/components/SchedulesSection'
 import { ConversationLabelsSection } from '@/components/ConversationLabelsSection'
 import { CustomFieldsSection } from '@/components/CustomFieldsSection'
 import { AutoDraftSection } from '@/components/AutoDraftSection'
+import { useToast } from '@/components/ToastProvider'
+import { useConfirm } from '@/components/ConfirmDialogProvider'
 
 interface LinkedInAccount {
   id: string
@@ -60,6 +63,8 @@ function WaQrCountdown({ onExpired }: { onExpired: () => void }) {
 
 export default function SettingsPage() {
   const { data: session } = useSession()
+  const { toast } = useToast()
+  const confirm = useConfirm()
   // Email accounts
   const [emailAccounts, setEmailAccounts] = useState<EmailAccount[]>([])
   const [addingEmail, setAddingEmail] = useState(false)
@@ -383,7 +388,13 @@ export default function SettingsPage() {
   async function removeEmailAccount(id: string) {
     const acc = emailAccounts.find(a => a.id === id)
     if (!acc) return
-    if (!confirm(`Delete "${acc.name}" (${acc.email})? This cannot be undone.`)) return
+    const ok = await confirm({
+      title: 'Delete email account?',
+      description: `Delete "${acc.name}" (${acc.email})? This cannot be undone.`,
+      confirmLabel: 'Delete',
+      variant: 'danger',
+    })
+    if (!ok) return
 
     const res = await fetch('/api/email-accounts', {
       method: 'DELETE',
@@ -394,9 +405,10 @@ export default function SettingsPage() {
     if (res.ok) {
       setEmailAccounts(prev => prev.filter(a => a.id !== id))
       setExpandedEmailId(null)
+      toast({ title: 'Email account deleted', variant: 'success' })
     } else {
-      const data = await res.json()
-      alert('Failed to delete: ' + (data.error || 'Unknown error'))
+      const data = await res.json().catch(() => ({}))
+      toast({ title: 'Failed to delete email account', description: data.error || 'Unknown error', variant: 'error' })
     }
   }
 
@@ -715,11 +727,22 @@ export default function SettingsPage() {
 
   async function deleteWaPhone(phone: WaPhone) {
     const label = phone.org_phone ? `+${phone.org_phone}` : 'this phone'
-    if (!confirm(`Delete ${label}? This will disconnect WhatsApp.`)) return
-    await fetch('/api/settings/whatsapp/phone', {
+    const ok = await confirm({
+      title: 'Disconnect WhatsApp phone?',
+      description: `Delete ${label}? This will disconnect WhatsApp.`,
+      confirmLabel: 'Delete',
+      variant: 'danger',
+    })
+    if (!ok) return
+    const res = await fetch('/api/settings/whatsapp/phone', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'delete', phone: phone.org_phone ?? phone.phone_id }),
     })
+    if (res.ok) {
+      toast({ title: 'WhatsApp phone disconnected', variant: 'success' })
+    } else {
+      toast({ title: 'Failed to disconnect WhatsApp phone', variant: 'error' })
+    }
     loadWaPhones()
   }
 
@@ -728,6 +751,7 @@ export default function SettingsPage() {
   const [trackingId, setTrackingId] = useState<string | null>(null)
   const [snippetCopied, setSnippetCopied] = useState(false)
   const [activeSection, setActiveSection] = useState('email-accounts')
+  const [activeCategory, setActiveCategory] = useState<string>('All')
 
   const NAV_GROUPS = [
     {
@@ -774,6 +798,33 @@ export default function SettingsPage() {
       ],
     },
   ]
+
+  const SECTION_CATEGORY: Record<string, string> = Object.fromEntries(
+    NAV_GROUPS.flatMap(g => g.items.map(i => [i.id, g.label]))
+  )
+  const isSectionVisible = (id: string) =>
+    activeCategory === 'All' || SECTION_CATEGORY[id] === activeCategory
+
+  const visibleNavItems = NAV_GROUPS.filter(
+    g => activeCategory === 'All' || g.label === activeCategory
+  ).flatMap(g => g.items)
+
+  const hasEmailConnected = emailAccounts.length > 0
+  const hasLinkedInConnected = Boolean(linkedInStatus?.connected)
+  const hasAiProvider = Object.values(aiConfigured).some(Boolean)
+
+  function jumpToSection(id: string) {
+    const cat = SECTION_CATEGORY[id]
+    if (activeCategory !== 'All' && cat && cat !== activeCategory) {
+      setActiveCategory(cat)
+    }
+    setActiveSection(id)
+    history.replaceState(null, '', `#${id}`)
+    requestAnimationFrame(() => {
+      const el = document.getElementById(id)
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    })
+  }
 
   useEffect(() => {
     fetch('/api/track/setup')
@@ -829,16 +880,134 @@ export default function SettingsPage() {
 
   return (
     <div className="p-4 md:p-8">
-      <div className="mb-8">
+      <div className="mb-6">
         <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Settings</h1>
         <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">Manage your account, extension, and connected services.</p>
+      </div>
+
+      {/* Setup Health Summary Bar */}
+      <div className="mb-6 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+              Setup Health
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => jumpToSection('email-accounts')}
+              className={cn(
+                'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors',
+                hasEmailConnected
+                  ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
+                  : 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50'
+              )}
+            >
+              {hasEmailConnected ? (
+                <CheckCircle2 className="w-3.5 h-3.5" />
+              ) : (
+                <Circle className="w-3 h-3" />
+              )}
+              <span>Email Account:</span>
+              <span className="font-semibold">{hasEmailConnected ? 'Connected' : 'Not set'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => jumpToSection('linkedin')}
+              className={cn(
+                'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors',
+                hasLinkedInConnected
+                  ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
+                  : 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50'
+              )}
+            >
+              {hasLinkedInConnected ? (
+                <CheckCircle2 className="w-3.5 h-3.5" />
+              ) : (
+                <Circle className="w-3 h-3" />
+              )}
+              <span>LinkedIn:</span>
+              <span className="font-semibold">{hasLinkedInConnected ? 'Connected' : 'Not set'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => jumpToSection('ai-providers')}
+              className={cn(
+                'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors',
+                hasAiProvider
+                  ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
+                  : 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50'
+              )}
+            >
+              {hasAiProvider ? (
+                <CheckCircle2 className="w-3.5 h-3.5" />
+              ) : (
+                <Circle className="w-3 h-3" />
+              )}
+              <span>AI Provider:</span>
+              <span className="font-semibold">{hasAiProvider ? 'Active' : 'Not set'}</span>
+            </button>
+
+            <Link
+              href="/welcome-extension"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border bg-blue-50 dark:bg-blue-950/60 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 transition-colors"
+            >
+              <Puzzle className="w-3.5 h-3.5" />
+              <span>Chrome Extension</span>
+              <ArrowRight className="w-3 h-3" />
+            </Link>
+          </div>
+        </div>
+      </div>
+
+      {/* Category Filter Tabs (all viewports) */}
+      <div className="mb-4 flex items-center gap-1.5 overflow-x-auto pb-1">
+        {['All', ...NAV_GROUPS.map(g => g.label)].map(cat => (
+          <button
+            key={cat}
+            type="button"
+            onClick={() => setActiveCategory(cat)}
+            className={cn(
+              'flex-shrink-0 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors border',
+              activeCategory === cat
+                ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800'
+            )}
+          >
+            {cat}
+          </button>
+        ))}
+      </div>
+
+      {/* Mobile/Tablet sticky horizontal section jump bar */}
+      <div className="lg:hidden sticky top-0 z-20 -mx-4 px-4 py-2.5 mb-5 bg-white/95 dark:bg-gray-950/95 backdrop-blur border-y border-gray-200 dark:border-gray-800">
+        <div className="flex items-center gap-1.5 overflow-x-auto">
+          {visibleNavItems.map(item => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => jumpToSection(item.id)}
+              className={cn(
+                'flex-shrink-0 px-2.5 py-1 rounded-full text-xs font-medium transition-colors',
+                activeSection === item.id
+                  ? 'bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-200 ring-1 ring-blue-200 dark:ring-blue-800'
+                  : 'text-gray-600 dark:text-gray-400 bg-gray-100 dark:bg-gray-800/80 hover:text-gray-900 dark:hover:text-gray-200'
+              )}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="flex gap-8 items-start">
         {/* Sticky sidebar nav */}
         <aside className="hidden lg:block w-48 flex-shrink-0">
           <nav className="sticky top-4 space-y-5">
-            {NAV_GROUPS.map(group => (
+            {NAV_GROUPS.filter(g => activeCategory === 'All' || g.label === activeCategory).map(group => (
               <div key={group.label}>
                 <p className="text-[10px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-widest mb-1.5 px-2">{group.label}</p>
                 <div className="space-y-0.5">
@@ -848,12 +1017,7 @@ export default function SettingsPage() {
                       href={`#${item.id}`}
                       onClick={e => {
                         e.preventDefault()
-                        const el = document.getElementById(item.id)
-                        if (el) {
-                          el.scrollIntoView({ behavior: 'smooth', block: 'start' })
-                          setActiveSection(item.id)
-                          history.replaceState(null, '', `#${item.id}`)
-                        }
+                        jumpToSection(item.id)
                       }}
                       className={`block px-2 py-1.5 text-sm rounded-lg transition-colors ${
                         activeSection === item.id
@@ -871,9 +1035,9 @@ export default function SettingsPage() {
         </aside>
 
         {/* Main content */}
-        <div className="flex-1 min-w-0 max-w-2xl space-y-6">
+        <div className="flex-1 min-w-0 max-w-2xl flex flex-col gap-6">
         {/* Connect Extension */}
-        <div id="chrome-extension" className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
+        <div id="chrome-extension" hidden={!isSectionVisible('chrome-extension')} className={cn('bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6', !isSectionVisible('chrome-extension') && 'hidden')}>
           <div className="flex items-center gap-3 mb-4">
             <div className="flex items-center justify-center w-9 h-9 bg-blue-50 dark:bg-blue-950 rounded-lg">
               <Puzzle className="w-5 h-5 text-blue-600" />
@@ -886,6 +1050,16 @@ export default function SettingsPage() {
             </div>
           </div>
 
+          <div className="mb-4">
+            <Link
+              href="/welcome-extension"
+              className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-colors"
+            >
+              <Puzzle className="w-4 h-4" />
+              Launch one-click Extension Connect →
+            </Link>
+          </div>
+
           <ol className="space-y-2 text-sm text-gray-600 dark:text-gray-400">
             <li className="flex items-start gap-2">
               <span className="flex-shrink-0 w-5 h-5 rounded-full bg-blue-100 dark:bg-blue-900 text-blue-700 dark:text-blue-200 text-xs font-bold flex items-center justify-center mt-0.5">1</span>
@@ -893,7 +1067,7 @@ export default function SettingsPage() {
             </li>
             <li className="flex items-start gap-2">
               <span className="flex-shrink-0 w-5 h-5 rounded-full bg-blue-100 dark:bg-blue-900 text-blue-700 dark:text-blue-200 text-xs font-bold flex items-center justify-center mt-0.5">2</span>
-              <span>Under <strong className="text-gray-800 dark:text-gray-200">Dashboard Sync</strong>, enter your OutreachAI email and password, then click <strong className="text-gray-800 dark:text-gray-200">Connect to Dashboard</strong>.</span>
+              <span>Under <strong className="text-gray-800 dark:text-gray-200">Dashboard Sync</strong>, enter your OutreachAI email and password, then click <strong className="text-gray-800 dark:text-gray-200">Sign In</strong>.</span>
             </li>
             <li className="flex items-start gap-2">
               <span className="flex-shrink-0 w-5 h-5 rounded-full bg-blue-100 dark:bg-blue-900 text-blue-700 dark:text-blue-200 text-xs font-bold flex items-center justify-center mt-0.5">3</span>
@@ -903,7 +1077,7 @@ export default function SettingsPage() {
         </div>
 
         {/* LinkedIn Account — OAuth */}
-        <div id="linkedin" className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
+        <div id="linkedin" hidden={!isSectionVisible('linkedin')} className={cn('bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6', !isSectionVisible('linkedin') && 'hidden')}>
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-3">
               <div className="flex items-center justify-center w-9 h-9 bg-blue-50 dark:bg-blue-950 rounded-lg">
@@ -1096,7 +1270,7 @@ export default function SettingsPage() {
         </div>
 
         {/* Email Accounts */}
-        <div id="email-accounts" className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
+        <div id="email-accounts" hidden={!isSectionVisible('email-accounts')} className={cn('bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6', !isSectionVisible('email-accounts') && 'hidden')}>
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-3">
               <div className="flex items-center justify-center w-9 h-9 bg-emerald-50 dark:bg-emerald-950 rounded-lg">
@@ -1500,7 +1674,7 @@ export default function SettingsPage() {
         </div>
 
         {/* Billing */}
-        <section id="billing" className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-6">
+        <section id="billing" hidden={!isSectionVisible('billing')} className={cn('bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-6', !isSectionVisible('billing') && 'hidden')}>
           <h2 className="text-base font-semibold text-gray-900 dark:text-white mb-4">Billing</h2>
           <div className="flex items-center justify-between">
             <div>
@@ -1519,7 +1693,7 @@ export default function SettingsPage() {
 
         {/* Account */}
         {/* AI Providers */}
-        <div id="ai-providers" className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
+        <div id="ai-providers" hidden={!isSectionVisible('ai-providers')} className={cn('bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6', !isSectionVisible('ai-providers') && 'hidden')}>
           <div className="flex items-center gap-3 mb-5">
             <div className="flex items-center justify-center w-9 h-9 bg-purple-50 dark:bg-purple-950 rounded-lg">
               <Bot className="w-5 h-5 text-purple-600" />
@@ -1624,7 +1798,7 @@ export default function SettingsPage() {
         </div>
 
         {/* Enrichment API Keys */}
-        <div id="enrichment-keys" className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
+        <div id="enrichment-keys" hidden={!isSectionVisible('enrichment-keys')} className={cn('bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6', !isSectionVisible('enrichment-keys') && 'hidden')}>
           <div className="flex items-center gap-3 mb-5">
             <div className="flex items-center justify-center w-9 h-9 bg-teal-50 dark:bg-teal-950 rounded-lg">
               <Search className="w-5 h-5 text-teal-600" />
@@ -1672,7 +1846,7 @@ export default function SettingsPage() {
         </div>
 
         {/* WhatsApp */}
-        <div id="whatsapp" className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
+        <div id="whatsapp" hidden={!isSectionVisible('whatsapp')} className={cn('bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6', !isSectionVisible('whatsapp') && 'hidden')}>
           <div className="flex items-center justify-between mb-5">
             <div className="flex items-center gap-3">
               <div className="flex items-center justify-center w-9 h-9 rounded-lg" style={{ backgroundColor: '#dcfce7' }}>
@@ -1917,22 +2091,22 @@ export default function SettingsPage() {
         )}
 
         {/* Snippets (Plan 7) */}
-        <div id="snippets"><SnippetsSection /></div>
+        <div id="snippets" hidden={!isSectionVisible('snippets')} className={cn(!isSectionVisible('snippets') && 'hidden')}><SnippetsSection /></div>
 
         {/* Schedules (Plan 7) */}
-        <div id="schedules"><SchedulesSection /></div>
+        <div id="schedules" hidden={!isSectionVisible('schedules')} className={cn(!isSectionVisible('schedules') && 'hidden')}><SchedulesSection /></div>
 
         {/* Conversation Labels (Plan 7) */}
-        <div id="labels"><ConversationLabelsSection /></div>
+        <div id="labels" hidden={!isSectionVisible('labels')} className={cn(!isSectionVisible('labels') && 'hidden')}><ConversationLabelsSection /></div>
 
         {/* Custom fields (Plan 5) */}
-        <div id="custom-fields"><CustomFieldsSection /></div>
+        <div id="custom-fields" hidden={!isSectionVisible('custom-fields')} className={cn(!isSectionVisible('custom-fields') && 'hidden')}><CustomFieldsSection /></div>
 
         {/* Auto-draft AI replies (Plan 8) */}
-        <div id="auto-draft"><AutoDraftSection /></div>
+        <div id="auto-draft" hidden={!isSectionVisible('auto-draft')} className={cn(!isSectionVisible('auto-draft') && 'hidden')}><AutoDraftSection /></div>
 
         {/* Webhooks */}
-        <div id="webhooks" className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
+        <div id="webhooks" hidden={!isSectionVisible('webhooks')} className={cn('bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6', !isSectionVisible('webhooks') && 'hidden')}>
           <div className="flex items-center justify-between mb-5">
             <div className="flex items-center gap-3">
               <div className="flex items-center justify-center w-9 h-9 bg-orange-50 dark:bg-orange-950 rounded-lg">
@@ -2017,7 +2191,7 @@ export default function SettingsPage() {
         </div>
 
         {/* MCP Server */}
-        <div id="mcp-server" className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
+        <div id="mcp-server" hidden={!isSectionVisible('mcp-server')} className={cn('bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6', !isSectionVisible('mcp-server') && 'hidden')}>
           <div className="flex items-center gap-3 mb-5">
             <div className="flex items-center justify-center w-9 h-9 bg-violet-50 dark:bg-violet-950 rounded-lg">
               <Terminal className="w-5 h-5 text-violet-600" />
@@ -2082,7 +2256,7 @@ export default function SettingsPage() {
         </div>
 
         {/* Meeting link */}
-        <div id="meeting" className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
+        <div id="meeting" hidden={!isSectionVisible('meeting')} className={cn('bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6', !isSectionVisible('meeting') && 'hidden')}>
           <div className="flex items-center gap-3 mb-5">
             <div className="flex items-center justify-center w-9 h-9 bg-indigo-50 dark:bg-indigo-950 rounded-lg">
               <CalendarDays className="w-5 h-5 text-indigo-600" />
@@ -2274,7 +2448,7 @@ export default function SettingsPage() {
         </div>
 
         {/* Password */}
-        <div id="password" className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
+        <div id="password" hidden={!isSectionVisible('password')} className={cn('bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6', !isSectionVisible('password') && 'hidden')}>
           <div className="flex items-center gap-3 mb-5">
             <div className="flex items-center justify-center w-9 h-9 bg-rose-50 dark:bg-rose-950 rounded-lg">
               <Lock className="w-5 h-5 text-rose-600" />
@@ -2348,7 +2522,7 @@ export default function SettingsPage() {
         </div>
 
         {/* Website tracking */}
-        <div id="website-tracking" className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
+        <div id="website-tracking" hidden={!isSectionVisible('website-tracking')} className={cn('bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6', !isSectionVisible('website-tracking') && 'hidden')}>
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-3">
               <div className="flex items-center justify-center w-9 h-9 bg-emerald-50 dark:bg-emerald-950 rounded-lg">
@@ -2399,7 +2573,7 @@ export default function SettingsPage() {
         </div>
 
         {/* Account */}
-        <div id="account" className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
+        <div id="account" hidden={!isSectionVisible('account')} className={cn('bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6', !isSectionVisible('account') && 'hidden')}>
           <div className="flex items-center gap-3 mb-4">
             <div className="flex items-center justify-center w-9 h-9 bg-blue-50 dark:bg-blue-950 rounded-lg">
               <User className="w-5 h-5 text-blue-600" />

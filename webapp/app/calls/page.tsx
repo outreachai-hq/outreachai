@@ -4,6 +4,8 @@ import { useState, useEffect, useCallback } from 'react'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 import { Phone, Plus, X, PhoneIncoming, PhoneOutgoing, PhoneMissed, Clock, Pencil, Trash2 } from 'lucide-react'
+import { useConfirm } from '@/components/ConfirmDialogProvider'
+import { useToast } from '@/components/ToastProvider'
 
 const OUTCOMES = [
   { value: 'interested',     label: 'Interested',     color: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-900/20 dark:text-emerald-200 dark:border-emerald-600' },
@@ -66,6 +68,8 @@ function parseDuration(val: string): number | null {
 export default function CallsPage() {
   const { status } = useSession()
   const router = useRouter()
+  const confirm = useConfirm()
+  const { toast } = useToast()
   const [calls, setCalls] = useState<Call[]>([])
   const [loading, setLoading] = useState(true)
   const [showLog, setShowLog] = useState(false)
@@ -133,10 +137,21 @@ export default function CallsPage() {
   }, [editNotes, editOutcome])
 
   const handleDelete = useCallback(async (id: string) => {
-    if (!confirm('Delete this call record?')) return
+    const ok = await confirm({
+      title: 'Delete call record?',
+      description: 'This call record will be permanently removed.',
+      confirmLabel: 'Delete',
+      variant: 'danger',
+    })
+    if (!ok) return
     setCalls((prev) => prev.filter((c) => c.id !== id))
-    fetch(`/api/calls/${id}`, { method: 'DELETE' }).catch(() => {})
-  }, [])
+    const res = await fetch(`/api/calls/${id}`, { method: 'DELETE' }).catch(() => null)
+    if (res?.ok) {
+      toast({ title: 'Call record deleted', variant: 'success' })
+    } else {
+      toast({ title: 'Failed to delete call record', variant: 'error' })
+    }
+  }, [confirm, toast])
 
   // Stats
   // Captured once per mount so render stays pure

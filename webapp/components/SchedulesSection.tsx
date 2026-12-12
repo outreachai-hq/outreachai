@@ -9,6 +9,8 @@
 import { useEffect, useState } from 'react'
 import { CalendarClock, Plus, Trash2, Pencil, Check, X, Loader2, Star } from 'lucide-react'
 import { TIMEZONES } from '@/lib/timezone'
+import { useConfirm } from '@/components/ConfirmDialogProvider'
+import { useToast } from '@/components/ToastProvider'
 
 type Range = [number, number]
 type WeeklyHours = Record<string, Range[]>
@@ -44,6 +46,8 @@ function rangeSummary(weekly: WeeklyHours, tz: string): string {
 }
 
 export function SchedulesSection() {
+  const confirm = useConfirm()
+  const { toast } = useToast()
   const [items, setItems]       = useState<Schedule[]>([])
   const [loading, setLoading]   = useState(true)
   const [editingId, setEditingId] = useState<string | 'new' | null>(null)
@@ -156,9 +160,20 @@ export function SchedulesSection() {
   }
 
   async function remove(id: string) {
-    if (!confirm('Delete this schedule? Any campaigns using it will fall back to their inline timezone+window.')) return
+    const ok = await confirm({
+      title: 'Delete schedule?',
+      description: 'Any campaigns using it will fall back to their inline timezone+window.',
+      confirmLabel: 'Delete',
+      variant: 'danger',
+    })
+    if (!ok) return
     const res = await fetch(`/api/schedules/${id}`, { method: 'DELETE' })
-    if (res.ok) setItems((prev) => prev.filter((s) => s.id !== id))
+    if (res.ok) {
+      setItems((prev) => prev.filter((s) => s.id !== id))
+      toast({ title: 'Schedule deleted', variant: 'success' })
+    } else {
+      toast({ title: 'Failed to delete schedule', variant: 'error' })
+    }
   }
 
   return (

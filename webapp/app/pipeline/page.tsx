@@ -6,6 +6,8 @@ import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 import { TrendingUp, Plus, X, ChevronDown, List, LayoutGrid } from 'lucide-react'
 import Link from 'next/link'
+import { useConfirm } from '@/components/ConfirmDialogProvider'
+import { useToast } from '@/components/ToastProvider'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -266,6 +268,8 @@ function DealSlideOver({
   onUpdate: (deal: Deal) => void
   onDelete: (dealId: string) => void
 }) {
+  const confirm = useConfirm()
+  const { toast } = useToast()
   const [deal, setDeal] = useState(initialDeal)
   const [activities, setActivities] = useState<DealActivity[]>(initialDeal.activities ?? [])
   const [noteText, setNoteText] = useState('')
@@ -373,13 +377,22 @@ function DealSlideOver({
   }
 
   async function deleteDeal() {
-    if (!confirm('Delete this deal? This cannot be undone.')) return
+    const ok = await confirm({
+      title: 'Delete deal?',
+      description: 'This cannot be undone.',
+      confirmLabel: 'Delete',
+      variant: 'danger',
+    })
+    if (!ok) return
     setDeleting(true)
     const res = await fetch(`/api/deals/${deal.id}`, { method: 'DELETE' })
     setDeleting(false)
     if (res.ok) {
+      toast({ title: 'Deal deleted', variant: 'success' })
       onDelete(deal.id)
       onClose()
+    } else {
+      toast({ title: 'Failed to delete deal', variant: 'error' })
     }
   }
 

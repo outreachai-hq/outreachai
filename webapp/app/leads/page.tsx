@@ -5,7 +5,9 @@ import { HelpPanel } from '@/components/HelpPanel'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { Plus, Users, X, Check, Trash2, UserSearch } from 'lucide-react'
+import { Plus, Users, X, Check, Trash2, UserSearch, Search } from 'lucide-react'
+import { useToast } from '@/components/ToastProvider'
+import { useConfirm } from '@/components/ConfirmDialogProvider'
 
 interface LeadList {
   id: string
@@ -17,11 +19,14 @@ interface LeadList {
 export default function LeadsPage() {
   const { data: session, status } = useSession()
   const router = useRouter()
+  const { toast } = useToast()
+  const confirm = useConfirm()
   const [lists, setLists] = useState<LeadList[]>([])
   const [loading, setLoading] = useState(true)
   const [showForm, setShowForm] = useState(false)
   const [formName, setFormName] = useState('')
   const [saving, setSaving] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
 
   const fetchLists = useCallback(async () => {
     setLoading(true)
@@ -55,10 +60,25 @@ export default function LeadsPage() {
   }
 
   async function deleteList(id: string) {
-    if (!confirm('Delete this lead list and all its leads?')) return
-    await fetch(`/api/lead-lists/${id}`, { method: 'DELETE' })
-    setLists((prev) => prev.filter((l) => l.id !== id))
+    const ok = await confirm({
+      title: 'Delete lead list?',
+      description: 'This deletes the list and all its leads. This cannot be undone.',
+      confirmLabel: 'Delete',
+      variant: 'danger',
+    })
+    if (!ok) return
+    const res = await fetch(`/api/lead-lists/${id}`, { method: 'DELETE' })
+    if (res.ok) {
+      setLists((prev) => prev.filter((l) => l.id !== id))
+      toast({ title: 'Lead list deleted', variant: 'success' })
+    } else {
+      toast({ title: 'Failed to delete lead list', variant: 'error' })
+    }
   }
+
+  const filteredLists = lists.filter((l) =>
+    l.name.toLowerCase().includes(searchQuery.trim().toLowerCase())
+  )
 
   if (status === 'loading' || loading) {
     return <div className="p-8 text-center text-gray-400 text-sm">Loading lead lists…</div>
@@ -120,16 +140,70 @@ export default function LeadsPage() {
         </div>
       )}
 
+      {/* Search filter */}
+      {lists.length > 0 && (
+        <div className="relative mb-5 max-w-md">
+          <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search lead lists by name…"
+            className="w-full pl-9 pr-8 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="Clear search"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Lists grid */}
       {lists.length === 0 ? (
-        <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 py-16 text-center">
-          <Users className="w-10 h-10 text-gray-300 mx-auto mb-3" />
-          <p className="text-sm text-gray-500 dark:text-gray-400">No lead lists yet.</p>
-          <p className="text-xs text-gray-400 mt-1">Create a list to start adding and importing leads.</p>
+        <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 py-16 px-6 text-center">
+          <Users className="w-10 h-10 text-gray-300 dark:text-gray-600 mx-auto mb-3" />
+          <p className="text-base font-semibold text-gray-900 dark:text-white">No lead lists yet</p>
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 max-w-sm mx-auto">
+            Create a list to organize imported CSVs or prospects discovered with LinkedIn Finder.
+          </p>
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => setShowForm(true)}
+              className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-colors"
+            >
+              + Create your first list
+            </button>
+            <Link
+              href="/leads/linkedin-finder"
+              className="inline-flex items-center gap-2 border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 text-sm font-semibold px-4 py-2 rounded-lg transition-colors"
+            >
+              <UserSearch className="w-4 h-4 text-green-600 dark:text-green-400" />
+              Find leads on LinkedIn →
+            </Link>
+          </div>
+        </div>
+      ) : filteredLists.length === 0 ? (
+        <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 py-12 px-6 text-center">
+          <Search className="w-8 h-8 text-gray-300 dark:text-gray-600 mx-auto mb-2.5" />
+          <p className="text-sm font-medium text-gray-700 dark:text-gray-300">No lead lists match &ldquo;{searchQuery}&rdquo;</p>
+          <button
+            type="button"
+            onClick={() => setSearchQuery('')}
+            className="mt-3 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+          >
+            Clear search
+          </button>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {lists.map((l) => (
+          {filteredLists.map((l) => (
             <div key={l.id} className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-5 hover:shadow-sm transition-shadow">
               <div className="flex items-start justify-between gap-2 mb-4">
                 <div className="flex items-center gap-2 min-w-0">

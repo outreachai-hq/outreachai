@@ -1,12 +1,26 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { HelpPanel } from '@/components/HelpPanel'
 import { useSession } from 'next-auth/react'
+import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { Plus, GitBranch, Trash2, X, Check, ToggleLeft, ToggleRight, Pencil } from 'lucide-react'
+import { Plus, GitBranch, Trash2, X, Check, ToggleLeft, ToggleRight, Pencil, Rocket, ExternalLink } from 'lucide-react'
+import { useConfirm } from '@/components/ConfirmDialogProvider'
+import { useToast } from '@/components/ToastProvider'
 
 interface SequenceStep {
+  day?: number
+  templateId?: string
+  templateName?: string
+  type?: string
+  waitDays?: number
+  name?: string
+  subject?: string
+  message?: string
+}
+
+interface FormStep {
   day: number
   templateId: string
   templateName: string
@@ -23,27 +37,71 @@ interface Sequence {
 interface Template {
   id: string
   name: string
+  subject?: string | null
+  message?: string
+}
+
+const STEP_TYPE_LABELS: Record<string, string> = {
+  email: 'Email',
+  visit_profile: 'Visit profile',
+  connection_request: 'Connection request',
+  chat_message: 'LinkedIn message',
+  whatsapp_message: 'WhatsApp message',
+  wait: 'Wait',
+  wait_until_accepted: 'Wait until accepted',
+  condition: 'Condition',
+}
+
+function formatStepSummary(step: SequenceStep, index: number): { badge: string; label: string } {
+  if (step.type) {
+    const typeLabel = STEP_TYPE_LABELS[step.type] ?? step.type.replace(/_/g, ' ')
+    if (step.type === 'wait') {
+      const days = step.waitDays ?? 1
+      return {
+        badge: `Wait ${days}d`,
+        label: `Wait ${days} day${days !== 1 ? 's' : ''}`,
+      }
+    }
+    if (step.type === 'wait_until_accepted') {
+      return {
+        badge: 'Wait',
+        label: 'Wait until invite accepted',
+      }
+    }
+    const badge =
+      typeof step.waitDays === 'number' && step.waitDays > 0
+        ? `+${step.waitDays}d`
+        : `Step ${index + 1}`
+    const detail = step.name || step.subject
+    const label = detail && detail !== typeLabel ? `${typeLabel}: ${detail}` : typeLabel
+    return { badge, label }
+  }
+
+  return {
+    badge: `Day ${step.day ?? index + 1}`,
+    label: step.templateName || 'Unknown template',
+  }
 }
 
 export default function SequencesPage() {
-  const { data: session } = useSession()
+  const { status } = useSession()
+  const router = useRouter()
+  const confirm = useConfirm()
+  const { toast } = useToast()
+
   const [sequences, setSequences] = useState<Sequence[]>([])
   const [templates, setTemplates] = useState<Template[]>([])
   const [loading, setLoading] = useState(true)
   const [showForm, setShowForm] = useState(false)
   const [formName, setFormName] = useState('')
-  const [steps, setSteps] = useState<SequenceStep[]>([
+  const [steps, setSteps] = useState<FormStep[]>([
     { day: 1, templateId: '', templateName: '' },
   ])
   const [saving, setSaving] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
 
-  useEffect(() => {
-    if (session) fetchData()
-  }, [session])
-
-  async function fetchData() {
+  const fetchData = useCallback(async () => {
     setLoading(true)
     const [seqRes, tmplRes] = await Promise.all([
       fetch('/api/sequences'),
@@ -52,7 +110,15 @@ export default function SequencesPage() {
     if (seqRes.ok) setSequences(await seqRes.json())
     if (tmplRes.ok) setTemplates(await tmplRes.json())
     setLoading(false)
-  }
+  }, [])
+
+  useEffect(() => {
+    if (status === 'unauthenticated') router.replace('/login')
+    if (status === 'authenticated') {
+      const t = setTimeout(() => fetchData(), 0)
+      return () => clearTimeout(t)
+    }
+  }, [status, router, fetchData])
 
   function addStep() {
     const lastDay = steps[steps.length - 1]?.day ?? 0
@@ -89,32 +155,81 @@ export default function SequencesPage() {
     setFormError(null)
 
     try {
+      const payloadSteps = steps.map((s, idx) => {
+        const tmpl = templates.find((t) => t.id === s.templateId)
+        const prevDay = idx === 0 ? 1 : steps[idx - 1].day
+        const waitDays = idx === 0 ? Math.max(0, s.day - 1) : Math.max(0, s.day - prevDay)
+        return {
+          type: 'email',
+          name: tmpl?.name || s.templateName || `Step ${idx + 1}`,
+          subject: tmpl?.subject || tmpl?.name || `Follow-up ${idx + 1}`,
+          message: tmpl?.message || tmpl?.name || 'Hi {{firstName}},',
+          waitDays,
+        }
+      })
+
       const res = await fetch('/api/sequences', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: formName, steps, active: false }),
+        body: JSON.stringify({ name: formName, steps: payloadSteps, active: false }),
       })
 
       if (!res.ok) {
         const data = await res.json().catch(() => ({}))
-        setFormError(data.error ?? 'Failed to create sequence. Please try again.')
+        const errMsg = data.error ?? 'Failed to create sequence. Please try again.'
+        setFormError(errMsg)
+        toast({ title: 'Failed to create sequence', description: errMsg, variant: 'error' })
         return
       }
 
+      toast({ title: 'Sequence created', description: `"${formName}" is ready to use in campaigns.`, variant: 'success' })
       cancelForm()
       fetchData()
     } catch {
-      setFormError('Network error. Please check your connection and try again.')
+      const errMsg = 'Network error. Please check your connection and try again.'
+      setFormError(errMsg)
+      toast({ title: 'Network error', description: errMsg, variant: 'error' })
     } finally {
       setSaving(false)
     }
   }
 
-  async function deleteSequence(id: string) {
-    setDeletingId(id)
-    await fetch(`/api/sequences?id=${id}`, { method: 'DELETE' })
-    setSequences((prev) => prev.filter((s) => s.id !== id))
-    setDeletingId(null)
+  async function deleteSequence(seq: Sequence) {
+    const ok = await confirm({
+      title: 'Delete sequence?',
+      description: `Are you sure you want to delete "${seq.name}"? This action cannot be undone.`,
+      confirmLabel: 'Delete sequence',
+      variant: 'danger',
+    })
+    if (!ok) return
+
+    setDeletingId(seq.id)
+    try {
+      const res = await fetch(`/api/sequences?id=${seq.id}`, { method: 'DELETE' })
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}))
+        toast({
+          title: 'Failed to delete sequence',
+          description: data.error ?? 'Could not delete sequence. It may be used by an existing campaign.',
+          variant: 'error',
+        })
+        return
+      }
+      setSequences((prev) => prev.filter((s) => s.id !== seq.id))
+      toast({
+        title: 'Sequence deleted',
+        description: `"${seq.name}" was removed.`,
+        variant: 'success',
+      })
+    } catch {
+      toast({
+        title: 'Network error',
+        description: 'Could not delete sequence. Please try again.',
+        variant: 'error',
+      })
+    } finally {
+      setDeletingId(null)
+    }
   }
 
   async function toggleActive(seq: Sequence) {
@@ -125,7 +240,17 @@ export default function SequencesPage() {
     })
     if (res.ok) {
       setSequences((prev) => prev.map((s) => (s.id === seq.id ? { ...s, active: !s.active } : s)))
+      toast({
+        title: !seq.active ? 'Sequence activated' : 'Sequence deactivated',
+        variant: 'success',
+      })
+    } else {
+      toast({ title: 'Failed to update sequence', variant: 'error' })
     }
+  }
+
+  if (status === 'loading' || status === 'unauthenticated') {
+    return <div className="p-8 text-center text-gray-400 text-sm">Loading sequences…</div>
   }
 
   return (
@@ -133,7 +258,9 @@ export default function SequencesPage() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 md:mb-8">
         <div>
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Sequences</h1>
-          <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">Automated multi-step outreach campaigns.</p>
+          <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
+            Reusable multi-step outreach blueprints — launch any sequence as a campaign.
+          </p>
         </div>
         <button
           onClick={() => setShowForm(true)}
@@ -161,13 +288,33 @@ export default function SequencesPage() {
                 required
                 value={formName}
                 onChange={(e) => setFormName(e.target.value)}
-                placeholder="e.g. SaaS founders campaign"
+                placeholder="e.g. SaaS founders outreach"
                 className="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent dark:bg-gray-800 dark:border-gray-700 dark:text-white"
               />
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Steps</label>
+              <div className="flex items-center justify-between mb-2">
+                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Steps</label>
+                <Link
+                  href="/templates"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400 hover:underline"
+                >
+                  Manage templates
+                  <ExternalLink className="w-3 h-3" />
+                </Link>
+              </div>
+              {templates.length === 0 && (
+                <div className="mb-3 px-3.5 py-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-300 flex items-center justify-between gap-2 flex-wrap">
+                  <span>You don&apos;t have any message templates yet. Create one first to attach to sequence steps.</span>
+                  <Link
+                    href="/templates"
+                    className="font-semibold text-amber-900 dark:text-amber-200 underline hover:no-underline whitespace-nowrap"
+                  >
+                    Create templates →
+                  </Link>
+                </div>
+              )}
               <div className="space-y-3">
                 {steps.map((step, i) => (
                   <div key={i} className="flex items-center gap-3">
@@ -188,7 +335,9 @@ export default function SequencesPage() {
                       onChange={(e) => updateStep(i, 'templateId', e.target.value)}
                       className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent dark:bg-gray-800 dark:border-gray-700 dark:text-white"
                     >
-                      <option value="">Select template…</option>
+                      <option value="">
+                        {templates.length === 0 ? 'No templates available — create one in Templates' : 'Select template…'}
+                      </option>
                       {templates.map((t) => (
                         <option key={t.id} value={t.id}>
                           {t.name}
@@ -252,84 +401,103 @@ export default function SequencesPage() {
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {sequences.map((seq) => (
-            <div
-              key={seq.id}
-              className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-5 hover:shadow-sm transition-shadow"
-            >
-              <div className="flex items-start justify-between gap-3 mb-4">
-                <div className="flex items-center gap-2 min-w-0">
-                  <GitBranch className="w-4 h-4 text-blue-600 flex-shrink-0" />
-                  <h3 className="text-sm font-semibold text-gray-900 dark:text-white truncate">{seq.name}</h3>
-                </div>
-                <div className="flex items-center gap-2 flex-shrink-0">
-                  <button
-                    onClick={() => toggleActive(seq)}
-                    className={`transition-colors ${seq.active ? 'text-blue-600' : 'text-gray-300 hover:text-gray-400'}`}
-                    title={seq.active ? 'Deactivate' : 'Activate'}
-                  >
-                    {seq.active ? (
-                      <ToggleRight className="w-5 h-5" />
-                    ) : (
-                      <ToggleLeft className="w-5 h-5" />
-                    )}
-                  </button>
-                  <button
-                    onClick={() => deleteSequence(seq.id)}
-                    disabled={deletingId === seq.id}
-                    className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
-                    title={deletingId === seq.id ? 'Deleting…' : 'Delete'}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-
-              <div className="mb-3">
-                <span
-                  className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
-                    seq.active ? 'bg-green-50 text-green-700' : 'bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400'
-                  }`}
-                >
-                  {seq.active ? 'Active' : 'Inactive'}
-                </span>
-              </div>
-
-              <div className="space-y-2">
-                {seq.steps.map((step, i) => (
-                  <div
-                    key={i}
-                    className="flex items-center gap-3 text-xs text-gray-600 dark:text-gray-400 bg-gray-50 dark:bg-gray-800 rounded-lg px-3 py-2"
-                  >
-                    <span className="font-semibold text-blue-600 w-12 flex-shrink-0">
-                      Day {step.day}
-                    </span>
-                    <span className="truncate">{step.templateName || 'Unknown template'}</span>
+          {sequences.map((seq) => {
+            const seqSteps = Array.isArray(seq.steps) ? seq.steps : []
+            return (
+              <div
+                key={seq.id}
+                className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-5 hover:shadow-sm transition-shadow flex flex-col"
+              >
+                <div className="flex items-start justify-between gap-3 mb-4">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <GitBranch className="w-4 h-4 text-blue-600 flex-shrink-0" />
+                    <h3 className="text-sm font-semibold text-gray-900 dark:text-white truncate">{seq.name}</h3>
                   </div>
-                ))}
-              </div>
+                  <div className="flex items-center gap-2 flex-shrink-0">
+                    <button
+                      onClick={() => toggleActive(seq)}
+                      className={`transition-colors ${seq.active ? 'text-blue-600' : 'text-gray-300 hover:text-gray-400'}`}
+                      title={seq.active ? 'Deactivate' : 'Activate'}
+                    >
+                      {seq.active ? (
+                        <ToggleRight className="w-5 h-5" />
+                      ) : (
+                        <ToggleLeft className="w-5 h-5" />
+                      )}
+                    </button>
+                    <button
+                      onClick={() => deleteSequence(seq)}
+                      disabled={deletingId === seq.id}
+                      className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+                      title={deletingId === seq.id ? 'Deleting…' : 'Delete'}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
 
-              <p className="text-xs text-gray-300 mt-3">
-                {seq.steps.length} step{seq.steps.length !== 1 ? 's' : ''}
-                {' · '}
-                {new Date(seq.createdAt).toLocaleDateString('en-US', {
-                  month: 'short',
-                  day: 'numeric',
-                  year: 'numeric',
-                })}
-              </p>
+                <div className="mb-3">
+                  <span
+                    className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
+                      seq.active ? 'bg-green-50 text-green-700' : 'bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400'
+                    }`}
+                  >
+                    {seq.active ? 'Active' : 'Inactive'}
+                  </span>
+                </div>
 
-              <div className="mt-4 pt-3 border-t border-gray-100 dark:border-gray-800">
-                <Link
-                  href={`/sequences/${seq.id}`}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-600 hover:text-blue-700 border border-blue-200 hover:bg-blue-50 px-3 py-1.5 rounded-lg transition-colors"
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                  View / Edit
-                </Link>
+                <div className="space-y-2 flex-1">
+                  {seqSteps.length === 0 ? (
+                    <p className="text-xs text-gray-400 dark:text-gray-500 italic py-2">
+                      No steps configured yet.
+                    </p>
+                  ) : (
+                    seqSteps.map((step, i) => {
+                      const summary = formatStepSummary(step, i)
+                      return (
+                        <div
+                          key={i}
+                          className="flex items-center gap-3 text-xs text-gray-600 dark:text-gray-400 bg-gray-50 dark:bg-gray-800 rounded-lg px-3 py-2"
+                        >
+                          <span className="font-semibold text-blue-600 dark:text-blue-400 min-w-[3.5rem] flex-shrink-0">
+                            {summary.badge}
+                          </span>
+                          <span className="truncate">{summary.label}</span>
+                        </div>
+                      )
+                    })
+                  )}
+                </div>
+
+                <p className="text-xs text-gray-400 dark:text-gray-500 mt-3">
+                  {seqSteps.length} step{seqSteps.length !== 1 ? 's' : ''}
+                  {' · '}
+                  {new Date(seq.createdAt).toLocaleDateString('en-US', {
+                    month: 'short',
+                    day: 'numeric',
+                    year: 'numeric',
+                  })}
+                </p>
+
+                <div className="mt-4 pt-3 border-t border-gray-100 dark:border-gray-800 flex items-center justify-between gap-2 flex-wrap">
+                  <Link
+                    href={`/sequences/${seq.id}`}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-600 hover:text-blue-700 border border-blue-200 dark:border-blue-800 hover:bg-blue-50 dark:hover:bg-blue-950/40 px-3 py-1.5 rounded-lg transition-colors"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    View / Edit
+                  </Link>
+                  <Link
+                    href={`/campaigns/new?sequenceId=${seq.id}`}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 px-3 py-1.5 rounded-lg transition-colors"
+                  >
+                    <Rocket className="w-3.5 h-3.5" />
+                    Launch as Campaign →
+                  </Link>
+                </div>
               </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
       )}
       <HelpPanel

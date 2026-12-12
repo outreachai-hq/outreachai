@@ -4,6 +4,8 @@ import { useState, useEffect, useCallback } from 'react'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 import { Zap, Plus, X, ToggleLeft, ToggleRight, Trash2, ChevronDown, Globe } from 'lucide-react'
+import { useConfirm } from '@/components/ConfirmDialogProvider'
+import { useToast } from '@/components/ToastProvider'
 
 interface RecentVisit {
   id: string
@@ -62,6 +64,8 @@ function formatRelTime(dateStr: string) {
 export default function SignalsPage() {
   const { status } = useSession()
   const router = useRouter()
+  const confirm = useConfirm()
+  const { toast } = useToast()
   const [tab, setTab] = useState<'watchlists' | 'feed' | 'website'>('watchlists')
   const [watchlists, setWatchlists] = useState<Watchlist[]>([])
   const [signals, setSignals] = useState<WatchlistSignal[]>([])
@@ -153,10 +157,21 @@ export default function SignalsPage() {
   }, [])
 
   const handleDelete = useCallback(async (id: string) => {
-    if (!confirm('Delete this watchlist and all its signals?')) return
+    const ok = await confirm({
+      title: 'Delete watchlist?',
+      description: 'Delete this watchlist and all its signals? This cannot be undone.',
+      confirmLabel: 'Delete',
+      variant: 'danger',
+    })
+    if (!ok) return
     setWatchlists((prev) => prev.filter((w) => w.id !== id))
-    fetch(`/api/signals/watchlists/${id}`, { method: 'DELETE' }).catch(() => {})
-  }, [])
+    const res = await fetch(`/api/signals/watchlists/${id}`, { method: 'DELETE' }).catch(() => null)
+    if (res?.ok) {
+      toast({ title: 'Watchlist deleted', variant: 'success' })
+    } else {
+      toast({ title: 'Failed to delete watchlist', variant: 'error' })
+    }
+  }, [confirm, toast])
 
   const handleExpandSignals = useCallback(async (id: string) => {
     if (expandedWl === id) { setExpandedWl(null); return }

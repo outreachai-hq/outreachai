@@ -1,53 +1,97 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { X, ChevronRight } from 'lucide-react'
 
 const TOUR_KEY = 'navtour_v1'
 
 const STEPS = [
   {
+    sectionKey: 'find',
     label: 'FIND & MANAGE',
     emoji: '👤',
     title: 'Build your lead database',
     body: 'Import contacts, create lead lists by job title or company, and track all prospects in one place.',
-    y: 158,
   },
   {
+    sectionKey: 'engage',
     label: 'ENGAGE',
     emoji: '🚀',
     title: 'Launch outreach campaigns',
-    body: 'Write multi-step email + LinkedIn sequences, run them as campaigns, and manage all replies in Inbox.',
-    y: 340,
+    body: 'Write multi-step email + LinkedIn sequences, run them as campaigns, review drafts in Queue, and manage replies in Inbox.',
   },
   {
+    sectionKey: 'grow',
     label: 'GROW',
     emoji: '🌱',
     title: 'Grow your domain & brand',
-    body: 'Warm up your sending domain before cold outreach. Repurpose captured LinkedIn posts as content.',
-    y: 525,
+    body: 'Warm up your sending domain before cold outreach. Repurpose captured LinkedIn posts and schedule content.',
   },
   {
+    sectionKey: 'analyze',
     label: 'ANALYZE',
     emoji: '📊',
-    title: 'Track what\'s working',
+    title: "Track what's working",
     body: 'Monitor open rates, reply rates, and deliverability scores. Build custom dashboards for your KPIs.',
-    y: 630,
   },
 ]
+
+interface AnchorRect {
+  top: number
+  left: number
+  width: number
+  height: number
+  sidebarRight: number
+}
 
 export default function NavTour() {
   const [step, setStep] = useState(0)
   const [show, setShow] = useState(false)
+  const [anchor, setAnchor] = useState<AnchorRect | null>(null)
+
+  const measureAnchor = useCallback((sectionKey: string) => {
+    if (typeof window === 'undefined') return
+    const target = document.querySelector(`[data-nav-section="${sectionKey}"]`) as HTMLElement | null
+    const sidebar = document.querySelector('[data-sidebar-root]') as HTMLElement | null
+    if (!target || !sidebar) {
+      setAnchor(null)
+      return
+    }
+    target.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    const rect = target.getBoundingClientRect()
+    const sidebarRect = sidebar.getBoundingClientRect()
+    setAnchor({
+      top: rect.top,
+      left: sidebarRect.left + 4,
+      width: Math.max(48, sidebarRect.width - 8),
+      height: Math.max(24, rect.height),
+      sidebarRight: sidebarRect.right,
+    })
+  }, [])
 
   useEffect(() => {
     if (typeof window === 'undefined') return
     if (window.innerWidth < 768) return
     if (!localStorage.getItem(TOUR_KEY)) {
-      const t = setTimeout(() => setShow(true), 700)
+      const t = setTimeout(() => setShow(true), 900)
       return () => clearTimeout(t)
     }
   }, [])
+
+  useEffect(() => {
+    if (!show) return
+    const sectionKey = STEPS[step].sectionKey
+    measureAnchor(sectionKey)
+
+    const onLayoutChange = () => measureAnchor(sectionKey)
+    const navEl = document.querySelector('[data-sidebar-nav]')
+    window.addEventListener('resize', onLayoutChange)
+    navEl?.addEventListener('scroll', onLayoutChange, { passive: true })
+    return () => {
+      window.removeEventListener('resize', onLayoutChange)
+      navEl?.removeEventListener('scroll', onLayoutChange)
+    }
+  }, [show, step, measureAnchor])
 
   function dismiss() {
     localStorage.setItem(TOUR_KEY, '1')
@@ -59,24 +103,28 @@ export default function NavTour() {
     else dismiss()
   }
 
-  if (!show) return null
+  if (!show || !anchor) return null
 
   const cur = STEPS[step]
   const isLast = step === STEPS.length - 1
+  const cardTop = Math.min(
+    Math.max(anchor.top + anchor.height / 2, 110),
+    typeof window !== 'undefined' ? window.innerHeight - 130 : anchor.top
+  )
 
   return (
     <>
-      {/* Sidebar section highlight */}
+      {/* Sidebar section highlight anchored to real DOM rect */}
       <div
         className="fixed z-[45] pointer-events-none rounded-md"
         style={{
-          left: 4,
-          top: cur.y - 14,
-          width: 252,
-          height: 26,
+          left: anchor.left,
+          top: anchor.top - 2,
+          width: anchor.width,
+          height: anchor.height + 4,
           background: 'rgba(59, 130, 246, 0.1)',
           outline: '1px solid rgba(59, 130, 246, 0.3)',
-          transition: 'top 0.25s ease',
+          transition: 'top 0.2s ease, width 0.2s ease',
         }}
       />
 
@@ -84,17 +132,15 @@ export default function NavTour() {
       <div
         className="fixed z-50 w-[272px] bg-white dark:bg-gray-900 rounded-xl shadow-xl border border-gray-200 dark:border-gray-700 overflow-hidden"
         style={{
-          left: 272,
-          top: cur.y,
+          left: anchor.sidebarRight + 12,
+          top: cardTop,
           transform: 'translateY(-50%)',
-          transition: 'top 0.25s ease',
+          transition: 'top 0.2s ease, left 0.2s ease',
         }}
       >
-        {/* Blue left accent */}
-        <div className="absolute left-0 inset-y-0 w-1 bg-blue-500 dark:bg-blue-500" />
+        <div className="absolute left-0 inset-y-0 w-1 bg-blue-600" />
 
         <div className="pl-5 pr-4 py-4">
-          {/* Header */}
           <div className="flex items-center justify-between mb-2">
             <div className="flex items-center gap-1.5">
               <span className="text-base leading-none">{cur.emoji}</span>
@@ -118,9 +164,7 @@ export default function NavTour() {
             {cur.body}
           </p>
 
-          {/* Footer */}
           <div className="flex items-center justify-between mt-3 pt-2.5 border-t border-gray-100 dark:border-gray-800">
-            {/* Progress dots */}
             <div className="flex items-center gap-1">
               {STEPS.map((_, i) => (
                 <div
@@ -135,7 +179,6 @@ export default function NavTour() {
               ))}
             </div>
 
-            {/* Actions */}
             <div className="flex items-center gap-2">
               {!isLast && (
                 <button

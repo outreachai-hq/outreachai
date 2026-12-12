@@ -8,6 +8,8 @@ import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { LayoutDashboard, Plus, Loader2 } from 'lucide-react'
+import { usePrompt } from '@/components/ConfirmDialogProvider'
+import { useToast } from '@/components/ToastProvider'
 
 type Dashboard = {
   id:          string
@@ -21,6 +23,8 @@ type Dashboard = {
 export default function DashboardsListPage() {
   const { status } = useSession()
   const router = useRouter()
+  const prompt = usePrompt()
+  const { toast } = useToast()
 
   const [items, setItems]     = useState<Dashboard[]>([])
   const [loading, setLoading] = useState(true)
@@ -39,7 +43,11 @@ export default function DashboardsListPage() {
   }, [status])
 
   async function create() {
-    const name = prompt('Dashboard name?')
+    const name = await prompt({
+      title: 'New Dashboard',
+      placeholder: 'e.g. Q2 Outbound KPIs',
+      confirmLabel: 'Create',
+    })
     if (!name?.trim()) return
     setCreating(true)
     const res = await fetch('/api/dashboards', {
@@ -50,7 +58,10 @@ export default function DashboardsListPage() {
     setCreating(false)
     if (res.ok) {
       const { dashboard } = await res.json()
+      toast({ title: 'Dashboard created', variant: 'success' })
       router.push(`/dashboards/${dashboard.id}`)
+    } else {
+      toast({ title: 'Failed to create dashboard', variant: 'error' })
     }
   }
 

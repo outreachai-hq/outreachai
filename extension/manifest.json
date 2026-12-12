@@ -30,6 +30,16 @@
         "styles.css"
       ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://outreachai.in/welcome-extension*",
+        "http://localhost:3000/welcome-extension*"
+      ],
+      "js": [
+        "auth-bridge.js"
+      ],
+      "run_at": "document_idle"
     }
   ],
   "action": {

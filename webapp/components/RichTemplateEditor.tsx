@@ -7,6 +7,7 @@ import Placeholder from '@tiptap/extension-placeholder'
 import { useEffect } from 'react'
 import { Bold, Italic, List, Link2, RotateCcw, RotateCw } from 'lucide-react'
 import { cn } from '@/lib/cn'
+import { usePrompt } from '@/components/ConfirmDialogProvider'
 
 // ── Variable chips ────────────────────────────────────────────────────────────
 
@@ -68,6 +69,7 @@ interface Props {
 }
 
 export function RichTemplateEditor({ value, onChange, placeholder = 'Write your message… Use {{firstName}}, {{company}} etc.', minHeight = 180 }: Props) {
+  const prompt = usePrompt()
   const editor = useEditor({
     extensions: [
       StarterKit.configure({ heading: false, blockquote: false, code: false, codeBlock: false, horizontalRule: false }),
@@ -94,8 +96,13 @@ export function RichTemplateEditor({ value, onChange, placeholder = 'Write your 
     }
   }, [value]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const addLink = () => {
-    const url = window.prompt('URL')
+  const addLink = async () => {
+    const url = await prompt({
+      title: 'Insert link',
+      placeholder: 'https://...',
+      inputType: 'url',
+      confirmLabel: 'Apply',
+    })
     if (!url) return
     editor?.chain().focus().setLink({ href: url }).run()
   }

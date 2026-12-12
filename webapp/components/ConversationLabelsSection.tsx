@@ -8,6 +8,8 @@
 
 import { useEffect, useState } from 'react'
 import { Tag, Plus, Trash2, Pencil, Check, X, Loader2, Star } from 'lucide-react'
+import { useConfirm } from '@/components/ConfirmDialogProvider'
+import { useToast } from '@/components/ToastProvider'
 
 type Label = {
   id: string
@@ -21,6 +23,8 @@ type Label = {
 const PRESET_COLORS = ['#10b981', '#3b82f6', '#8b5cf6', '#f59e0b', '#ef4444', '#06b6d4', '#ec4899', '#6366f1', '#84cc16', '#888']
 
 export function ConversationLabelsSection() {
+  const confirm = useConfirm()
+  const { toast } = useToast()
   const [items, setItems]       = useState<Label[]>([])
   const [loading, setLoading]   = useState(true)
   const [adding, setAdding]     = useState(false)
@@ -72,9 +76,20 @@ export function ConversationLabelsSection() {
 
   async function remove(item: Label) {
     if (item.builtIn) return
-    if (!confirm(`Delete the "${item.label}" label? It will be removed from any conversations using it.`)) return
+    const ok = await confirm({
+      title: `Delete "${item.label}" label?`,
+      description: 'It will be removed from any conversations using it.',
+      confirmLabel: 'Delete',
+      variant: 'danger',
+    })
+    if (!ok) return
     const res = await fetch(`/api/conversation-labels/${item.id}`, { method: 'DELETE' })
-    if (res.ok) setItems((prev) => prev.filter((l) => l.id !== item.id))
+    if (res.ok) {
+      setItems((prev) => prev.filter((l) => l.id !== item.id))
+      toast({ title: 'Label deleted', variant: 'success' })
+    } else {
+      toast({ title: 'Failed to delete label', variant: 'error' })
+    }
   }
 
   return (

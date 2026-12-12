@@ -11,6 +11,8 @@ import {
 import { ActivityTimeline, type ActivityRow } from '@/components/ActivityTimeline'
 import { CustomFieldsPanel } from '@/components/CustomFieldsPanel'
 import { AddToPipelineButton } from '@/components/AddToPipelineButton'
+import { useConfirm } from '@/components/ConfirmDialogProvider'
+import { useToast } from '@/components/ToastProvider'
 
 interface Contact {
   id: string
@@ -76,6 +78,8 @@ export default function CompanyDetailPage() {
   const { status } = useSession()
   const router = useRouter()
   const params = useParams()
+  const confirm = useConfirm()
+  const { toast } = useToast()
   const id = params.id as string
 
   const [company, setCompany] = useState<Company | null>(null)
@@ -154,11 +158,22 @@ export default function CompanyDetailPage() {
   }
 
   async function remove() {
-    if (!confirm('Delete this company? Its contacts and leads stay but become unaffiliated.')) return
+    const ok = await confirm({
+      title: 'Delete company?',
+      description: 'Its contacts and leads stay but become unaffiliated.',
+      confirmLabel: 'Delete',
+      variant: 'danger',
+    })
+    if (!ok) return
     setDeleting(true)
     const res = await fetch(`/api/companies/${id}`, { method: 'DELETE' })
     setDeleting(false)
-    if (res.ok) router.replace('/companies')
+    if (res.ok) {
+      toast({ title: 'Company deleted', variant: 'success' })
+      router.replace('/companies')
+    } else {
+      toast({ title: 'Failed to delete company', variant: 'error' })
+    }
   }
 
   if (loading || !company) {
