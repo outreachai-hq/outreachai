@@ -135,6 +135,44 @@ describe('Phase 4 /api/booked/* API routes', () => {
       }),
     )
     expect(ok.status).toBe(200)
+
+    // Free plan user requesting >50 daily leads is gated with 403 until Stripe Entitlement unlocks
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({
+      creditBalanceCents: 5000,
+      plan: 'free',
+      activeEntitlements: [],
+    } as never)
+    const r403 = await postAgent(
+      new NextRequest('http://localhost/api/booked/agent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetRole: 'CTO',
+          targetRegion: 'US',
+          dailyNewLeads: 120,
+        }),
+      }),
+    )
+    expect(r403.status).toBe(403)
+
+    // Pro user with booked_pro_scale_volume entitlement unlocks 120 daily leads
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({
+      creditBalanceCents: 5000,
+      plan: 'pro',
+      activeEntitlements: ['booked_pro_scale_volume'],
+    } as never)
+    const rProOk = await postAgent(
+      new NextRequest('http://localhost/api/booked/agent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetRole: 'CTO',
+          targetRegion: 'US',
+          dailyNewLeads: 120,
+        }),
+      }),
+    )
+    expect(rProOk.status).toBe(200)
   })
 
   it('PATCH /api/booked/agent supports pause, resume, and run_now', async () => {

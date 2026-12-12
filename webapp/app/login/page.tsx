@@ -30,14 +30,6 @@ function LoginForm() {
     router.push(redirectTarget)
   }
 
-<<<<<<< Updated upstream
-  async function handleOAuth(provider: string) {
-    setOauthLoading(provider)
-    await signIn(provider, { callbackUrl: redirectTarget })
-  }
-
-=======
->>>>>>> Stashed changes
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex flex-col items-center justify-center px-4">
       <div className="w-full max-w-md">

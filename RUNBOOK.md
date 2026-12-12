@@ -30,13 +30,17 @@ Vercel Hobby/Pro plans limit built-in cron granularity. Configure two external t
   HAVING u."creditBalanceCents" <> COALESCE(SUM(l."amountCents"), 0);
   ```
 
-## 5. Stripe Setup & Meter Replay
-- Initial Stripe resource provisioning:
+## 5. Stripe Control Plane Setup, Test Clocks & Meter Replay
+- Initial Stripe resource provisioning (Product, 3 Billing Meters, 3 Graduated Tiered Prices, 3 Entitlement Features, Booked Pro multi-currency price, Billing Alerts, and Customer Portal config):
   ```bash
   cd webapp && npm run stripe:setup
   ```
+- End-to-end 30-day Stripe Test Clock simulation (fast-forwards 1 month of metered agent outcomes + prepaid Credit Grant drawdown into an itemized outcome invoice in seconds):
+  ```bash
+  cd webapp && npm run stripe:simulate-month
+  ```
 - Real-Postgres integration checks (concurrency, idempotency, ledger invariant): `npm run test:pg` (needs `DATABASE_URL` pointing at a local/test DB, never prod).
-- Copy generated `STRIPE_PRICE_OUTCOME_LEAD`, `STRIPE_PRICE_OUTCOME_REPLY`, `STRIPE_PRICE_OUTCOME_MEETING`, and `STRIPE_METER_*` env vars to Vercel.
+- Webhook events to enable on `/api/stripe/webhook`: `checkout.session.completed`, `invoice.paid`, `invoice.payment_failed`, `customer.subscription.deleted`, `billing.alert.triggered`, `billing.credit_grant.created`, and `entitlements.active_entitlement_summary.updated`.
 - Replay missed meter sync events manually via `syncPendingMeterEvents({ limit: 200 })` or `GET /api/cron/reconcile-billing`.
 
 ## 6. Key & Secret Rotation

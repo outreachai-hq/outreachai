@@ -8,7 +8,7 @@ import {
   ChevronLeft, ChevronRight, ChevronDown, X,
   Moon, Sun,
   Home, Bot, Users, User,
-  Megaphone, CheckSquare, Inbox, Calendar,
+  Megaphone, CheckSquare, Inbox, Calendar, CalendarDays,
   BarChart2, Shield, Flame, Activity,
   Settings, LogOut, Download, UserSearch, Bug, Newspaper, ShieldCheck,
   TrendingUp, Zap, Building2, GitBranch, Phone, ListChecks,

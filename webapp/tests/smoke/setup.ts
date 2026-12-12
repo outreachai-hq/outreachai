@@ -5,6 +5,7 @@ vi.mock('@/lib/prisma', () => ({
   prisma: {
     user: {
       findMany: vi.fn(),
+      findFirst: vi.fn(),
       count: vi.fn(),
       groupBy: vi.fn(),
       findUnique: vi.fn(),
@@ -317,14 +318,17 @@ vi.mock('@/lib/prisma', () => ({
       create: vi.fn(),
     },
     outcome: {
+      count: vi.fn().mockResolvedValue(0),
       aggregate: vi.fn().mockResolvedValue({ _sum: { amountCents: 0 } }),
       findMany: vi.fn().mockResolvedValue([]),
+      findUnique: vi.fn(),
       findUniqueOrThrow: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),
     },
     creditLedger: {
+      findFirst: vi.fn(),
       findMany: vi.fn().mockResolvedValue([]),
       create: vi.fn(),
       groupBy: vi.fn().mockResolvedValue([]),

@@ -18,15 +18,13 @@ export async function GET(req: NextRequest) {
 
   const staleAlerts = await checkStaleBookedHeartbeats().catch(() => 0)
   const deadlineMs = Date.now() + 50_000
-  const [imapPoll, meterSync] = await Promise.all([
-    pollAllConfiguredImapAccounts().catch((err) => {
-      console.error('[booked-tick] IMAP poll error:', err)
-      return []
-    }),
-    syncPendingMeterEvents({ limit: 100 }),
-  ])
+  const imapPoll = await pollAllConfiguredImapAccounts().catch((err) => {
+    console.error('[booked-tick] IMAP poll error:', err)
+    return []
+  })
 
   const tick = await tickAllBookedAgents(deadlineMs)
+  const meterSync = await syncPendingMeterEvents({ limit: 100 })
 
   return NextResponse.json({ ok: true, staleAlerts, imapPoll, meterSync, tick })
 }

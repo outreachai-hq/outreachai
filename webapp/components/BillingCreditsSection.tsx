@@ -1,7 +1,17 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { CreditCard, ExternalLink, Loader2, RefreshCw, AlertCircle, CheckCircle2 } from 'lucide-react'
+import {
+  CreditCard,
+  ExternalLink,
+  Loader2,
+  RefreshCw,
+  AlertCircle,
+  CheckCircle2,
+  Sparkles,
+  Globe2,
+  AlertTriangle,
+} from 'lucide-react'
 
 interface LedgerEntry {
   id: string
@@ -23,12 +33,22 @@ interface OutcomeEntry {
   createdAt: string
 }
 
+interface EntitlementSpec {
+  lookupKey: string
+  name: string
+  description: string
+}
+
 interface BillingState {
+  plan: string
+  activeEntitlements: string[]
+  availableEntitlements: EntitlementSpec[]
   creditBalanceCents: number
   lowBalanceWarnedAt: string | null
   bookedEnabled: boolean
   hasStripeCustomer: boolean
   hasMeteredSubscription: boolean
+  hasProSubscription: boolean
   stripeConfigured: boolean
   ledger: LedgerEntry[]
   outcomes: OutcomeEntry[]
@@ -40,6 +60,14 @@ const TOPUP_BUTTONS = [
   { amountCents: 25000, label: '+$250 Credits', tag: 'Scale' },
 ] as const
 
+const PRO_CURRENCIES = [
+  { code: 'usd', label: 'USD ($49/mo)' },
+  { code: 'eur', label: 'EUR (€45/mo)' },
+  { code: 'gbp', label: 'GBP (£39/mo)' },
+  { code: 'sgd', label: 'SGD (S$65/mo)' },
+  { code: 'inr', label: 'INR (₹3,999/mo)' },
+] as const
+
 function formatUsd(cents: number): string {
   const abs = Math.abs(cents) / 100
   return `${cents < 0 ? '-' : ''}$${abs.toFixed(2)}`
@@ -49,6 +77,8 @@ export function BillingCreditsSection() {
   const [data, setData] = useState<BillingState | null>(null)
   const [loading, setLoading] = useState(true)
   const [checkoutPack, setCheckoutPack] = useState<number | null>(null)
+  const [proLoading, setProLoading] = useState(false)
+  const [proCurrency, setProCurrency] = useState<string>('usd')
   const [portalLoading, setPortalLoading] = useState(false)
   const [refundingId, setRefundingId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -91,7 +121,13 @@ export function BillingCreditsSection() {
         if (!active) return
         setData(json)
         if (billingParam === 'success') {
-          setNotice('Payment completed! Prepaid credits appear as soon as the Stripe webhook processes.')
+          setNotice(
+            'Payment completed! Prepaid credits appear and paused agents resume as soon as the Stripe webhook processes.',
+          )
+        } else if (billingParam === 'pro_activated') {
+          setNotice(
+            'Booked Pro activated! Stripe Entitlements sync automatically to unlock Autopilot & Scale Volume.',
+          )
         } else if (billingParam === 'canceled') {
           setNotice('Checkout was canceled — no charge was made.')
         }
@@ -116,7 +152,7 @@ export function BillingCreditsSection() {
       const res = await fetch('/api/stripe/checkout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ packCents }),
+        body: JSON.stringify({ kind: 'booked_credit_topup', packCents }),
       })
       const json = await res.json().catch(() => ({}))
       if (!res.ok || !json.url) {
@@ -131,11 +167,38 @@ export function BillingCreditsSection() {
     }
   }
 
-  async function handleManageBilling() {
+  async function handleUpgradePro() {
+    setProLoading(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const res = await fetch('/api/stripe/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'pro_subscription', currency: proCurrency }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json.url) {
+        setError(json.error || 'Could not start Booked Pro checkout.')
+        return
+      }
+      window.location.assign(json.url)
+    } catch {
+      setError('Network error starting Booked Pro checkout.')
+    } finally {
+      setProLoading(false)
+    }
+  }
+
+  async function handleManageBilling(flow?: 'payment_method_update') {
     setPortalLoading(true)
     setError(null)
     try {
-      const res = await fetch('/api/stripe/portal', { method: 'POST' })
+      const res = await fetch('/api/stripe/portal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(flow ? { flow } : {}),
+      })
       const json = await res.json().catch(() => ({}))
       if (!res.ok || !json.url) {
         setError(json.error || 'Could not open billing portal.')
@@ -173,6 +236,8 @@ export function BillingCreditsSection() {
     }
   }
 
+  const isPro = data?.plan === 'pro' || (data?.activeEntitlements?.length ?? 0) > 0
+
   return (
     <section
       id="billing"
@@ -184,11 +249,22 @@ export function BillingCreditsSection() {
             <CreditCard className="w-5 h-5 text-blue-600" />
           </div>
           <div>
-            <h2 className="text-base font-semibold text-gray-900 dark:text-white">
-              Billing &amp; Credits
-            </h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-base font-semibold text-gray-900 dark:text-white">
+                Billing, Outcome Credits &amp; Pro Entitlements
+              </h2>
+              <span
+                className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                  isPro
+                    ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300'
+                    : 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300'
+                }`}
+              >
+                {isPro ? 'Booked Pro' : 'Pay-per-Outcome'}
+              </span>
+            </div>
             <p className="text-xs text-gray-500 dark:text-gray-400">
-              Outcome pricing: $0.05/qualified lead · $2.00/positive reply · $25.00/verified meeting
+              Tiered outcomes: $0.05→$0.03/lead · $2.00→$1.50/positive reply · $25→$20/verified meeting
             </p>
           </div>
         </div>
@@ -214,7 +290,7 @@ export function BillingCreditsSection() {
             ) : (
               <ExternalLink className="w-3.5 h-3.5" />
             )}
-            Manage billing
+            Customer Portal
           </button>
         </div>
       </div>
@@ -233,6 +309,25 @@ export function BillingCreditsSection() {
         </div>
       )}
 
+      {data?.lowBalanceWarnedAt && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 dark:border-amber-900/50 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 flex-shrink-0" />
+            <span>
+              Stripe Billing Alert triggered ({new Date(data.lowBalanceWarnedAt).toLocaleDateString()}):
+              top up prepaid credits or update your payment method so your agent never misses a lead.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleManageBilling('payment_method_update')}
+            className="font-semibold underline hover:no-underline"
+          >
+            Update card in Portal →
+          </button>
+        </div>
+      )}
+
       {data && !data.stripeConfigured && (
         <div className="rounded-xl border border-amber-200 bg-amber-50 dark:border-amber-900/50 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300">
           Stripe keys are not configured in this environment yet (<code className="font-mono">STRIPE_SECRET_KEY</code>). Local ledger tracking works; checkout and portal require Stripe keys.
@@ -243,13 +338,14 @@ export function BillingCreditsSection() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-800/40 p-4">
         <div>
           <p className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wide">
-            Prepaid Credit Balance
+            Prepaid Credit Grant Wallet
           </p>
           <p className="text-2xl font-bold text-gray-900 dark:text-white mt-0.5">
             {loading ? '—' : formatUsd(data?.creditBalanceCents ?? 0)}
           </p>
-          <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">
-            Applied automatically against metered outcome invoices.
+          <p className="inline-flex items-center gap-1 text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">
+            <Globe2 className="w-3 h-3" />
+            Adaptive local-currency checkout · B2B Tax ID / VAT / GST supported
           </p>
         </div>
 
@@ -268,6 +364,109 @@ export function BillingCreditsSection() {
               {pack.label}
             </button>
           ))}
+        </div>
+      </div>
+
+      {/* Booked Pro Plan & Stripe Entitlements */}
+      <div className="rounded-xl border border-indigo-200/70 dark:border-indigo-900/60 bg-indigo-50/40 dark:bg-indigo-950/20 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-400 mt-0.5 flex-shrink-0" />
+            <div>
+              <h3 className="text-sm font-semibold text-gray-900 dark:text-white">
+                Booked Pro — Powered by Stripe Entitlements
+              </h3>
+              <p className="text-xs text-gray-600 dark:text-gray-400">
+                Unlocks autonomous Autopilot sends, 200 researched leads/day, and multi-ICP agents.
+              </p>
+            </div>
+          </div>
+
+          {!isPro ? (
+            <div className="flex items-center gap-2">
+              <select
+                aria-label="Pro billing currency"
+                value={proCurrency}
+                onChange={(e) => setProCurrency(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs text-gray-700 dark:text-gray-200"
+              >
+                {PRO_CURRENCIES.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => void handleUpgradePro()}
+                disabled={proLoading}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-50 transition-colors"
+              >
+                {proLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Upgrade to Pro
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void handleManageBilling()}
+              className="text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:underline"
+            >
+              Manage Pro in Portal →
+            </button>
+          )}
+        </div>
+
+        {data?.availableEntitlements && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            {data.availableEntitlements.map((ent) => {
+              const unlocked = isPro || data.activeEntitlements.includes(ent.lookupKey)
+              return (
+                <div
+                  key={ent.lookupKey}
+                  className="rounded-lg border border-gray-200 dark:border-gray-800 bg-white/80 dark:bg-gray-900/70 px-3 py-2 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-1 font-medium text-gray-800 dark:text-gray-200">
+                    <span>{ent.name}</span>
+                    <span
+                      className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${
+                        unlocked
+                          ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                          : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'
+                      }`}
+                    >
+                      {unlocked ? 'Active' : 'Pro'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">
+                    {ent.description}
+                  </p>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Graduated Tiered Volume Pricing Schedule */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+        <div className="rounded-xl border border-gray-200 dark:border-gray-800 p-3">
+          <p className="font-semibold text-gray-800 dark:text-gray-200">Lead Researched</p>
+          <p className="text-[11px] text-gray-500 mt-0.5">
+            1–1k: <strong>$0.05</strong> · 1k–10k: <strong>$0.04</strong> · 10k+: <strong>$0.03</strong>
+          </p>
+        </div>
+        <div className="rounded-xl border border-gray-200 dark:border-gray-800 p-3">
+          <p className="font-semibold text-gray-800 dark:text-gray-200">Positive Reply</p>
+          <p className="text-[11px] text-gray-500 mt-0.5">
+            1–50: <strong>$2.00</strong> · 51–250: <strong>$1.75</strong> · 251+: <strong>$1.50</strong>
+          </p>
+        </div>
+        <div className="rounded-xl border border-gray-200 dark:border-gray-800 p-3">
+          <p className="font-semibold text-gray-800 dark:text-gray-200">Verified Meeting</p>
+          <p className="text-[11px] text-gray-500 mt-0.5">
+            1–10: <strong>$25</strong> · 11–50: <strong>$22</strong> · 51+: <strong>$20</strong> (calendar-confirmed)
+          </p>
         </div>
       </div>
 

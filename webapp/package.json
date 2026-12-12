@@ -28,16 +28,14 @@
     "test:critical:show-report": "playwright show-report playwright-report",
     "test:all-flows": "playwright test --config playwright.config.ts tests/e2e/all-flows.spec.ts",
     "test:all-flows:prod": "PLAYWRIGHT_BASE_URL=https://outreachai.in playwright test --config playwright.config.ts tests/e2e/all-flows.spec.ts",
-<<<<<<< Updated upstream
     "test:e2e:all-pages": "playwright test --config playwright.config.ts tests/e2e/pages/",
     "test:e2e:extension": "playwright test --config playwright.config.ts tests/e2e/pages/chrome-extension.spec.ts",
-=======
     "test:pg:billing": "ts-node -r ./scripts/alias-shim.js --compiler-options \"{\\\"module\\\":\\\"CommonJS\\\"}\" scripts/test-phase1-billing-pg.ts",
     "test:pg:engine": "ts-node -r ./scripts/alias-shim.js --compiler-options \"{\\\"module\\\":\\\"CommonJS\\\"}\" scripts/test-phase2-engine-pg.ts",
     "test:pg:loop": "ts-node -r ./scripts/alias-shim.js --compiler-options \"{\\\"module\\\":\\\"CommonJS\\\"}\" scripts/test-phase3-loop-pg.ts",
     "test:pg": "npm run test:pg:billing && npm run test:pg:engine && npm run test:pg:loop",
     "stripe:setup": "ts-node -r ./scripts/alias-shim.js --compiler-options \"{\\\"module\\\":\\\"CommonJS\\\"}\" scripts/stripe-setup.ts",
->>>>>>> Stashed changes
+    "stripe:simulate-month": "ts-node -r ./scripts/alias-shim.js --compiler-options \"{\\\"module\\\":\\\"CommonJS\\\"}\" scripts/simulate-booked-month.ts",
     "db:migrate:prod": "ts-node --compiler-options '{\"module\":\"CommonJS\"}' scripts/migrate-prod.ts"
   },
   "prisma": {

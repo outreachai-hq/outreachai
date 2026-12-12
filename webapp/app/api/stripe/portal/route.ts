@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/lib/auth'
-import { ensureCustomer, getStripe, isStripeConfigured } from '@/lib/billing'
+import {
+  ensureCustomer,
+  ensurePortalConfiguration,
+  getStripe,
+  isStripeConfigured,
+} from '@/lib/billing'
 
 export async function POST(req: NextRequest) {
   const session = await auth()
@@ -10,12 +15,18 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Stripe not configured' }, { status: 503 })
   }
 
+  const body = await req.json().catch(() => ({}))
   const stripe = getStripe()
   const customerId = await ensureCustomer(session.user.id)
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || req.nextUrl.origin
+  const configuration = await ensurePortalConfiguration(stripe).catch(() => undefined)
 
   const portalSession = await stripe.billingPortal.sessions.create({
     customer: customerId,
+    ...(configuration ? { configuration } : {}),
+    ...(body?.flow === 'payment_method_update'
+      ? { flow_data: { type: 'payment_method_update' } }
+      : {}),
     return_url: `${appUrl}/settings#billing`,
   })
 
