@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { ArrowLeft, Save, Send, Loader2, FlaskConical, Code2 } from 'lucide-react'
 import { RichTextEditor } from '@/components/RichTextEditor'
+import { useConfirm } from '@/components/ConfirmDialogProvider'
 
 interface MarketingCampaign {
   id: string
@@ -40,6 +41,7 @@ export default function MarketingEditorPage({ params }: { params: Promise<{ id: 
   const { id } = use(params)
   const { status } = useSession()
   const router = useRouter()
+  const confirm = useConfirm()
 
   const [campaign, setCampaign] = useState<MarketingCampaign | null>(null)
   const [loading, setLoading] = useState(true)
@@ -123,7 +125,13 @@ export default function MarketingEditorPage({ params }: { params: Promise<{ id: 
       ? `This will start an A/B test with ~${Math.floor((campaign?._count?.sends ?? 0) * abSplitPercent / 100 / 2)} recipients per variant from "${leadListName}". Continue?`
       : `This will send to all leads in "${leadListName}". Are you sure?`
 
-    if (!window.confirm(confirmMsg)) return
+    const ok = await confirm({
+      title: isAb ? 'Start A/B test campaign?' : 'Send marketing campaign?',
+      description: confirmMsg,
+      confirmLabel: isAb ? 'Start A/B Test' : 'Send Now',
+      variant: 'default',
+    })
+    if (!ok) return
 
     setSending(true)
     setSendMsg('')

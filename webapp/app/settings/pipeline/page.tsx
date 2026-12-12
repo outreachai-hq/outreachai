@@ -5,6 +5,8 @@ import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { ArrowLeft, Plus, Trash2, TrendingUp } from 'lucide-react'
+import { useConfirm } from '@/components/ConfirmDialogProvider'
+import { useToast } from '@/components/ToastProvider'
 
 interface Stage {
   id: string
@@ -25,6 +27,8 @@ interface Pipeline {
 export default function PipelineSettingsPage() {
   const { status } = useSession()
   const router = useRouter()
+  const confirm = useConfirm()
+  const { toast } = useToast()
 
   const [pipelines, setPipelines] = useState<Pipeline[]>([])
   const [loading, setLoading] = useState(true)
@@ -85,12 +89,21 @@ export default function PipelineSettingsPage() {
   }
 
   async function deletePipeline(id: string) {
-    if (!confirm('Delete this pipeline? Only possible if it has no deals.')) return
+    const ok = await confirm({
+      title: 'Delete pipeline?',
+      description: 'Only possible if it has no deals.',
+      confirmLabel: 'Delete',
+      variant: 'danger',
+    })
+    if (!ok) return
     const res = await fetch(`/api/pipelines/${id}`, { method: 'DELETE' })
     if (!res.ok) {
       const d = await res.json().catch(() => ({}))
-      setError(d.error ?? 'Cannot delete pipeline')
+      const msg = d.error ?? 'Cannot delete pipeline'
+      setError(msg)
+      toast({ title: 'Cannot delete pipeline', description: msg, variant: 'error' })
     } else {
+      toast({ title: 'Pipeline deleted', variant: 'success' })
       setSelectedPipelineId(null)
       load()
     }
@@ -123,8 +136,19 @@ export default function PipelineSettingsPage() {
 
   async function deleteStage(stageId: string) {
     if (!selectedPipelineId) return
-    if (!confirm('Delete this stage? Deals in this stage will be moved to the previous stage.')) return
-    await fetch(`/api/pipelines/${selectedPipelineId}/stages/${stageId}`, { method: 'DELETE' })
+    const ok = await confirm({
+      title: 'Delete stage?',
+      description: 'Deals in this stage will be moved to the previous stage.',
+      confirmLabel: 'Delete',
+      variant: 'danger',
+    })
+    if (!ok) return
+    const res = await fetch(`/api/pipelines/${selectedPipelineId}/stages/${stageId}`, { method: 'DELETE' })
+    if (res.ok) {
+      toast({ title: 'Stage deleted', variant: 'success' })
+    } else {
+      toast({ title: 'Failed to delete stage', variant: 'error' })
+    }
     load()
   }
 

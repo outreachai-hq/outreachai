@@ -6,6 +6,8 @@
 
 import { useEffect, useState } from 'react'
 import { Loader2, Plus, Trash2, FileText, Pencil, Check, X } from 'lucide-react'
+import { useConfirm } from '@/components/ConfirmDialogProvider'
+import { useToast } from '@/components/ToastProvider'
 
 type Snippet = {
   id: string
@@ -17,6 +19,8 @@ type Snippet = {
 }
 
 export function SnippetsSection() {
+  const confirm = useConfirm()
+  const { toast } = useToast()
   const [snippets, setSnippets] = useState<Snippet[]>([])
   const [loading, setLoading]   = useState(true)
   const [error, setError]       = useState<string | null>(null)
@@ -69,9 +73,20 @@ export function SnippetsSection() {
   }
 
   async function remove(id: string) {
-    if (!confirm('Delete this snippet?')) return
+    const ok = await confirm({
+      title: 'Delete snippet?',
+      description: 'This snippet will be permanently removed.',
+      confirmLabel: 'Delete',
+      variant: 'danger',
+    })
+    if (!ok) return
     const res = await fetch(`/api/snippets/${id}`, { method: 'DELETE' })
-    if (res.ok) setSnippets((prev) => prev.filter((s) => s.id !== id))
+    if (res.ok) {
+      setSnippets((prev) => prev.filter((s) => s.id !== id))
+      toast({ title: 'Snippet deleted', variant: 'success' })
+    } else {
+      toast({ title: 'Failed to delete snippet', variant: 'error' })
+    }
   }
 
   return (

@@ -8,6 +8,7 @@ import {
   Bold, Italic, List, ListOrdered, Link2, Heading2,
   Heading3, Code, Minus, RotateCcw, RotateCw,
 } from 'lucide-react'
+import { usePrompt } from '@/components/ConfirmDialogProvider'
 
 interface RichTextEditorProps {
   value: string
@@ -48,6 +49,7 @@ const VAR_BUTTONS = [
 ]
 
 export function RichTextEditor({ value, onChange, disabled, placeholder }: RichTextEditorProps) {
+  const prompt = usePrompt()
   const editor = useEditor({
     extensions: [
       StarterKit.configure({ codeBlock: false }),
@@ -66,8 +68,13 @@ export function RichTextEditor({ value, onChange, disabled, placeholder }: RichT
 
   if (!editor) return null
 
-  const addLink = () => {
-    const url = window.prompt('Enter URL')
+  const addLink = async () => {
+    const url = await prompt({
+      title: 'Insert link',
+      placeholder: 'https://...',
+      inputType: 'url',
+      confirmLabel: 'Apply',
+    })
     if (url) editor.chain().focus().setLink({ href: url }).run()
   }
 

@@ -9,6 +9,8 @@
 
 import { useEffect, useState } from 'react'
 import { Sparkles, Database, Plus, Trash2, Pencil, Check, X, Loader2 } from 'lucide-react'
+import { useConfirm } from '@/components/ConfirmDialogProvider'
+import { useToast } from '@/components/ToastProvider'
 
 type EntityKind = 'lead' | 'contact' | 'company'
 
@@ -99,6 +101,8 @@ function buildBody(draft: DraftState, entity: EntityKind): Record<string, unknow
 }
 
 export function CustomFieldsSection() {
+  const confirm = useConfirm()
+  const { toast } = useToast()
   const [entity, setEntity]   = useState<EntityKind>('lead')
   const [defs, setDefs]       = useState<FieldDef[]>([])
   const [loading, setLoading] = useState(true)
@@ -159,9 +163,20 @@ export function CustomFieldsSection() {
   }
 
   async function remove(id: string) {
-    if (!confirm('Delete this field? Existing values stay on rows as orphan data — recreating with the same key restores them.')) return
+    const ok = await confirm({
+      title: 'Delete custom field?',
+      description: 'Existing values stay on rows as orphan data — recreating with the same key restores them.',
+      confirmLabel: 'Delete',
+      variant: 'danger',
+    })
+    if (!ok) return
     const res = await fetch(`/api/custom-fields/${id}`, { method: 'DELETE' })
-    if (res.ok) setDefs((prev) => prev.filter((d) => d.id !== id))
+    if (res.ok) {
+      setDefs((prev) => prev.filter((d) => d.id !== id))
+      toast({ title: 'Custom field deleted', variant: 'success' })
+    } else {
+      toast({ title: 'Failed to delete custom field', variant: 'error' })
+    }
   }
 
   const isAI         = draft.type === 'ai'

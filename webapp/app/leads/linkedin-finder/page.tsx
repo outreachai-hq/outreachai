@@ -8,6 +8,8 @@ import {
   Search, Loader2, UserSearch, Flame, ThermometerSun, Snowflake,
   ArrowLeft, ExternalLink, ChevronDown, Zap, Mail, Phone, CheckCircle2, Trash2, Globe,
 } from 'lucide-react'
+import { useConfirm } from '@/components/ConfirmDialogProvider'
+import { useToast } from '@/components/ToastProvider'
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -96,6 +98,8 @@ function TierBadge({ tier }: { tier: 'hot' | 'warm' | 'cold' }) {
 export default function LinkedInFinderPage() {
   const { status } = useSession()
   const router = useRouter()
+  const confirm = useConfirm()
+  const { toast } = useToast()
 
   // Form state
   const [targetRole, setTargetRole] = useState('')
@@ -240,11 +244,18 @@ export default function LinkedInFinderPage() {
   }
 
   async function handleDeleteLead(leadId: string) {
-    if (!confirm('Are you sure you want to delete this lead?')) return
+    const ok = await confirm({
+      title: 'Delete lead?',
+      description: 'Are you sure you want to delete this lead?',
+      confirmLabel: 'Delete',
+      variant: 'danger',
+    })
+    if (!ok) return
 
     try {
       const res = await fetch(`/api/leads/${leadId}`, { method: 'DELETE' })
       if (res.ok) {
+        toast({ title: 'Lead deleted', variant: 'success' })
         setResults(prev => {
           if (!prev) return null
           const target = prev.leads.find(l => l.id === leadId)
