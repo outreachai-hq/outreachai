@@ -126,6 +126,10 @@ vi.mock('@/lib/prisma', () => ({
     },
     linkedInAction: {
       create: vi.fn(),
+      findMany: vi.fn(),
+      findFirst: vi.fn(),
+      update: vi.fn(),
+      updateMany: vi.fn(),
     },
     task: {
       create: vi.fn(),

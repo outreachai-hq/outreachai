@@ -8,7 +8,10 @@ import {
   renderLinkedInTemplate,
 } from '@/lib/linkedinAutoReply'
 import { POST as bulkLinkedInRoute } from '@/app/api/linkedin-actions/bulk/route'
+import { GET as linkedInActionsStatusRoute } from '@/app/api/linkedin-actions/status/route'
+import { PATCH as patchLinkedInActionRoute } from '@/app/api/linkedin-actions/[id]/route'
 import { POST as quickConnectLinkedInRoute } from '@/app/api/linkedin-accounts/route'
+import { ONE_CLICK_DEFAULT_DM_TEMPLATE } from '@/lib/linkedinAutopilotClient'
 
 vi.mock('@/lib/ai', () => ({
   getAvailableProviders: vi.fn().mockResolvedValue(['gemini']),
@@ -172,5 +175,60 @@ describe('Bulk LinkedIn Outreach & Reply-to-Meeting Loop', () => {
         }),
       }),
     )
+  })
+
+  it('ONE_CLICK_DEFAULT_DM_TEMPLATE fits inside LinkedIn 300-char connection note cap with meeting link intact', () => {
+    const rendered = renderLinkedInTemplate(ONE_CLICK_DEFAULT_DM_TEMPLATE, {
+      firstName: 'Siddharth',
+      lastName: 'Malhotra',
+      company: 'Enterprise Cloud Systems India',
+      meetingLink: 'https://outreachai.in/meet/shaurya-mishra-9f2a',
+    })
+    expect(rendered).toContain('https://outreachai.in/meet/shaurya-mishra-9f2a')
+    expect(rendered.length).toBeLessThanOrEqual(300)
+  })
+
+  it('GET /api/linkedin-actions/status returns live sent/pending/failed counts for 1-Click Autopilot progress', async () => {
+    vi.mocked(prisma.linkedInAction.findMany).mockResolvedValueOnce([
+      { id: 'act_1', profileId: 'priya-sharma', status: 'done', error: null, doneAt: new Date() },
+      { id: 'act_2', profileId: 'rohan-k', status: 'picked_up', error: null, doneAt: null },
+      { id: 'act_3', profileId: 'amit-v', status: 'failed', error: 'Profile unavailable', doneAt: new Date() },
+    ] as never)
+
+    const req = new NextRequest('https://outreachai.in/api/linkedin-actions/status?ids=act_1,act_2,act_3')
+    const res = await linkedInActionsStatusRoute(req)
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json).toMatchObject({
+      total: 3,
+      sent: 1,
+      pending: 1,
+      failed: 1,
+    })
+  })
+
+  it('PATCH /api/linkedin-actions/[id] marks standalone bulk lead status as completed when extension auto-sends DM', async () => {
+    vi.mocked(prisma.linkedInAction.findFirst).mockResolvedValueOnce({
+      id: 'act_1',
+      userId: 'user_test_123',
+      leadId: 'lead_99',
+      campaignLeadId: null,
+      actionType: 'chat_message',
+    } as never)
+    vi.mocked(prisma.linkedInAction.update).mockResolvedValueOnce({} as never)
+    vi.mocked(prisma.lead.update).mockResolvedValueOnce({} as never)
+
+    const req = new NextRequest('https://outreachai.in/api/linkedin-actions/act_1', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'done' }),
+    })
+
+    const res = await patchLinkedInActionRoute(req, { params: Promise.resolve({ id: 'act_1' }) })
+    expect(res.status).toBe(200)
+    expect(prisma.lead.update).toHaveBeenCalledWith({
+      where: { id: 'lead_99' },
+      data: { status: 'completed' },
+    })
   })
 })

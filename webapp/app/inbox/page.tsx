@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-react'
 import { useAiConfigured } from '@/components/NoAiProviderGate'
+import { triggerExtensionAutopilot } from '@/lib/linkedinAutopilotClient'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -411,12 +412,38 @@ export default function InboxPage() {
         setSendError(errMsg)
         toast({ title: 'Reply failed', description: errMsg, variant: 'error' })
       } else {
+        const data = await res.json().catch(() => ({}))
+        const bodySent = replyText.trim()
         setReplyText('')
+
+        let autoDelivering = false
+        if (selected.channel === 'linkedin' && selected.linkedinProfileId && data?.message?.externalId) {
+          const handoff = await triggerExtensionAutopilot([
+            {
+              actionId: data.message.externalId,
+              leadId: selected.leadId || '',
+              name: selected.participantName,
+              company: null,
+              profileId: selected.linkedinProfileId,
+              linkedinUrl: selected.participantUrl || `https://www.linkedin.com/in/${selected.linkedinProfileId}`,
+              message: bodySent,
+              actionType: 'chat_message',
+            },
+          ])
+          autoDelivering = handoff.extensionStarted
+        }
+
         toast({
-          title: selected.channel === 'linkedin' ? 'Reply queued' : 'Reply sent',
+          title: selected.channel === 'linkedin'
+            ? autoDelivering
+              ? 'Sending reply on LinkedIn…'
+              : 'Reply queued'
+            : 'Reply sent',
           description:
             selected.channel === 'linkedin'
-              ? `Queued for the Chrome extension to deliver to ${selected.participantName}.`
+              ? autoDelivering
+                ? `Auto-delivering your reply to ${selected.participantName} on LinkedIn now.`
+                : `Queued for Chrome Extension v1.6 to deliver to ${selected.participantName}.`
               : `Sent to ${selected.participantName}.`,
           variant: 'success',
         })

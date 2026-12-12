@@ -7,7 +7,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
-  ExternalLink,
+  Download,
   Loader2,
   MessageSquare,
   Puzzle,
@@ -15,8 +15,16 @@ import {
   Sparkles,
   UserPlus,
   X,
+  Zap,
 } from 'lucide-react'
 import { cn } from '@/lib/cn'
+import {
+  type AutopilotBatchState,
+  ONE_CLICK_DEFAULT_DM_TEMPLATE,
+  type QueuedAutopilotItem,
+  startOneClickLinkedInAutopilot,
+  triggerExtensionAutopilot,
+} from '@/lib/linkedinAutopilotClient'
 
 export interface BulkLeadItem {
   id: string
@@ -26,22 +34,10 @@ export interface BulkLeadItem {
   linkedinUrl?: string | null
 }
 
-interface QueuedActionItem {
-  actionId: string
-  leadId: string
-  name: string
-  company: string | null
-  profileId: string
-  linkedinUrl: string
-  message: string
-  actionType: 'chat_message' | 'connection_request'
-}
-
 const DEFAULT_CONNECT_TEMPLATE =
   'Hi {{firstName}}, came across your work at {{company}} and would love to connect! Open to a quick exchange?'
 
-const DEFAULT_DM_TEMPLATE =
-  'Hi {{firstName}}, noticed what you are building at {{company}}. Would love to share a quick idea — if you are open to a 15-min chat, grab any time here: {{meetingLink}}'
+const DEFAULT_DM_TEMPLATE = ONE_CLICK_DEFAULT_DM_TEMPLATE
 
 function previewMessage(
   template: string,
@@ -70,19 +66,22 @@ export function BulkLinkedInModal({
   onClose,
   leads,
   onQueued,
+  onAutopilotStarted,
 }: {
   open: boolean
   onClose: () => void
   leads: BulkLeadItem[]
   onQueued?: () => void
+  onAutopilotStarted?: (batch: AutopilotBatchState) => void
 }) {
   const [actionType, setActionType] = useState<'connection_request' | 'chat_message'>('chat_message')
   const [template, setTemplate] = useState(DEFAULT_DM_TEMPLATE)
   const [autoReplyAndBook, setAutoReplyAndBook] = useState(true)
   const [meetingUrl, setMeetingUrl] = useState('https://outreachai.in/meet/your-link')
   const [submitting, setSubmitting] = useState(false)
+  const [retryingExt, setRetryingExt] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [queuedItems, setQueuedItems] = useState<QueuedActionItem[] | null>(null)
+  const [queuedItems, setQueuedItems] = useState<QueuedAutopilotItem[] | null>(null)
   const [completedIds, setCompletedIds] = useState<Set<string>>(new Set())
   const [copiedId, setCopiedId] = useState<string | null>(null)
 
@@ -126,23 +125,20 @@ export function BulkLinkedInModal({
     setSubmitting(true)
     setError(null)
     try {
-      const res = await fetch('/api/linkedin-actions/bulk', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          leadIds: targetLeads.map((l) => l.id),
-          actionType,
-          messageTemplate: template,
-          autoReplyAndBook,
-        }),
+      const batch = await startOneClickLinkedInAutopilot({
+        leadIds: targetLeads.map((l) => l.id),
+        actionType,
+        messageTemplate: template,
+        autoReplyAndBook,
       })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to queue LinkedIn messages')
-      }
-      if (data.meetingUrl) setMeetingUrl(data.meetingUrl)
-      setQueuedItems(data.queuedItems ?? [])
+      if (batch.meetingUrl) setMeetingUrl(batch.meetingUrl)
       onQueued?.()
+      onAutopilotStarted?.(batch)
+      if (batch.extensionStarted) {
+        onClose()
+        return
+      }
+      setQueuedItems(batch.queuedItems)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to queue LinkedIn messages')
     } finally {
@@ -150,7 +146,23 @@ export function BulkLinkedInModal({
     }
   }
 
-  async function handleCopyAndOpen(item: QueuedActionItem) {
+  async function handleStartExtensionNow() {
+    if (!queuedItems || queuedItems.length === 0) return
+    setRetryingExt(true)
+    const handoff = await triggerExtensionAutopilot(queuedItems)
+    setRetryingExt(false)
+    if (handoff.extensionStarted) {
+      onAutopilotStarted?.({
+        queuedItems,
+        meetingUrl,
+        extensionStarted: true,
+        startedAt: Date.now(),
+      })
+      onClose()
+    }
+  }
+
+  async function handleCopyAndOpen(item: QueuedAutopilotItem) {
     try {
       await navigator.clipboard.writeText(item.message)
       setCopiedId(item.actionId)
@@ -326,28 +338,35 @@ export function BulkLinkedInModal({
           ) : (
             /* Delivery Runner View */
             <div className="space-y-4">
-              <div className="p-4 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="p-4 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 flex flex-col gap-3">
                 <div className="space-y-0.5">
                   <p className="text-sm font-semibold text-blue-900 dark:text-blue-200 flex items-center gap-1.5">
                     <Puzzle className="w-4 h-4" />
-                    Auto-Fill Queue with Chrome Extension
+                    Hands-Free Auto-Send with Chrome Extension (v1.6)
                   </p>
                   <p className="text-xs text-blue-700 dark:text-blue-300">
-                    Open LinkedIn with the OutReachAI extension active — it automatically loads each prospect and pre-fills your personalized message.
+                    Load <strong>OutReachAI Extension v1.6</strong> in Chrome to send all {queuedItems.length} messages automatically into LinkedIn DMs without clicking Send on each profile.
                   </p>
                 </div>
-                <a
-                  href={
-                    queuedItems[0]
-                      ? `${queuedItems[0].linkedinUrl}${queuedItems[0].linkedinUrl.includes('?') ? '&' : '?'}outreachai_queue=1`
-                      : 'https://www.linkedin.com/feed/'
-                  }
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white whitespace-nowrap transition-colors"
-                >
-                  Launch on LinkedIn <ExternalLink className="w-3.5 h-3.5" />
-                </a>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleStartExtensionNow}
+                    disabled={retryingExt}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white whitespace-nowrap transition-colors disabled:opacity-60"
+                  >
+                    {retryingExt ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
+                    Start Auto-Sending Now
+                  </button>
+                  <a
+                    href="/outreachai-extension-v1.6.zip"
+                    download
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-white dark:bg-gray-900 border border-blue-200 dark:border-blue-700 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-gray-800 whitespace-nowrap transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Download Extension v1.6 (.zip)
+                  </a>
+                </div>
               </div>
 
               <div className="space-y-2">
@@ -442,8 +461,8 @@ export function BulkLinkedInModal({
                   </>
                 ) : (
                   <>
-                    <Send className="w-4 h-4" />
-                    Queue &amp; Send to {targetLeads.length} Lead{targetLeads.length === 1 ? '' : 's'}
+                    <Zap className="w-4 h-4" />
+                    Auto-Send to {targetLeads.length} Lead{targetLeads.length === 1 ? '' : 's'}
                   </>
                 )}
               </button>

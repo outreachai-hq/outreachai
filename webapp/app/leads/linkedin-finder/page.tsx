@@ -6,11 +6,17 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import {
   Search, Loader2, UserSearch, Flame, ThermometerSun, Snowflake,
-  ArrowLeft, ExternalLink, ChevronDown, Zap, Mail, Phone, CheckCircle2, Trash2, Globe, Send,
+  ArrowLeft, ExternalLink, ChevronDown, Zap, Mail, Phone, CheckCircle2, Trash2, Globe, Send, Pencil,
 } from 'lucide-react'
 import { useConfirm } from '@/components/ConfirmDialogProvider'
 import { useToast } from '@/components/ToastProvider'
 import { BulkLinkedInModal } from '@/components/BulkLinkedInModal'
+import { LinkedInAutopilotBanner } from '@/components/LinkedInAutopilotBanner'
+import {
+  type AutopilotBatchState,
+  loadAutopilotBatchFromSession,
+  startOneClickLinkedInAutopilot,
+} from '@/lib/linkedinAutopilotClient'
 import { buildQueryShards } from '@/lib/prospectShards'
 import { cn } from '@/lib/cn'
 
@@ -135,7 +141,13 @@ export default function LinkedInFinderPage() {
   const [progress, setProgress] = useState<SearchProgress | null>(null)
   const [selectedLeadIds, setSelectedLeadIds] = useState<Set<string>>(new Set())
   const [bulkModalOpen, setBulkModalOpen] = useState(false)
+  const [oneClickSending, setOneClickSending] = useState(false)
+  const [autopilotBatch, setAutopilotBatch] = useState<AutopilotBatchState | null>(null)
   const stopRef = useRef(false)
+
+  useEffect(() => {
+    setAutopilotBatch(loadAutopilotBatchFromSession())
+  }, [])
 
   // Restore saved Auto-Prospect leads when returning to this page
   useEffect(() => {
@@ -351,6 +363,39 @@ export default function LinkedInFinderPage() {
     }
   }
 
+  async function handleOneClickAutoSend() {
+    if (!results || oneClickSending) return
+    const targets = selectedLeadIds.size > 0
+      ? results.leads.filter((l) => selectedLeadIds.has(l.id))
+      : results.leads
+    if (targets.length === 0) return
+
+    setOneClickSending(true)
+    try {
+      const batch = await startOneClickLinkedInAutopilot({
+        leadIds: targets.map((l) => l.id),
+      })
+      setAutopilotBatch(batch)
+      toast({
+        title: batch.extensionStarted
+          ? `Sending DMs to ${batch.queuedItems.length} leads automatically!`
+          : `${batch.queuedItems.length} LinkedIn DMs prepared!`,
+        description: batch.extensionStarted
+          ? 'Your LinkedIn tab is now auto-delivering each message hands-free.'
+          : 'Enable Chrome Extension v1.6 once in the banner below to auto-send.',
+        variant: 'success',
+      })
+    } catch (err) {
+      toast({
+        title: 'Could not start LinkedIn Auto-Send',
+        description: err instanceof Error ? err.message : 'Please try again.',
+        variant: 'error',
+      })
+    } finally {
+      setOneClickSending(false)
+    }
+  }
+
   return (
     <div className="p-4 md:p-8 w-full max-w-full">
       {/* Header */}
@@ -529,21 +574,46 @@ export default function LinkedInFinderPage() {
             </div>
           </div>
 
+          {/* Live 1-Click Autopilot Progress Banner */}
+          <LinkedInAutopilotBanner
+            batch={autopilotBatch}
+            onBatchChange={setAutopilotBatch}
+          />
+
           {/* Action Bar */}
           <div className="bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/50 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
             <span className="text-xs sm:text-sm font-medium text-emerald-800 dark:text-emerald-300">
               ✅ {results.message}
             </span>
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleOneClickAutoSend}
+                disabled={oneClickSending || results.leads.length === 0}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white px-4 py-2 rounded-lg transition-colors shadow-sm"
+              >
+                {oneClickSending ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Launching Auto-DM…
+                  </>
+                ) : (
+                  <>
+                    <Send className="w-3.5 h-3.5" />
+                    {selectedLeadIds.size > 0
+                      ? `⚡ 1-Click Auto-Send DMs (${selectedLeadIds.size})`
+                      : `⚡ 1-Click Auto-Send DMs (${results.leads.length})`}
+                  </>
+                )}
+              </button>
               <button
                 type="button"
                 onClick={() => setBulkModalOpen(true)}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-1.5 rounded-lg transition-colors shadow-sm"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold bg-white dark:bg-gray-900 hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-800 dark:text-gray-200 border border-gray-300 dark:border-gray-700 px-3 py-2 rounded-lg transition-colors"
+                title="Edit message template before sending"
               >
-                <Send className="w-3.5 h-3.5" />
-                {selectedLeadIds.size > 0
-                  ? `Message Selected on LinkedIn (${selectedLeadIds.size})`
-                  : `Message All on LinkedIn (${results.leads.length})`}
+                <Pencil className="w-3 h-3" />
+                Customize Msg
               </button>
               <button
                 onClick={handleEnrichAll}
@@ -839,9 +909,10 @@ export default function LinkedInFinderPage() {
               : results.leads
             : []
         }
+        onAutopilotStarted={(batch) => setAutopilotBatch(batch)}
         onQueued={() => {
           toast({
-            title: 'LinkedIn outreach queued!',
+            title: 'LinkedIn outreach started!',
             description: 'Replies will sync into Inbox with AI meeting follow-ups.',
             variant: 'success',
           })
