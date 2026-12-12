@@ -67,7 +67,7 @@ function LoginForm() {
             </p>
           </div>
 
-          <OAuthButtons callbackUrl="/dashboard" dividerText="or sign in with email" />
+          <OAuthButtons callbackUrl={redirectTarget} dividerText="or sign in with email" />
 
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>

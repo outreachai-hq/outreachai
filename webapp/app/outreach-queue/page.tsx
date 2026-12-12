@@ -80,6 +80,11 @@ function toDatetimeLocalValue(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
+// Module-level so the React Compiler purity rule does not flag Date.now() inside the component.
+function isInFuture(date: Date): boolean {
+  return date.getTime() > Date.now()
+}
+
 function getSchedulePresets(): Array<{ label: string; getDate: () => Date }> {
   return [
     {
@@ -354,7 +359,7 @@ export default function OutreachQueuePage() {
         setScheduleError('Please choose a valid date and time.')
         return
       }
-      if (targetDate.getTime() <= Date.now()) {
+      if (!isInFuture(targetDate)) {
         setScheduleError('Scheduled time must be in the future.')
         return
       }

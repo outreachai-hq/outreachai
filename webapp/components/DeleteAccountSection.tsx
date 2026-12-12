@@ -3,8 +3,9 @@
 import { useState } from 'react'
 import { signOut } from 'next-auth/react'
 import { AlertTriangle, Loader2, Trash2 } from 'lucide-react'
+import { cn } from '@/lib/cn'
 
-export function DeleteAccountSection() {
+export function DeleteAccountSection({ hidden = false }: { hidden?: boolean } = {}) {
   const [confirmText, setConfirmText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -31,7 +32,8 @@ export function DeleteAccountSection() {
   return (
     <section
       id="danger-zone"
-      className="bg-white dark:bg-gray-900 border border-rose-200 dark:border-rose-900/60 rounded-2xl p-6 space-y-4"
+      hidden={hidden}
+      className={cn('bg-white dark:bg-gray-900 border border-rose-200 dark:border-rose-900/60 rounded-2xl p-4 sm:p-6 space-y-4', hidden && 'hidden')}
     >
       <div className="flex items-start gap-3">
         <div className="flex items-center justify-center w-9 h-9 bg-rose-50 dark:bg-rose-950 rounded-lg flex-shrink-0">

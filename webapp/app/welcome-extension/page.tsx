@@ -66,6 +66,7 @@ function GitHubIcon() {
 
 export default function WelcomeExtensionPage() {
   const { data: session, status, update } = useSession()
+  const sessionEmail = session?.user?.email
   const [step, setStep] = useState<Step>('connecting')
   const [checking, setChecking] = useState(false)
   const [email, setEmail] = useState('')
@@ -110,7 +111,7 @@ export default function WelcomeExtensionPage() {
       const data = await res.json()
       const payload: TokenPayload = {
         token: data.token,
-        email: data.email || session?.user?.email || '',
+        email: data.email || sessionEmail || '',
         plan: data.plan || 'free',
       }
       tokenDataRef.current = payload
@@ -123,7 +124,7 @@ export default function WelcomeExtensionPage() {
       setStep('login')
       return false
     }
-  }, [broadcastAuth, session?.user?.email])
+  }, [broadcastAuth, sessionEmail])
 
   // Listen for acknowledgments and ready signals from extension/auth-bridge.js
   useEffect(() => {

@@ -782,6 +782,7 @@ export default function SettingsPage() {
         { id: 'billing', label: 'Billing' },
         { id: 'password', label: 'Password' },
         { id: 'account', label: 'Profile' },
+        { id: 'danger-zone', label: 'Delete Account' },
       ],
     },
   ]
@@ -1667,6 +1668,8 @@ export default function SettingsPage() {
         <div hidden={!isSectionVisible('account')} className={cn(!isSectionVisible('account') && 'hidden')}>
           <DeleteAccountSection />
         </div>
+        <BillingCreditsSection hidden={!isSectionVisible('billing')} />
+        <DeleteAccountSection hidden={!isSectionVisible('danger-zone')} />
 
         {/* Account */}
         {/* AI Providers */}
