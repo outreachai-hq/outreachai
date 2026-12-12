@@ -1,0 +1,25 @@
+name: Booked Agent Cron Tick (Backup)
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    env:
+      CRON_SECRET: ${{ secrets.CRON_SECRET }}
+      APP_URL: ${{ vars.APP_URL || 'https://outreachai.in' }}
+    steps:
+      - name: Trigger Booked Agent tick
+        # `secrets` is not available in a job-level `if`, so the check lives here.
+        run: |
+          if [ -z "$CRON_SECRET" ]; then
+            echo "CRON_SECRET repository secret is not set; skipping."
+            exit 0
+          fi
+          curl -sfS -m 55 \
+            -H "Authorization: Bearer $CRON_SECRET" \
+            "${APP_URL%/}/api/cron/booked-tick"

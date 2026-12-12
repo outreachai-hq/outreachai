@@ -39,7 +39,7 @@ const whySwitchCards = [
   {
     icon: '🤖',
     title: 'BYO AI keys',
-    desc: "HubSpot's AI features are locked to their model with significant markup. OutreachAI lets you bring your own OpenAI or Claude key — you pay your provider directly, zero markup.",
+    desc: "HubSpot's AI features are locked to their model with significant markup. OutreachAI lets you bring your own Claude, OpenAI or Gemini key — you pay your provider directly, zero markup.",
   },
 ]
 

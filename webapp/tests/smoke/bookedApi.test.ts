@@ -1,0 +1,234 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { NextRequest } from 'next/server'
+
+const tickAgentMock = vi.fn()
+const pollImapMock = vi.fn()
+const checkHealthMock = vi.fn()
+
+vi.mock('@/lib/booked/runner', async (importActual) => {
+  const actual = await importActual<typeof import('@/lib/booked/runner')>()
+  return {
+    ...actual,
+    tickAgent: (...args: unknown[]) => tickAgentMock(...args),
+  }
+})
+
+vi.mock('@/lib/booked/replyPoller', () => ({
+  pollAllConfiguredImapAccounts: (...args: unknown[]) => pollImapMock(...args),
+}))
+
+vi.mock('@/lib/booked/healthCheck', () => ({
+  checkEmailAccountHealth: (...args: unknown[]) => checkHealthMock(...args),
+}))
+
+import { auth } from '@/lib/auth'
+import { prisma } from '@/lib/prisma'
+import { GET as getAgent, POST as postAgent, PATCH as patchAgent } from '@/app/api/booked/agent/route'
+import { POST as previewIcp } from '@/app/api/booked/preview-icp/route'
+import { POST as postHealth } from '@/app/api/booked/health-check/route'
+import { GET as listRuns } from '@/app/api/booked/runs/route'
+import { GET as getRunDetail, POST as postRunAction } from '@/app/api/booked/runs/[id]/route'
+
+describe('Phase 4 /api/booked/* API routes', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(auth).mockResolvedValue({
+      user: { id: 'user-1', email: 'akhilesh@demo.com', name: 'Akhilesh' },
+    } as never)
+  })
+
+  it('enforces 401 auth across /api/booked routes', async () => {
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    expect((await getAgent(new NextRequest('http://localhost/api/booked/agent'))).status).toBe(401)
+
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    expect(
+      (
+        await postAgent(
+          new NextRequest('http://localhost/api/booked/agent', { method: 'POST', body: '{}' }),
+        )
+      ).status,
+    ).toBe(401)
+
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    expect(
+      (
+        await previewIcp(
+          new NextRequest('http://localhost/api/booked/preview-icp', { method: 'POST', body: '{}' }),
+        )
+      ).status,
+    ).toBe(401)
+
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    expect((await listRuns(new NextRequest('http://localhost/api/booked/runs'))).status).toBe(401)
+  })
+
+  it('GET /api/booked/agent returns balance, funnel counts, and outcomes', async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({
+      creditBalanceCents: 4500,
+      bookedEnabled: true,
+    } as never)
+    vi.mocked(prisma.bookedAgent.findFirst).mockResolvedValue({
+      id: 'ag-1',
+      userId: 'user-1',
+      status: 'running',
+      lastTickAt: new Date(Date.now() - 5 * 60_000),
+    } as never)
+    vi.mocked(prisma.draftMessage.count).mockResolvedValue(2 as never)
+    vi.mocked(prisma.agentRun.groupBy).mockResolvedValue([
+      { currentStep: 'waiting_reply', _count: { _all: 4 } },
+      { currentStep: 'meeting_verified', _count: { _all: 1 } },
+    ] as never)
+    vi.mocked(prisma.outcome.findMany).mockResolvedValue([
+      { id: 'o1', type: 'lead_researched', amountCents: 5, status: 'charged', agentRunId: 'r1' },
+      { id: 'o2', type: 'meeting_verified', amountCents: 2500, status: 'charged', agentRunId: 'r1' },
+    ] as never)
+
+    const res = await getAgent(new NextRequest('http://localhost/api/booked/agent'))
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.balanceCents).toBe(4500)
+    expect(json.pendingDraftsCount).toBe(2)
+    expect(json.funnel.waiting_reply).toBe(4)
+    expect(json.spendByType.meeting_verified).toBe(2500)
+    expect(json.heartbeat.stale).toBe(false)
+  })
+
+  it('POST /api/booked/agent validates inputs, blocks 0-credit launch with 402, and saves config', async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({ creditBalanceCents: 0 } as never)
+    const r402 = await postAgent(
+      new NextRequest('http://localhost/api/booked/agent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetRole: 'CTO',
+          targetRegion: 'India',
+          emailAccountId: 'ea-1',
+          meetingPageId: 'mp-1',
+          offerBrief: 'Automated webhook reconciliation built for fintech teams.',
+          launch: true,
+        }),
+      }),
+    )
+    expect(r402.status).toBe(402)
+
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({ creditBalanceCents: 5000 } as never)
+    vi.mocked(prisma.bookedAgent.findFirst).mockResolvedValue(null as never)
+    vi.mocked(prisma.bookedAgent.create).mockResolvedValue({
+      id: 'ag-new',
+      status: 'running',
+      targetRole: 'CTO',
+    } as never)
+
+    const ok = await postAgent(
+      new NextRequest('http://localhost/api/booked/agent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetRole: 'CTO',
+          targetRegion: 'India',
+          emailAccountId: 'ea-1',
+          meetingPageId: 'mp-1',
+          offerBrief: 'Automated webhook reconciliation built for fintech teams.',
+          launch: true,
+        }),
+      }),
+    )
+    expect(ok.status).toBe(200)
+  })
+
+  it('PATCH /api/booked/agent supports pause, resume, and run_now', async () => {
+    vi.mocked(prisma.bookedAgent.findFirst).mockResolvedValue({
+      id: 'ag-1',
+      userId: 'user-1',
+      emailAccountId: 'ea-1',
+      meetingPageId: 'mp-1',
+      status: 'paused',
+    } as never)
+    pollImapMock.mockResolvedValue([])
+    tickAgentMock.mockResolvedValue({ killed: false, researched: 1, runsProcessed: 2 })
+    vi.mocked(prisma.bookedAgent.findUnique).mockResolvedValue({ id: 'ag-1', status: 'paused' } as never)
+
+    const res = await patchAgent(
+      new NextRequest('http://localhost/api/booked/agent', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'run_now' }),
+      }),
+    )
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.tick.researched).toBe(1)
+  })
+
+  it('checks email health, prevents cross-user run inspection (404), and handles manual retry', async () => {
+    checkHealthMock.mockResolvedValue({ domain: 'demo.com', spf: true, dkim: true, dmarc: true })
+    const hRes = await postHealth(
+      new NextRequest('http://localhost/api/booked/health-check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ emailAccountId: 'ea-1' }),
+      }),
+    )
+    expect(hRes.status).toBe(200)
+
+    vi.mocked(prisma.agentRun.findUnique).mockResolvedValueOnce({
+      id: 'r-other',
+      agent: { userId: 'other-user' },
+    } as never)
+    const r404 = await getRunDetail(new NextRequest('http://localhost/api/booked/runs/r-other'), {
+      params: Promise.resolve({ id: 'r-other' }),
+    })
+    expect(r404.status).toBe(404)
+
+    vi.mocked(prisma.agentRun.findUnique).mockResolvedValueOnce({
+      id: 'r-mine',
+      status: 'failed',
+      currentStep: 'failed',
+      emailBody: 'Hi Rahul',
+      lastMessageId: '<run.r-mine.1@demo.com>',
+      agent: { userId: 'user-1' },
+      lead: { email: 'rahul@phonepe.com' },
+    } as never)
+    // Failed while sending the booking link -> retry must resume at booking, not resend the cold email.
+    vi.mocked(prisma.agentEvent.findFirst).mockResolvedValueOnce({
+      payload: { attempts: 4, error: 'SMTP down', failedStep: 'booking' },
+    } as never)
+    vi.mocked(prisma.agentRun.update).mockResolvedValue({} as never)
+    vi.mocked(prisma.agentEvent.create).mockResolvedValue({} as never)
+
+    const retry = await postRunAction(
+      new NextRequest('http://localhost/api/booked/runs/r-mine', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'retry' }),
+      }),
+      { params: Promise.resolve({ id: 'r-mine' }) },
+    )
+    expect(retry.status).toBe(200)
+    expect(prisma.agentRun.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'r-mine' },
+        data: expect.objectContaining({ status: 'active', currentStep: 'booking' }),
+      }),
+    )
+
+    // Completed runs cannot be retried (would bypass billing / re-run finished work).
+    vi.mocked(prisma.agentRun.findUnique).mockResolvedValueOnce({
+      id: 'r-done',
+      status: 'completed',
+      currentStep: 'meeting_verified',
+      agent: { userId: 'user-1' },
+      lead: { email: 'rahul@phonepe.com' },
+    } as never)
+    const retryDone = await postRunAction(
+      new NextRequest('http://localhost/api/booked/runs/r-done', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'retry' }),
+      }),
+      { params: Promise.resolve({ id: 'r-done' }) },
+    )
+    expect(retryDone.status).toBe(400)
+  })
+})

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { generateText, getAvailableProviders } from '@/lib/ai'
 
 export async function POST(
   _req: NextRequest,
@@ -27,9 +28,13 @@ export async function POST(
     return NextResponse.json({ enriched: 0, message: 'All leads already enriched' })
   }
 
-  const apiKey = process.env.ANTHROPIC_API_KEY
-  if (!apiKey) {
-    return NextResponse.json({ error: 'ANTHROPIC_API_KEY not configured' }, { status: 500 })
+  // Any provider works: the user's own Anthropic / OpenAI / Gemini key, or a server key.
+  const userId = session.user!.id!
+  if ((await getAvailableProviders(userId)).length === 0) {
+    return NextResponse.json(
+      { error: 'No AI provider configured. Add an Anthropic, OpenAI or Gemini API key in Settings → AI Providers.' },
+      { status: 400 },
+    )
   }
 
   let enriched = 0
@@ -62,27 +67,7 @@ The opener should feel genuine and specific, be conversational and not salesy, a
 
 Reply with ONLY the opener text, no quotes, no explanation.`
 
-      const response = await fetch('https://api.anthropic.com/v1/messages', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': apiKey,
-          'anthropic-version': '2023-06-01',
-        },
-        body: JSON.stringify({
-          model: 'claude-haiku-4-5-20251001',
-          max_tokens: 200,
-          messages: [{ role: 'user', content: prompt }],
-        }),
-      })
-
-      if (!response.ok) {
-        errors.push(`Lead ${lead.id}: API error ${response.status}`)
-        continue
-      }
-
-      const data = await response.json()
-      const opener = data.content?.[0]?.text?.trim()
+      const opener = (await generateText(prompt, { userId, maxTokens: 200 })).trim()
 
       if (opener) {
         await prisma.lead.update({
@@ -92,7 +77,7 @@ Reply with ONLY the opener text, no quotes, no explanation.`
         enriched++
       }
     } catch (err) {
-      errors.push(`Lead ${lead.id}: ${err}`)
+      errors.push(`Lead ${lead.id}: ${err instanceof Error ? err.message : String(err)}`)
     }
   }
 

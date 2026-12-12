@@ -1,10 +1,18 @@
 // Unified email transport — abstracts SMTP (nodemailer), AWS SES, and SendGrid
 // so the rest of the codebase never branches on provider.
 
+import crypto from 'crypto'
 import nodemailer from 'nodemailer'
-import { SESClient, SendEmailCommand } from '@aws-sdk/client-ses'
+import { SESClient, SendEmailCommand, SendRawEmailCommand } from '@aws-sdk/client-ses'
 import sgMail from '@sendgrid/mail'
-import { safeDecrypt } from '@/lib/encryption'
+import { safeDecrypt } from '../encryption'
+
+interface MailComposerInstance {
+  compile(): { build(cb: (err: Error | null, msg: Buffer) => void): void }
+}
+type MailComposerCtor = new (mail: Record<string, unknown>) => MailComposerInstance
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const MailComposer: MailComposerCtor = require('nodemailer/lib/mail-composer')
 
 export interface EmailAccount {
   id: string
@@ -33,6 +41,16 @@ export interface SendOptions {
   text?: string
   // List-Unsubscribe URL — required for bulk sends (RFC 8058 + Gmail compliance)
   listUnsubscribeUrl?: string
+  // RFC 5322 threading headers (used by Booked agent replies + Reply Poller)
+  messageId?: string
+  inReplyTo?: string
+  references?: string[]
+}
+
+export function buildAgentMessageId(agentRunId: string, senderEmail: string): string {
+  const domain = senderEmail.includes('@') ? senderEmail.split('@')[1].trim() : 'outreachai.in'
+  const rand = crypto.randomBytes(4).toString('hex')
+  return `<run.${agentRunId}.${rand}@${domain || 'outreachai.in'}>`
 }
 
 // Returns the provider message ID (SES MessageId, etc.) for event correlation
@@ -63,6 +81,9 @@ async function sendViaSmtp(account: EmailAccount, opts: SendOptions): Promise<vo
     subject: opts.subject,
     text: opts.text ?? opts.html.replace(/<[^>]+>/g, ''),
     html: opts.html,
+    ...(opts.messageId && { messageId: opts.messageId }),
+    ...(opts.inReplyTo && { inReplyTo: opts.inReplyTo }),
+    ...(opts.references?.length && { references: opts.references }),
     ...(opts.listUnsubscribeUrl && {
       headers: {
         'List-Unsubscribe': `<${opts.listUnsubscribeUrl}>`,
@@ -87,15 +108,40 @@ async function sendViaSes(account: EmailAccount, opts: SendOptions): Promise<{ m
     credentials: { accessKeyId, secretAccessKey },
   })
 
-  const configSet = account.sesConfigurationSet ?? 'mytaxesfilings-bulk'
+  const configSet = account.sesConfigurationSet || process.env.SES_CONFIGURATION_SET || undefined
   const from      = `"${account.name}" <${account.email}>`
+  const plainText = opts.text ?? opts.html.replace(/<[^>]+>/g, '')
 
-  // Always use SendEmailCommand — SendRawEmailCommand does not fire
-  // configuration set events (bounce/complaint/delivery → SNS → SQS),
-  // making the entire event pipeline blind. SES v1 SendEmailCommand
-  // does not support custom headers, so List-Unsubscribe lives in the
-  // email body only (already injected by injectTracking in the worker).
-  // Upgrade to @aws-sdk/client-sesv2 when header support is needed.
+  // When custom RFC 5322 headers (Message-ID, In-Reply-To, References, List-Unsubscribe)
+  // are required, compile raw MIME and send via SendRawEmailCommand with ConfigurationSetName.
+  if (opts.messageId || opts.inReplyTo || opts.references?.length || opts.listUnsubscribeUrl) {
+    const rawMime = await new Promise<Buffer>((resolve, reject) => {
+      const composer = new MailComposer({
+        from,
+        to: opts.to,
+        subject: opts.subject,
+        text: plainText,
+        html: opts.html,
+        ...(opts.messageId && { messageId: opts.messageId }),
+        ...(opts.inReplyTo && { inReplyTo: opts.inReplyTo }),
+        ...(opts.references?.length && { references: opts.references }),
+        ...(opts.listUnsubscribeUrl && {
+          headers: {
+            'List-Unsubscribe': `<${opts.listUnsubscribeUrl}>`,
+            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+          },
+        }),
+      })
+      composer.compile().build((err, buf) => (err ? reject(err) : resolve(buf)))
+    })
+
+    const rawResult = await client.send(new SendRawEmailCommand({
+      RawMessage: { Data: rawMime },
+      ...(configSet ? { ConfigurationSetName: configSet } : {}),
+    }))
+    return { messageId: rawResult.MessageId }
+  }
+
   const result = await client.send(new SendEmailCommand({
     Source: from,
     Destination: { ToAddresses: [opts.to] },
@@ -103,10 +149,10 @@ async function sendViaSes(account: EmailAccount, opts: SendOptions): Promise<{ m
       Subject: { Data: opts.subject, Charset: 'UTF-8' },
       Body: {
         Html: { Data: opts.html, Charset: 'UTF-8' },
-        Text: { Data: opts.text ?? opts.html.replace(/<[^>]+>/g, ''), Charset: 'UTF-8' },
+        Text: { Data: plainText, Charset: 'UTF-8' },
       },
     },
-    ConfigurationSetName: configSet,
+    ...(configSet ? { ConfigurationSetName: configSet } : {}),
   }))
 
   return { messageId: result.MessageId }
@@ -119,12 +165,23 @@ async function sendViaSendGrid(account: EmailAccount, opts: SendOptions): Promis
   if (!apiKey) throw new Error('SendGrid API key missing or could not be decrypted')
 
   sgMail.setApiKey(apiKey)
+  const customHeaders: Record<string, string> = {
+    ...(opts.messageId && { 'Message-ID': opts.messageId }),
+    ...(opts.inReplyTo && { 'In-Reply-To': opts.inReplyTo }),
+    ...(opts.references?.length && { References: opts.references.join(' ') }),
+    ...(opts.listUnsubscribeUrl && {
+      'List-Unsubscribe': `<${opts.listUnsubscribeUrl}>`,
+      'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+    }),
+  }
+
   await sgMail.send({
     from: { name: account.name, email: account.email },
     to: opts.to,
     subject: opts.subject,
     html: opts.html,
     text: opts.text ?? opts.html.replace(/<[^>]+>/g, ''),
+    ...(Object.keys(customHeaders).length > 0 && { headers: customHeaders }),
   })
 }
 

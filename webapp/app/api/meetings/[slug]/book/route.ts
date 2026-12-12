@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
+import { checkRateLimit, getClientIp } from '@/lib/rateLimit'
 import { sendBookingEmails } from '@/lib/email/bookingEmails'
 import { runWorkflowsForEvent } from '@/lib/workflowEngine'
+import { verifyBookingRunToken } from '@/lib/booked/tokens'
+import { upsertBookedDeal } from '@/lib/booked/meetings'
+import { applyTransition } from '@/lib/booked/runner'
+import { isSlotOffered } from '@/lib/meetingSlots'
 
 // Public — no auth required.
 // POST /api/meetings/[slug]/book
@@ -10,6 +16,15 @@ export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ slug: string }> },
 ) {
+  const ip = getClientIp(req.headers)
+  const rl = checkRateLimit(`book:${ip}`, 10, 5 * 60_000)
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: 'Too many booking attempts. Please wait a few minutes.' },
+      { status: 429 },
+    )
+  }
+
   const { slug } = await params
 
   const page = await prisma.meetingPage.findUnique({ where: { slug } })
@@ -17,45 +32,139 @@ export async function POST(
     return NextResponse.json({ error: 'Meeting page not found' }, { status: 404 })
   }
 
-  const body = await req.json()
-  const { startAt: startAtStr, guestName, guestEmail, notes } = body
+  const body = await req.json().catch(() => null)
+  if (!body || typeof body !== 'object') {
+    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
+  }
+  const { startAt: startAtStr, guestName, guestEmail, notes, r: bodyRunToken } = body
+  const runToken =
+    (typeof bodyRunToken === 'string' && bodyRunToken.trim()) ||
+    req.nextUrl.searchParams.get('r') ||
+    null
 
   if (!startAtStr || !guestName?.trim() || !guestEmail?.trim()) {
     return NextResponse.json({ error: 'startAt, guestName, and guestEmail are required' }, { status: 400 })
   }
 
+  const normalizedGuestEmail = guestEmail.trim().toLowerCase()
   const startAt = new Date(startAtStr)
   if (isNaN(startAt.getTime())) {
     return NextResponse.json({ error: 'Invalid startAt date' }, { status: 400 })
   }
 
-  const endAt = new Date(startAt.getTime() + page.duration * 60 * 1000)
-
-  // Check slot is still available — no confirmed booking at this time
-  const conflict = await prisma.booking.findFirst({
-    where: {
-      meetingPageId: page.id,
-      status: 'confirmed',
-      startAt: startAt,
-    },
-  })
-
-  if (conflict) {
-    return NextResponse.json({ error: 'This slot is no longer available' }, { status: 409 })
+  // Only accept times the page actually offers. Without this a past slot could be
+  // booked, which would make the Booked agent auto-verify (and bill) a meeting
+  // that never happened.
+  if (!isSlotOffered(page, startAt)) {
+    return NextResponse.json(
+      { error: 'That time is not available. Please pick another slot.' },
+      { status: 400 },
+    )
   }
 
-  // Create booking
-  const booking = await prisma.booking.create({
-    data: {
-      meetingPageId: page.id,
-      guestName: guestName.trim(),
-      guestEmail: guestEmail.trim().toLowerCase(),
-      startAt,
-      endAt,
-      notes: notes?.trim() ?? null,
-      status: 'confirmed',
-    },
-  })
+  const endAt = new Date(startAt.getTime() + page.duration * 60 * 1000)
+
+  // Resolve linked Booked AgentRun cleanly via signed `?r=` token (or matching prospect email)
+  const tokenRunId = verifyBookingRunToken(runToken)
+  const matchedRun = tokenRunId
+    ? await prisma.agentRun.findFirst({
+        where: {
+          id: tokenRunId,
+          status: 'active',
+          agent: { userId: page.userId },
+        },
+        include: { lead: { select: { firstName: true, lastName: true, company: true, email: true } } },
+      })
+    : await prisma.agentRun.findFirst({
+        where: {
+          status: 'active',
+          currentStep: { in: ['meeting_proposed', 'booking', 'waiting_reply'] },
+          agent: { userId: page.userId },
+          lead: { email: { equals: normalizedGuestEmail, mode: 'insensitive' } },
+        },
+        orderBy: { createdAt: 'desc' },
+        include: { lead: { select: { firstName: true, lastName: true, company: true, email: true } } },
+      })
+
+  let booking: {
+    id: string
+    guestName: string
+    guestEmail: string
+    startAt: Date
+    endAt: Date
+    notes: string | null
+    cancelToken: string
+  }
+
+  try {
+    booking = await prisma.$transaction(async (tx) => {
+      // Lock the MeetingPage row so concurrent requests cannot double-book overlapping slots
+      await tx.$queryRaw`SELECT id FROM "MeetingPage" WHERE id = ${page.id} FOR UPDATE`
+
+      const conflict = await tx.booking.findFirst({
+        where: {
+          meetingPageId: page.id,
+          status: 'confirmed',
+          startAt: { lt: endAt },
+          endAt: { gt: startAt },
+        },
+        select: { id: true },
+      })
+      if (conflict) {
+        throw Object.assign(new Error('SLOT_CONFLICT'), { code: 'SLOT_CONFLICT' })
+      }
+
+      return tx.booking.create({
+        data: {
+          meetingPageId: page.id,
+          guestName: guestName.trim(),
+          guestEmail: normalizedGuestEmail,
+          startAt,
+          endAt,
+          notes: notes?.trim() ?? null,
+          status: 'confirmed',
+          ...(matchedRun && { agentRunId: matchedRun.id }),
+        },
+      })
+    })
+  } catch (err) {
+    if (
+      (err instanceof Error && err.message === 'SLOT_CONFLICT') ||
+      (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002')
+    ) {
+      return NextResponse.json({ error: 'This slot is no longer available' }, { status: 409 })
+    }
+    throw err
+  }
+
+  if (matchedRun) {
+    try {
+      const leadName =
+        `${matchedRun.lead.firstName} ${matchedRun.lead.lastName ?? ''}`.trim() || guestName.trim()
+      const dealId = await upsertBookedDeal({
+        userId: page.userId,
+        leadName,
+        company: matchedRun.lead.company,
+        existingDealId: matchedRun.dealId,
+        targetStagePattern: /meeting\s*booked/i,
+        fallbackStageName: 'Meeting booked',
+        activityTitle: `Booked meeting via ${page.title} (${startAt.toISOString()})`,
+      })
+      await applyTransition(
+        matchedRun,
+        {
+          type: 'MEETING_BOOKED',
+          bookingId: booking.id,
+          meetingTime: booking.startAt,
+          endAt: booking.endAt,
+          dealId,
+        },
+        { userId: page.userId, leadEmail: matchedRun.lead.email },
+      )
+    } catch (err) {
+      console.error('[meetings/book] Booked AgentRun transition failed:', err)
+    }
+  }
 
   // Send calendar invite emails to both guest and host (fire-and-forget)
   const owner = await prisma.user.findUnique({

@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
+import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import { getUserId } from '@/lib/getUserId'
 import { searchExaForLeads, searchLinkedInPeople, extractProfileFromSnippet } from '@/lib/mcporter'
-import { scoreLeadAgainstICP, type ICPConfig, type ScoringResult } from '@/lib/linkedinScoring'
+import { getLeadTier, scoreLeadAgainstICP, type ICPConfig, type ScoringResult } from '@/lib/linkedinScoring'
+import { normalizeProfileUrl, cleanProspectText } from '@/lib/prospectShards'
+
+export const maxDuration = 60
 
 interface RawLead {
     fullName: string
@@ -18,10 +22,6 @@ interface SavedLead {
     headline: string | null; company: string | null; location: string | null; about: string | null
 }
 
-function getTier(score: number): 'hot' | 'warm' | 'cold' {
-    return score >= 70 ? 'hot' : score >= 40 ? 'warm' : 'cold'
-}
-
 export async function GET(req: NextRequest) {
     const userId = await getUserId(req)
     if (!userId) {
@@ -34,7 +34,7 @@ export async function GET(req: NextRequest) {
         include: {
             leads: {
                 orderBy: { createdAt: 'desc' },
-                take: 50,
+                take: 500,
             },
         },
     })
@@ -60,7 +60,7 @@ export async function GET(req: NextRequest) {
                 : null
 
         const parsed = extractProfileFromSnippet(lead.linkedinSnippet ?? '')
-        const tier = getTier(lead.score)
+        const tier = getLeadTier(lead.score)
 
         return {
             id: lead.id,
@@ -100,40 +100,56 @@ export async function GET(req: NextRequest) {
 }
 
 
+// Exa MCP rejects numResults > 100, and one ~100-result call already takes
+// ~10s — so a single request is capped and larger targets are reached by the
+// client running several requests over different query shards.
+const MAX_LIMIT_PER_REQUEST = 100
+
 export async function POST(req: NextRequest) {
     const userId = await getUserId(req)
     if (!userId) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const body = await req.json()
+    const body = await req.json().catch(() => null)
+    if (!body || typeof body !== 'object') {
+        return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
+    }
     const {
         targetRole,
         targetRegion = '',
         targetKeywords = [],
         source = 'exa',
-        limit = 10,
+        limit: rawLimit = 10,
+        shard = '',
     } = body as {
-        targetRole: string
+        targetRole?: string
         targetRegion?: string
         targetKeywords?: string[]
         source?: 'exa' | 'linkedin' | 'both'
         limit?: number
+        shard?: string
     }
 
-    if (!targetRole) {
+    if (!targetRole || typeof targetRole !== 'string' || !targetRole.trim()) {
         return NextResponse.json({ error: 'targetRole is required' }, { status: 400 })
     }
+    if (!['exa', 'linkedin', 'both'].includes(source)) {
+        return NextResponse.json({ error: 'source must be exa, linkedin or both' }, { status: 400 })
+    }
+    const limit = Math.min(MAX_LIMIT_PER_REQUEST, Math.max(1, Math.floor(Number(rawLimit) || 10)))
+    const keywords = Array.isArray(targetKeywords)
+        ? targetKeywords.filter((k): k is string => typeof k === 'string' && k.trim().length > 0)
+        : []
+    const shardHint = typeof shard === 'string' ? shard.trim().slice(0, 80) : ''
 
-    // ── Build ICP config ───────────────────────────────────────────
-    const icp: ICPConfig = { targetRole, targetRegion, targetKeywords }
+    // ── Build ICP config (scoring always uses the user's real ICP) ──
+    const icp: ICPConfig = { targetRole, targetRegion, targetKeywords: keywords }
 
-    // ── Build search query ─────────────────────────────────────────
-    const searchQuery = [
-        targetRole,
-        targetRegion,
-        ...targetKeywords,
-    ].filter(Boolean).join(' ')
+    // ── Build search query (shard hint only widens the search) ──────
+    const searchQuery = [targetRole, targetRegion, ...keywords, shardHint]
+        .filter(Boolean)
+        .join(' ')
 
     // ── Find or create lead list ───────────────────────────────────
     const listName = 'Auto-Prospect Leads'
@@ -155,10 +171,10 @@ export async function POST(req: NextRequest) {
             const exaResults = await searchExaForLeads(searchQuery, limit)
             for (const result of exaResults) {
                 // Extract name from title (usually "FirstName LastName - Headline")
-                const nameParts = result.title.split(/\s*[-–|•]\s*/)[0]?.trim() ?? ''
+                const titleParts = result.title.split(/\s*[-–|•]\s*/)
                 rawLeads.push({
-                    fullName: nameParts,
-                    headline: result.title.split(/\s*[-–|•]\s*/).slice(1).join(' - ') || '',
+                    fullName: titleParts[0]?.trim() ?? '',
+                    headline: titleParts.slice(1).join(' - ') || '',
                     location: '',
                     profileUrl: result.url,
                     snippet: result.snippet,
@@ -167,10 +183,10 @@ export async function POST(req: NextRequest) {
             }
         }
 
-        // Source: LinkedIn MCP (direct LinkedIn search)
+        // Source: LinkedIn MCP (direct LinkedIn search; falls back to Exa)
         if (source === 'linkedin' || source === 'both') {
             const linkedInResults = await searchLinkedInPeople(
-                searchQuery,
+                [targetRole, ...keywords, shardHint].filter(Boolean).join(' '),
                 targetRegion || undefined,
                 limit
             )
@@ -189,98 +205,118 @@ export async function POST(req: NextRequest) {
         const err = error as Error
         return NextResponse.json(
             { error: `Lead search failed: ${err.message}` },
-            { status: 500 }
+            { status: 502 }
         )
     }
 
+    const emptyStats = { total: rawLeads.length, saved: 0, duplicates: 0, hot: 0, warm: 0, cold: 0 }
     if (rawLeads.length === 0) {
         return NextResponse.json({
             message: 'No leads found. Try different search terms.',
             leads: [],
-            stats: { total: 0, saved: 0, duplicates: 0 },
+            stats: emptyStats,
+            listId: leadList.id,
+            listName,
         })
     }
 
-    // ── Score & Save leads ─────────────────────────────────────────
-    const savedLeads: SavedLead[] = []
+    // ── Deduplicate (within this batch AND against the saved list) ──
+    // One query for every URL already in the list, compared in canonical
+    // form, instead of one findFirst per lead.
+    const existing = await prisma.lead.findMany({
+        where: { leadListId: leadList.id, linkedinUrl: { not: null } },
+        select: { linkedinUrl: true },
+    })
+    const seenUrls = new Set(existing.map(e => normalizeProfileUrl(e.linkedinUrl!)))
+
     let duplicates = 0
+    const toCreate: Array<{ data: Prisma.LeadCreateManyInput; tier: 'hot' | 'warm' | 'cold'; location: string | null }> = []
 
     for (const raw of rawLeads) {
-        // Split full name
-        const nameParts = raw.fullName.trim().split(/\s+/)
-        const firstName = nameParts[0] || 'Unknown'
-        const lastName = nameParts.slice(1).join(' ') || null
+        const nameParts = (cleanProspectText(raw.fullName) ?? '').split(/\s+/).filter(Boolean)
+        const firstName = cleanProspectText(nameParts[0], 100) || 'Unknown'
+        const lastName = cleanProspectText(nameParts.slice(1).join(' '), 150)
 
-        // Skip if no useful data
-        if (firstName === 'Unknown' && !raw.profileUrl) continue
+        if (!raw.profileUrl && firstName === 'Unknown') continue
 
-        // Check for duplicate (by LinkedIn URL)
-        if (raw.profileUrl) {
-            const existing = await prisma.lead.findFirst({
-                where: { leadListId: leadList.id, linkedinUrl: raw.profileUrl },
-            })
-            if (existing) {
+        const canonicalUrl = raw.profileUrl ? normalizeProfileUrl(raw.profileUrl) : null
+        if (canonicalUrl) {
+            if (seenUrls.has(canonicalUrl)) {
                 duplicates++
                 continue
             }
+            seenUrls.add(canonicalUrl)
         }
 
-        // Score the lead against ICP
+        // Clean scraped text before extraction/storage (strips unpaired surrogates
+        // & NUL bytes that Postgres rejects) and extract location/about BEFORE
+        // scoring so region and profile-quality checks don't miss them.
+        const snippet = cleanProspectText(raw.snippet)
+        const profile = extractProfileFromSnippet(snippet ?? '')
+        const finalHeadline = cleanProspectText(profile.headline || raw.headline, 500)
+        const finalLocation = cleanProspectText(profile.location || raw.location, 200)
+        const about = cleanProspectText(profile.about, 5000)
+
         const scoring: ScoringResult = scoreLeadAgainstICP(
             {
-                headline: raw.headline,
-                about: null,
-                location: raw.location,
+                headline: finalHeadline,
+                about,
+                location: finalLocation,
                 experience: null,
                 skills: null,
                 connection: null,
-                snippet: raw.snippet,
+                snippet,
             },
             icp
         )
 
-        // Extract structured profile data from snippet
-        const profile = extractProfileFromSnippet(raw.snippet ?? '')
-
-        // Use extracted data, with raw data as fallback
-        const finalHeadline = profile.headline || raw.headline || null
-        const company = profile.company || null
-        const finalLocation = profile.location || raw.location || null
-        const about = profile.about || null
-
-        // Save to database
-        const lead = await prisma.lead.create({
+        toCreate.push({
+            tier: scoring.tier,
+            location: finalLocation,
             data: {
                 leadListId: leadList.id,
                 firstName,
                 lastName,
                 headline: finalHeadline,
-                company,
-                linkedinUrl: raw.profileUrl || null,
+                company: cleanProspectText(profile.company, 200),
+                linkedinUrl: canonicalUrl,
                 status: 'pending',
                 score: scoring.totalScore,
-                // LinkedIn enrichment fields
                 linkedinHeadline: finalHeadline,
                 linkedinAbout: about,
-                linkedinSnippet: (raw.snippet ?? '').substring(0, 500) || null,
+                linkedinSnippet: cleanProspectText(snippet, 500),
                 enrichedAt: new Date(),
                 enrichmentSource: raw.source === 'linkedin' ? 'agent-reach-linkedin' : 'agent-reach-exa',
             },
         })
-
-        savedLeads.push({
-            id: lead.id,
-            name: `${firstName} ${lastName ?? ''}`.trim(),
-            score: scoring.totalScore,
-            tier: scoring.tier,
-            headline: finalHeadline,
-            company,
-            location: finalLocation,
-            about,
-        })
     }
 
-    // ── Sort by score (highest first) ──────────────────────────────
+    // ── Save in one round-trip ─────────────────────────────────────
+    let created: Array<{ id: string; firstName: string; lastName: string | null; score: number; headline: string | null; company: string | null; linkedinAbout: string | null }> = []
+    if (toCreate.length) {
+        try {
+            created = await prisma.lead.createManyAndReturn({
+                data: toCreate.map(t => t.data),
+                select: { id: true, firstName: true, lastName: true, score: true, headline: true, company: true, linkedinAbout: true },
+            })
+        } catch (error: unknown) {
+            console.error('[auto-prospect] saving leads failed', error)
+            return NextResponse.json({ error: 'Could not save the found leads. Please try again.' }, { status: 500 })
+        }
+    }
+
+    // createManyAndReturn preserves input order on PostgreSQL.
+    const savedLeads: SavedLead[] = created.map((lead, i) => ({
+        id: lead.id,
+        name: `${lead.firstName} ${lead.lastName ?? ''}`.trim(),
+        score: lead.score,
+        tier: toCreate[i].tier,
+        headline: lead.headline,
+        company: lead.company,
+        location: toCreate[i].location,
+        about: lead.linkedinAbout,
+    }))
+
     savedLeads.sort((a, b) => b.score - a.score)
 
     return NextResponse.json({

@@ -11,8 +11,13 @@ import { SchedulesSection } from '@/components/SchedulesSection'
 import { ConversationLabelsSection } from '@/components/ConversationLabelsSection'
 import { CustomFieldsSection } from '@/components/CustomFieldsSection'
 import { AutoDraftSection } from '@/components/AutoDraftSection'
+<<<<<<< Updated upstream
 import { useToast } from '@/components/ToastProvider'
 import { useConfirm } from '@/components/ConfirmDialogProvider'
+=======
+import { BillingCreditsSection } from '@/components/BillingCreditsSection'
+import { DeleteAccountSection } from '@/components/DeleteAccountSection'
+>>>>>>> Stashed changes
 
 interface LinkedInAccount {
   id: string
@@ -287,21 +292,6 @@ export default function SettingsPage() {
     })
   }
 
-  // ── Billing ───────────────────────────────────────────────────────────────────
-  const [billingLoading, setBillingLoading] = useState(false)
-
-  async function handleManageBilling() {
-    setBillingLoading(true)
-    try {
-      const res = await fetch('/api/stripe/portal', { method: 'POST' })
-      const data = await res.json()
-      if (data.url) {
-        window.location.href = data.url
-      }
-    } catch { /* ignore */ }
-    setBillingLoading(false)
-  }
-
   // ── Password state ────────────────────────────────────────────────────────────
   const [hasPassword, setHasPassword] = useState<boolean | null>(null)
   const [pwForm, setPwForm] = useState({ current: '', next: '', confirm: '' })
@@ -454,7 +444,7 @@ export default function SettingsPage() {
     { id: 'openai', label: 'OpenAI (GPT)', envKey: 'OPENAI_API_KEY', placeholder: 'sk-...', docsUrl: 'https://platform.openai.com/api-keys',
       hint: 'Alternative to Anthropic. GPT-4o is faster for bulk AI enrichment. Pay-as-you-go — ~$0.005 per 1K tokens.' },
     { id: 'gemini', label: 'Google Gemini', envKey: 'GEMINI_API_KEY', placeholder: 'AIza...', docsUrl: 'https://aistudio.google.com/apikey',
-      hint: 'Google\'s model. Free tier available (60 requests/min). Good for testing before committing to a paid plan.' },
+      hint: 'Google\'s Gemini models. Has a free tier in Google AI Studio — good for testing before committing to a paid plan. Works for every AI feature on its own.' },
   ]
   const [aiKeys, setAiKeys] = useState<Record<string, string>>({ anthropic: '', openai: '', gemini: '' })
   const [aiShow, setAiShow] = useState<Record<string, boolean>>({ anthropic: false, openai: false, gemini: false })
@@ -1673,6 +1663,7 @@ export default function SettingsPage() {
           )}
         </div>
 
+<<<<<<< Updated upstream
         {/* Billing */}
         <section id="billing" hidden={!isSectionVisible('billing')} className={cn('bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-6', !isSectionVisible('billing') && 'hidden')}>
           <h2 className="text-base font-semibold text-gray-900 dark:text-white mb-4">Billing</h2>
@@ -1690,6 +1681,11 @@ export default function SettingsPage() {
             </button>
           </div>
         </section>
+=======
+        {/* Billing & Credits */}
+        <BillingCreditsSection />
+        <DeleteAccountSection />
+>>>>>>> Stashed changes
 
         {/* Account */}
         {/* AI Providers */}
@@ -1793,7 +1789,7 @@ export default function SettingsPage() {
             })}
           </div>
           <p className="text-xs text-gray-400 dark:text-gray-500 mt-3">
-            After saving, set <code className="bg-gray-100 dark:bg-gray-800 px-1 rounded">AI_PROVIDER=anthropic</code> (or <code className="bg-gray-100 dark:bg-gray-800 px-1 rounded">openai</code> / <code className="bg-gray-100 dark:bg-gray-800 px-1 rounded">gemini</code>) in your Vercel env vars to switch the active model.
+            You only need one key — every AI feature automatically uses whichever provider you connect (Claude, OpenAI or Gemini). Your own key is always used before any shared server key.
           </p>
         </div>
 
