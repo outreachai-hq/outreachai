@@ -250,10 +250,28 @@ class WaChatPersistenceService {
   async updateMessageAck(idOrUniqueId: string, ack: number) {
     const msg = await this.getMessage(idOrUniqueId)
     if (!msg) throw new Error('Message not found')
-    return prisma.wa_message.update({
+    const updated = await prisma.wa_message.update({
       where: { id: msg.id },
       data: { ack },
     })
+
+    if (ack >= 3 && msg.orgId) {
+      prisma.wa_org
+        .findUnique({ where: { id: msg.orgId }, select: { userId: true } })
+        .then((org) => {
+          if (!org?.userId) return
+          return import('@/lib/workflowEngine').then(({ runWorkflowsForEvent }) =>
+            runWorkflowsForEvent('whatsapp.message_read', org.userId!, {
+              messageId: updated.id,
+              chatId: updated.chatId,
+              phone: updated.chatId.replace(/@.+$/, ''),
+            }),
+          )
+        })
+        .catch(() => {})
+    }
+
+    return updated
   }
 
   async deleteMessage(idOrUniqueId: string) {

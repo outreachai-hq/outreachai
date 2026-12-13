@@ -128,6 +128,81 @@ document.addEventListener('DOMContentLoaded', () => {
     chrome.runtime.sendMessage({ type: 'STOP_LINKEDIN_AUTOPILOT' })
   })
 
+  // Auto-populate LinkedIn prospect name/phone if active tab is on LinkedIn
+  try {
+    chrome.tabs?.query?.({ active: true, currentWindow: true }, (tabs) => {
+      const tab = tabs?.[0]
+      if (!tab?.id || !tab.url?.includes('linkedin.com')) return
+      chrome.tabs.sendMessage(tab.id, { type: 'GET_LINKEDIN_PROSPECT_INFO' }, (info) => {
+        if (!info) return
+        if (info.phone && el('wa-phone-input') && !el('wa-phone-input').value) {
+          el('wa-phone-input').value = info.phone
+        }
+        if (info.firstName && el('wa-msg-input') && !el('wa-msg-input').value) {
+          el('wa-msg-input').value = `Hi ${info.firstName}! Saw your profile${info.company ? ` at ${info.company}` : ''} — open to a quick 15-min chat this week?`
+        }
+      })
+    })
+  } catch {}
+
+  el('wa-send-btn')?.addEventListener('click', async () => {
+    const phone = el('wa-phone-input')?.value?.trim() || ''
+    const message = el('wa-msg-input')?.value?.trim() || ''
+    const statusEl = el('wa-status-msg')
+    const btn = el('wa-send-btn')
+
+    if (!phone || !message) {
+      if (statusEl) {
+        statusEl.textContent = 'Enter recipient phone (with country code) and message.'
+        statusEl.style.color = '#dc2626'
+        statusEl.style.display = 'block'
+      }
+      return
+    }
+
+    chrome.storage.local.get(['dashToken', 'dashUrl'], async (store) => {
+      const base = (store.dashUrl || API_BASE).replace(/\/$/, '')
+      if (btn) { btn.disabled = true; btn.textContent = 'Sending…' }
+      try {
+        const res = await fetch(`${base}/api/extension/whatsapp`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(store.dashToken ? { Authorization: `Bearer ${store.dashToken}` } : {}),
+          },
+          body: JSON.stringify({ toPhone: phone, message }),
+        })
+        const json = await res.json().catch(() => ({}))
+        const payload = json?.data
+        if (res.ok && payload) {
+          if (!payload.ok && payload.waMeUrl) {
+            chrome.tabs?.create?.({ url: payload.waMeUrl })
+          }
+          if (el('wa-msg-input')) el('wa-msg-input').value = ''
+          if (statusEl) {
+            statusEl.textContent = payload.ok
+              ? '✅ Sent directly via connected WhatsApp!'
+              : '✅ Opened in WhatsApp & logged to Unified Inbox!'
+            statusEl.style.color = '#166534'
+            statusEl.style.display = 'block'
+          }
+        } else {
+          const digits = phone.replace(/\D/g, '')
+          if (digits.length >= 7) {
+            chrome.tabs?.create?.({ url: `https://wa.me/${digits}?text=${encodeURIComponent(message)}` })
+          }
+        }
+      } catch {
+        const digits = phone.replace(/\D/g, '')
+        if (digits.length >= 7) {
+          chrome.tabs?.create?.({ url: `https://wa.me/${digits}?text=${encodeURIComponent(message)}` })
+        }
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '💬 Send WhatsApp & Log Inbox' }
+      }
+    })
+  })
+
   el('save-btn')?.addEventListener('click', () => {
     const provider = el('ai-provider')?.value
     const key = el('ai-key')?.value.trim()

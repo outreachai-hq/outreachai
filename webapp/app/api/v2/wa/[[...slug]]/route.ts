@@ -582,6 +582,55 @@ async function handleRequest(
       return ok({ success: true })
     }
 
+    // ── Bulk Broadcasts & Anti-Ban Drip Queue ────────────────────────────────
+    if (route === '/api/broadcasts') {
+      const targetUserId = userId || org.userId
+      if (!targetUserId) return fail('User context required', 400)
+      const { waBroadcastService } = await import('@/lib/whatsapp/broadcastService')
+
+      if (method === 'GET') {
+        return ok(await waBroadcastService.listBroadcasts(targetUserId))
+      }
+      if (method === 'POST') {
+        const body = await req.json().catch(() => ({}))
+        if (!body.templateBody && !body.message) {
+          return fail('templateBody is required', 400)
+        }
+        const created = await waBroadcastService.createBroadcast({
+          userId: targetUserId,
+          name: String(body.name || 'WhatsApp Broadcast'),
+          templateBody: String(body.templateBody || body.message || ''),
+          leadListId: typeof body.leadListId === 'string' && body.leadListId ? body.leadListId : null,
+          manualPhones: Array.isArray(body.manualPhones) ? body.manualPhones : undefined,
+          dailyCap: body.dailyCap ? Number(body.dailyCap) : 50,
+          minJitterSec: body.minJitterSec ? Number(body.minJitterSec) : 20,
+          maxJitterSec: body.maxJitterSec ? Number(body.maxJitterSec) : 45,
+        })
+        return ok(created, 201, 'Broadcast created')
+      }
+    }
+
+    if (
+      method === 'POST' &&
+      slug[0] === 'api' &&
+      slug[1] === 'broadcasts' &&
+      slug[2] === 'recipient' &&
+      slug[3] &&
+      slug[4] === 'mark-sent'
+    ) {
+      const targetUserId = userId || org.userId
+      if (!targetUserId) return fail('User context required', 400)
+      const { waBroadcastService } = await import('@/lib/whatsapp/broadcastService')
+      return ok(await waBroadcastService.markRecipientSentViaWaMe(slug[3], targetUserId))
+    }
+
+    if (method === 'DELETE' && slug[0] === 'api' && slug[1] === 'broadcasts' && slug[2]) {
+      const targetUserId = userId || org.userId
+      if (!targetUserId) return fail('User context required', 400)
+      const { waBroadcastService } = await import('@/lib/whatsapp/broadcastService')
+      return ok(await waBroadcastService.deleteBroadcast(slug[2], targetUserId))
+    }
+
     // ── Analytics, Search, Stats, Team & SSE ─────────────────────────────────
     if (method === 'GET' && route === '/api/analytics') {
       return ok(await whatsappService.getAnalytics(orgId))

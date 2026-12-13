@@ -80,13 +80,23 @@ export default function MeetSlugPage() {
   const [step, setStep] = useState<Step>('pick')
   const [guestName, setGuestName] = useState('')
   const [guestEmail, setGuestEmail] = useState('')
+  const [guestPhone, setGuestPhone] = useState('')
   const [notes, setNotes] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const [confirmedBooking, setConfirmedBooking] = useState<{
     startAt: string
     guestName: string
+    guestPhone?: string | null
+    whatsappRemindersScheduled?: number
   } | null>(null)
+
+  // Pre-fill WhatsApp phone from ?phone= query param when coming from a WhatsApp link
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const p = new URLSearchParams(window.location.search).get('phone')
+    if (p) setGuestPhone(p)
+  }, [])
 
   // Load meeting page
   useEffect(() => {
@@ -147,6 +157,7 @@ export default function MeetSlugPage() {
           startAt: selectedSlot.startAt,
           guestName: guestName.trim(),
           guestEmail: guestEmail.trim(),
+          ...(guestPhone.trim() && { guestPhone: guestPhone.trim() }),
           notes: notes.trim() || undefined,
           ...(rToken && { r: rToken }),
         }),
@@ -389,6 +400,21 @@ export default function MeetSlugPage() {
               </div>
               <div>
                 <label className="block text-xs font-medium text-gray-600 mb-1">
+                  WhatsApp number{' '}
+                  <span className="font-normal text-emerald-600">
+                    (optional — get 24h &amp; 15m WhatsApp reminders)
+                  </span>
+                </label>
+                <input
+                  type="tel"
+                  placeholder="+91 98765 43210 or +1 415 555 2671"
+                  value={guestPhone}
+                  onChange={(e) => setGuestPhone(e.target.value)}
+                  className="w-full px-3 py-2.5 text-sm border border-gray-200 rounded-xl bg-white text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-600 mb-1">
                   Additional notes
                 </label>
                 <textarea
@@ -432,9 +458,14 @@ export default function MeetSlugPage() {
               {pageData.duration}-minute meeting with{' '}
               {pageData.ownerName ?? pageData.slug}
             </p>
-            <div className="bg-gray-50 rounded-xl px-4 py-3 mb-4 text-left">
+            <div className="bg-gray-50 rounded-xl px-4 py-3 mb-4 text-left space-y-1">
               <p className="text-xs text-gray-500">Confirmation sent to</p>
               <p className="text-sm font-medium text-gray-800">{guestEmail}</p>
+              {confirmedBooking.guestPhone && (
+                <p className="text-xs text-emerald-700 font-medium pt-1">
+                  WhatsApp reminders scheduled for +{confirmedBooking.guestPhone} (reply CONFIRM or RESCHEDULE anytime)
+                </p>
+              )}
             </div>
             <p className="text-xs text-gray-400">
               Need to cancel? Click the link in your confirmation email.

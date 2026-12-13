@@ -277,6 +277,20 @@ export async function mirrorWaMessageToUnifiedInbox(opts: {
         channel: 'whatsapp',
         leadId: matchedLead?.id ?? null,
       }).catch(() => {})
+
+      // Run autonomous Booked reply classification, $2.00 metering, meeting CONFIRM/RESCHEDULE & STOP opt-out
+      if (!opts.externalId?.startsWith('sim_in_') && opts.body?.trim()) {
+        import('@/lib/booked/whatsappReplyHandler')
+          .then(({ handleInboundWhatsAppMessage }) =>
+            handleInboundWhatsAppMessage({
+              userId,
+              fromPhone: peerDigits,
+              body: opts.body,
+              orgId: opts.orgId,
+            }),
+          )
+          .catch(() => {})
+      }
     }
   }
 }

@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Bot,
   CalendarClock,
@@ -8,6 +8,7 @@ import {
   ExternalLink,
   Flag,
   Loader2,
+  Megaphone,
   MessageCircle,
   Phone,
   Plus,
@@ -22,6 +23,7 @@ import {
   Webhook,
 } from 'lucide-react'
 import AppShell from '@/components/AppShell'
+import { useSnippetPicker } from '@/components/SnippetPicker'
 import { useToast } from '@/components/ToastProvider'
 
 interface WaPhone {
@@ -107,7 +109,50 @@ interface WaAnalytics {
   reply_rate_pct: number
 }
 
-type HubTab = 'chats' | 'phones' | 'scheduled' | 'ai' | 'ops'
+interface WaBroadcastItem {
+  id: string
+  name: string
+  status: string
+  dailyCap: number
+  minJitterSec: number
+  maxJitterSec: number
+  totalRecipients: number
+  sentCount: number
+  skippedCount: number
+  templateBody: string
+  createdAt: string
+  nextPending: {
+    id: string
+    phone: string
+    recipientName: string | null
+    company: string | null
+    renderedMessage: string
+    waMeUrl: string
+  } | null
+}
+
+interface LeadListOption {
+  id: string
+  name: string
+  leadCount: number
+}
+
+const STARTER_QUICK_REPLIES = [
+  {
+    slash: '/intro',
+    body: 'Hi {{firstName}}! Saw your work at {{company}} — open to a quick 15-min walkthrough this week?',
+  },
+  {
+    slash: '/booking',
+    body: 'Happy to connect! Grab any 20-min slot that suits you best here: https://outreachai.in/booked',
+  },
+  {
+    slash: '/followup',
+    body: 'Hi {{firstName}}, circling back briefly — should I hold a slot for Thursday afternoon or circle back next month?',
+  },
+]
+
+type HubTab = 'chats' | 'broadcasts' | 'phones' | 'scheduled' | 'ai' | 'ops'
 
 export default function WhatsAppHubPage() {
   const { toast } = useToast()
@@ -154,9 +199,35 @@ export default function WhatsAppHubPage() {
   const [newWebhookUrl, setNewWebhookUrl] = useState('')
   const [signingKey, setSigningKey] = useState<string | null>(null)
 
+  // Broadcasts & Anti-Ban Drip
+  const [broadcasts, setBroadcasts] = useState<WaBroadcastItem[]>([])
+  const [leadLists, setLeadLists] = useState<LeadListOption[]>([])
+  const [bcastName, setBcastName] = useState('Q1 Decision-Maker WhatsApp Drip')
+  const [bcastListId, setBcastListId] = useState('')
+  const [bcastManualCsv, setBcastManualCsv] = useState(
+    '919876543210, Elena, NordPay EU\n6591234567, Marcus, CloudLedger SG',
+  )
+  const [bcastDailyCap, setBcastDailyCap] = useState(50)
+  const [bcastTemplate, setBcastTemplate] = useState(
+    'Hi {{firstName}}! Quick note regarding {{company}} — open to a 15-min treasury automation walkthrough this week? (Reply STOP to opt out)',
+  )
+
+  const chatComposeRef = useRef<HTMLTextAreaElement | null>(null)
+  const bcastComposeRef = useRef<HTMLTextAreaElement | null>(null)
+  const chatSnippetPicker = useSnippetPicker({
+    textareaRef: chatComposeRef,
+    value: composeText,
+    onChange: setComposeText,
+  })
+  const bcastSnippetPicker = useSnippetPicker({
+    textareaRef: bcastComposeRef,
+    value: bcastTemplate,
+    onChange: setBcastTemplate,
+  })
+
   const loadHub = useCallback(async () => {
     try {
-      const [anRes, phRes, chRes, scRes, aiRes, kbRes, lbRes, tkRes, whRes, skRes] =
+      const [anRes, phRes, chRes, scRes, aiRes, kbRes, lbRes, tkRes, whRes, skRes, bcRes, llRes] =
         await Promise.all([
           fetch('/api/v2/wa/api/analytics'),
           fetch('/api/settings/whatsapp/phone'),
@@ -168,6 +239,8 @@ export default function WhatsAppHubPage() {
           fetch('/api/v2/wa/api/tickets'),
           fetch('/api/v2/wa/api/webhooks'),
           fetch('/api/v2/wa/api/webhooks/signing-key'),
+          fetch('/api/v2/wa/api/broadcasts'),
+          fetch('/api/lead-lists'),
         ])
 
       if (anRes.ok) {
@@ -217,6 +290,14 @@ export default function WhatsAppHubPage() {
       if (skRes.ok) {
         const j = await skRes.json()
         setSigningKey(j.data?.signing_key ?? null)
+      }
+      if (bcRes.ok) {
+        const j = await bcRes.json()
+        setBroadcasts(j.data ?? [])
+      }
+      if (llRes.ok) {
+        const j = await llRes.json()
+        if (Array.isArray(j)) setLeadLists(j)
       }
     } finally {
       setLoading(false)
@@ -486,6 +567,75 @@ export default function WhatsAppHubPage() {
     await loadHub()
   }
 
+  async function handleCreateBroadcast(e: React.FormEvent) {
+    e.preventDefault()
+    if (!bcastTemplate.trim()) return
+    setBusy('bcast_create')
+    try {
+      const manualPhones = bcastManualCsv
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const [phone = '', firstName = '', company = ''] = line.split(',').map((s) => s.trim())
+          return { phone, firstName: firstName || undefined, company: company || undefined }
+        })
+
+      const res = await fetch('/api/v2/wa/api/broadcasts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: bcastName,
+          leadListId: bcastListId || null,
+          manualPhones,
+          templateBody: bcastTemplate,
+          dailyCap: bcastDailyCap,
+          minJitterSec: 20,
+          maxJitterSec: 45,
+        }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json.success) {
+        toast({
+          title: 'Broadcast could not start',
+          description: json.message || 'Provide at least one valid phone number.',
+          variant: 'error',
+        })
+        return
+      }
+      toast({
+        title: 'WhatsApp Broadcast Queued!',
+        description: `Staggered ${json.data?.totalRecipients ?? 0} recipients with 20–45s anti-ban jitter (${bcastDailyCap}/day cap).`,
+        variant: 'success',
+      })
+      await loadHub()
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function handleLaunchNextBroadcastWaMe(b: WaBroadcastItem) {
+    if (!b.nextPending) return
+    setBusy(`bcast_next_${b.id}`)
+    try {
+      window.open(b.nextPending.waMeUrl, '_blank', 'noopener,noreferrer')
+      const res = await fetch(
+        `/api/v2/wa/api/broadcasts/recipient/${encodeURIComponent(b.nextPending.id)}/mark-sent`,
+        { method: 'POST' },
+      )
+      if (res.ok) {
+        toast({
+          title: `Sent to ${b.nextPending.recipientName || `+${b.nextPending.phone}`}!`,
+          description: 'Logged in Unified Inbox & advanced broadcast queue.',
+          variant: 'success',
+        })
+        await loadHub()
+      }
+    } finally {
+      setBusy(null)
+    }
+  }
+
   return (
     <AppShell>
       <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-6">
@@ -536,10 +686,11 @@ export default function WhatsAppHubPage() {
           ))}
         </div>
 
-        {/* 5 Clean Navigation Tabs */}
+        {/* 6 Clean Navigation Tabs */}
         <div className="flex flex-wrap gap-2 border-b border-gray-200 dark:border-gray-800 pb-3">
           {[
             { id: 'chats' as const, label: 'Chats & Instant Send', icon: Send },
+            { id: 'broadcasts' as const, label: 'Bulk Broadcasts & Drip', icon: Megaphone },
             { id: 'phones' as const, label: 'Connected Phones (QR)', icon: QrCode },
             { id: 'scheduled' as const, label: 'Scheduled Queue', icon: CalendarClock },
             { id: 'ai' as const, label: 'AI Auto-Responder & FAQs', icon: Bot },
@@ -678,27 +829,237 @@ export default function WhatsAppHubPage() {
                 </div>
               </div>
 
-              <form onSubmit={handleSmartSend} className="flex items-end gap-2 pt-3 border-t border-gray-100 dark:border-gray-800">
-                <textarea
-                  rows={2}
-                  value={composeText}
-                  onChange={(e) => setComposeText(e.target.value)}
-                  placeholder="Write a WhatsApp message… (sends automatically via connected QR phone, or opens pre-filled in WhatsApp Web)"
-                  className="flex-1 rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-950 px-3.5 py-2.5 text-xs"
+              <div className="pt-3 border-t border-gray-100 dark:border-gray-800 space-y-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-gray-400 font-medium">Quick /slash templates:</span>
+                  {STARTER_QUICK_REPLIES.map((q) => (
+                    <button
+                      key={q.slash}
+                      type="button"
+                      onClick={() =>
+                        setComposeText(
+                          q.body
+                            .replace(/\{\{firstName\}\}/g, 'there')
+                            .replace(/\{\{company\}\}/g, 'your team'),
+                        )
+                      }
+                      className="px-2 py-0.5 rounded-md text-[11px] font-mono bg-gray-100 hover:bg-emerald-50 text-gray-700 hover:text-emerald-800 border border-gray-200 cursor-pointer"
+                    >
+                      {q.slash}
+                    </button>
+                  ))}
+                </div>
+                <form onSubmit={handleSmartSend} className="relative flex items-end gap-2">
+                  {chatSnippetPicker.popover}
+                  <textarea
+                    ref={chatComposeRef}
+                    rows={2}
+                    value={composeText}
+                    onChange={(e) => setComposeText(e.target.value)}
+                    onKeyDown={chatSnippetPicker.handleKeyDown}
+                    placeholder="Write a WhatsApp message… (type / for saved snippets, or click a quick template above)"
+                    className="flex-1 rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-950 px-3.5 py-2.5 text-xs"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy === 'send'}
+                    className="inline-flex items-center gap-1.5 px-4 py-3 rounded-xl text-xs font-bold bg-[#25D366] hover:bg-[#1ebe5d] text-slate-950 transition cursor-pointer shrink-0"
+                  >
+                    {busy === 'send' ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Send className="w-4 h-4" />
+                    )}
+                    Send WhatsApp
+                  </button>
+                </form>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ─────────── TAB 2: BULK BROADCASTS & ANTI-BAN DRIP ─────────── */}
+        {tab === 'broadcasts' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <form
+              onSubmit={handleCreateBroadcast}
+              className="lg:col-span-5 rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-3.5"
+            >
+              <div>
+                <h2 className="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                  <Megaphone className="w-4 h-4 text-[#25D366]" />
+                  Launch Anti-Ban WhatsApp Broadcast
+                </h2>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Staggers messages with 20–45s human jitter, enforces per-phone daily caps, and auto-suppresses <code className="font-mono">STOP</code> replies.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
+                  Campaign Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={bcastName}
+                  onChange={(e) => setBcastName(e.target.value)}
+                  className="w-full rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2 text-xs"
                 />
-                <button
-                  type="submit"
-                  disabled={busy === 'send'}
-                  className="inline-flex items-center gap-1.5 px-4 py-3 rounded-xl text-xs font-bold bg-[#25D366] hover:bg-[#1ebe5d] text-slate-950 transition cursor-pointer shrink-0"
-                >
-                  {busy === 'send' ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Send className="w-4 h-4" />
-                  )}
-                  Send WhatsApp
-                </button>
-              </form>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
+                    Import Lead List (optional)
+                  </label>
+                  <select
+                    value={bcastListId}
+                    onChange={(e) => setBcastListId(e.target.value)}
+                    className="w-full rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-950 px-2.5 py-2 text-xs"
+                  >
+                    <option value="">Manual list below</option>
+                    {leadLists.map((l) => (
+                      <option key={l.id} value={l.id}>
+                        {l.name} ({l.leadCount})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
+                    Daily Cap (Anti-Ban)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={500}
+                    value={bcastDailyCap}
+                    onChange={(e) => setBcastDailyCap(Number(e.target.value || 50))}
+                    className="w-full rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
+                  Recipients (<code className="font-mono">phone, firstName, company</code> — one per line)
+                </label>
+                <textarea
+                  rows={3}
+                  value={bcastManualCsv}
+                  onChange={(e) => setBcastManualCsv(e.target.value)}
+                  placeholder="919876543210, Elena, NordPay EU"
+                  className="w-full rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2 text-xs font-mono"
+                />
+              </div>
+
+              <div className="relative space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <label className="text-xs font-semibold text-gray-600 dark:text-gray-300">
+                    Message Template (<code className="font-mono">{'{{firstName}}'}</code>, <code className="font-mono">{'{{company}}'}</code>)
+                  </label>
+                  <div className="flex gap-1">
+                    {STARTER_QUICK_REPLIES.map((q) => (
+                      <button
+                        key={q.slash}
+                        type="button"
+                        onClick={() => setBcastTemplate(q.body)}
+                        className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-gray-100 hover:bg-emerald-50 text-gray-700 border border-gray-200 cursor-pointer"
+                      >
+                        {q.slash}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {bcastSnippetPicker.popover}
+                <textarea
+                  ref={bcastComposeRef}
+                  rows={3}
+                  required
+                  value={bcastTemplate}
+                  onChange={(e) => setBcastTemplate(e.target.value)}
+                  onKeyDown={bcastSnippetPicker.handleKeyDown}
+                  className="w-full rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2 text-xs"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={busy === 'bcast_create'}
+                className="w-full py-2.5 rounded-xl text-xs font-bold bg-[#25D366] hover:bg-[#1ebe5d] text-slate-950 cursor-pointer"
+              >
+                {busy === 'bcast_create' ? 'Queueing Broadcast…' : 'Queue Anti-Ban Broadcast'}
+              </button>
+            </form>
+
+            <div className="lg:col-span-7 rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-bold text-gray-900 dark:text-white">
+                  Active &amp; Completed Broadcasts ({broadcasts.length})
+                </h2>
+                <span className="text-[11px] text-gray-500">
+                  Auto-drips via QR socket · 1-Click Sequential Queue on Web
+                </span>
+              </div>
+
+              {broadcasts.length === 0 ? (
+                <p className="text-xs text-gray-500 py-10 text-center">
+                  No broadcasts yet — launch your first anti-ban campaign on the left!
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {broadcasts.map((b) => (
+                    <div
+                      key={b.id}
+                      className="rounded-xl border border-gray-200 dark:border-gray-800 p-4 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <div className="text-sm font-bold text-gray-900 dark:text-white">
+                            {b.name}
+                          </div>
+                          <div className="text-[11px] text-gray-500">
+                            Sent {b.sentCount} / {b.totalRecipients} · Cap {b.dailyCap}/day · {b.minJitterSec}–{b.maxJitterSec}s jitter
+                          </div>
+                        </div>
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                            b.status === 'completed'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-indigo-100 text-indigo-800'
+                          }`}
+                        >
+                          {b.status}
+                        </span>
+                      </div>
+
+                      {b.nextPending && (
+                        <div className="rounded-lg bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 p-3 flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-bold text-gray-900 dark:text-white truncate">
+                              Next up: {b.nextPending.recipientName || `+${b.nextPending.phone}`}
+                              {b.nextPending.company ? ` · ${b.nextPending.company}` : ''}
+                            </div>
+                            <p className="text-[11px] text-gray-600 dark:text-gray-300 truncate mt-0.5">
+                              {b.nextPending.renderedMessage}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={busy === `bcast_next_${b.id}`}
+                            onClick={() => void handleLaunchNextBroadcastWaMe(b)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-[#25D366] hover:bg-[#1ebe5d] text-slate-950 cursor-pointer shrink-0"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            Send Next in WhatsApp Web →
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}

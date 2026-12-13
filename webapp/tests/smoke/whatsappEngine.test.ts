@@ -11,6 +11,8 @@ import { GET as getWaRoute, POST as postWaRoute } from '@/app/api/v2/wa/[[...slu
 import { POST as postWaPersistence } from '@/app/api/wa-persistence/[[...slug]]/route'
 import { GET as getWaSettings } from '@/app/api/settings/whatsapp/route'
 import { GET as getWaCronTick } from '@/app/api/cron/whatsapp-tick/route'
+import { GET as getMcpInfo } from '@/app/api/mcp/route'
+import { handleInboundWhatsAppMessage } from '@/lib/booked/whatsappReplyHandler'
 import { POST as postBookedBlast } from '@/app/api/booked/blast/route'
 
 describe('WhatsApp Baileys Engine, /api/v2/wa Gateway & Booked WhatsApp Outreach', () => {
@@ -235,5 +237,29 @@ describe('WhatsApp Baileys Engine, /api/v2/wa Gateway & Booked WhatsApp Outreach
     expect(cronRes.status).toBe(200)
     const cronJson = await cronRes.json()
     expect(cronJson.ok).toBe(true)
+  })
+
+  it('registers WhatsApp MCP tools and handles STOP opt-out + meeting CONFIRM replies in whatsappReplyHandler', async () => {
+    const mcpRes = await getMcpInfo()
+    expect(mcpRes.status).toBe(200)
+    const mcpJson = await mcpRes.json()
+    expect(mcpJson.tools).toEqual(
+      expect.arrayContaining([
+        'list_whatsapp_chats',
+        'search_whatsapp_messages',
+        'send_whatsapp_message',
+        'schedule_whatsapp_followup',
+      ]),
+    )
+
+    // STOP opt-out suppresses lead and skips pending broadcast recipients
+    const stopRes = await handleInboundWhatsAppMessage({
+      userId: 'user_test_123',
+      fromPhone: '+91 98765 43210',
+      body: 'STOP please',
+    })
+    expect(stopRes.handledKind).toBe('opt_out')
+    expect(prisma.lead.updateMany).toHaveBeenCalled()
+    expect(prisma.wa_broadcast_recipient.updateMany).toHaveBeenCalled()
   })
 })

@@ -81,6 +81,14 @@ async function handleCron(req: NextRequest) {
     }
   }
 
+  // 3. Drip-send due anti-ban Broadcast recipients
+  const { waBroadcastService } = await import('@/lib/whatsapp/broadcastService')
+  const broadcastResult = await waBroadcastService.processDueRecipients(20).catch(() => ({
+    processed: 0,
+    sent: 0,
+    deferred: 0,
+  }))
+
   return NextResponse.json({
     ok: true,
     scheduledProcessed: dueScheduled.length,
@@ -88,6 +96,7 @@ async function handleCron(req: NextRequest) {
     scheduledFailed,
     webhookRetriesProcessed: dueRetries.length,
     webhooksDelivered,
+    broadcasts: broadcastResult,
   })
 }
 

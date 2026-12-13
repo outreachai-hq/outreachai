@@ -518,4 +518,197 @@ test.describe('WhatsApp Messaging Hub & Booked WhatsApp Outreach (/whatsapp & /b
 
     await health.assertHealthy('/settings')
   })
+
+  test('10. Tab 6 (Bulk Broadcasts & Drip): inserts /slash quick template, queues anti-ban broadcast & steps sequential queue', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.addInitScript(() => {
+      ;(window as unknown as { __bcastOpens: string[] }).__bcastOpens = []
+      window.open = ((url?: string | URL) => {
+        ;(window as unknown as { __bcastOpens: string[] }).__bcastOpens.push(String(url ?? ''))
+        return null
+      }) as typeof window.open
+    })
+
+    const health = trackPageHealth(page)
+    await ensureSessionOrJudgeSandbox(page)
+
+    const res = await page.goto('/whatsapp')
+    await dismissTourIfPresent(page)
+    await health.assertHealthy('/whatsapp', res)
+
+    await page.getByRole('button', { name: /bulk broadcasts & drip/i }).click()
+    await expect(
+      page.getByRole('heading', { name: /launch anti-ban whatsapp broadcast/i }),
+    ).toBeVisible()
+
+    // Click /intro quick-reply chip to populate merge-variable template
+    await page.getByRole('button', { name: '/intro' }).click()
+
+    await page.getByRole('button', { name: /queue anti-ban broadcast/i }).click()
+    await expect(page.getByText(/whatsapp broadcast queued/i)).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByText(/q1 decision-maker whatsapp drip/i).first()).toBeVisible()
+
+    await maybeSaveScreenshot(page, '09-whatsapp-hub-bulk-broadcasts-and-drip.png')
+
+    // Step 1-Click Sequential Queue for first recipient
+    const nextBtn = page.getByRole('button', { name: /send next in whatsapp web/i }).first()
+    await expect(nextBtn).toBeVisible()
+    await nextBtn.click()
+    await expect(page.getByText(/logged in unified inbox/i)).toBeVisible({ timeout: 15_000 })
+
+    const opened = await page.evaluate(
+      () => (window as unknown as { __bcastOpens: string[] }).__bcastOpens,
+    )
+    expect(opened.length).toBeGreaterThan(0)
+    expect(opened[0]).toContain('https://wa.me/')
+    await health.assertHealthy('/whatsapp')
+  })
+
+  test('11. Autonomous Booked WhatsApp Reply Loop (/booked): classifies inbound WhatsApp reply & meters $2.00 Stripe outcome', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const health = trackPageHealth(page)
+    await ensureSessionOrJudgeSandbox(page)
+
+    const res = await page.goto('/booked')
+    await dismissTourIfPresent(page)
+    await health.assertHealthy('/booked', res)
+
+    await expect(page.getByText(/elena|marcus|priya/i).first()).toBeVisible({ timeout: 20_000 })
+
+    const simBtn = page.getByRole('button', { name: /wa reply \(\$2\)/i })
+    if ((await simBtn.count()) === 0) {
+      const unlockBtn = page.getByRole('button', { name: /unlock \(\$1\.50\)/i }).first()
+      await expect(unlockBtn).toBeVisible({ timeout: 15_000 })
+      await unlockBtn.click()
+    }
+
+    await expect(simBtn.first()).toBeVisible({ timeout: 20_000 })
+    await simBtn.first().click()
+
+    await expect(
+      page.getByText(/autonomous whatsapp reply loop executed|classified inbound whatsapp/i).first(),
+    ).toBeVisible({ timeout: 20_000 })
+
+    await maybeSaveScreenshot(page, '10-booked-autonomous-whatsapp-reply-loop.png')
+    await health.assertHealthy('/booked')
+  })
+
+  test('12. Public Meeting Page (/meet/[slug]): auto-fills WhatsApp number & schedules 24h + 15m WhatsApp reminders', async ({
+    page,
+    request,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const health = trackPageHealth(page)
+    await ensureSessionOrJudgeSandbox(page)
+
+    // Discover active meeting page slug for the demo workspace
+    let mpRes = await request.get('/api/meetings/page')
+    let mpJson = await mpRes.json().catch(() => ({}))
+    if (!mpJson?.page?.slug) {
+      mpRes = await request.post('/api/meetings/ensure')
+      mpJson = await mpRes.json().catch(() => ({}))
+    }
+    const slug: string = mpJson?.page?.slug || mpJson?.slug
+    expect(slug).toBeTruthy()
+
+    const res = await page.goto(`/meet/${slug}?phone=919876543210`)
+    await expect(page.getByText(/-minute meeting/i)).toBeVisible({ timeout: 15_000 })
+    await health.assertHealthy(`/meet/${slug}`, res)
+
+    // Pick first available future date button in the calendar grid
+    const enabledDayBtns = page.locator('.grid.grid-cols-7 button:not([disabled])')
+    const dayCount = await enabledDayBtns.count()
+    let pickedSlot = false
+    for (let i = 0; i < dayCount && !pickedSlot; i++) {
+      await enabledDayBtns.nth(i).click()
+      await page.waitForTimeout(400)
+      const slotBtns = page.locator('.grid.grid-cols-3 button')
+      if ((await slotBtns.count()) > 0) {
+        await slotBtns.first().click()
+        pickedSlot = true
+      }
+    }
+
+    if (!pickedSlot) {
+      // Advance to next month if current month has no remaining weekdays
+      await page.locator('button').nth(1).click()
+      await page.waitForTimeout(300)
+      const nextMonthDays = page.locator('.grid.grid-cols-7 button:not([disabled])')
+      await nextMonthDays.first().click()
+      const slotBtns = page.locator('.grid.grid-cols-3 button')
+      await expect(slotBtns.first()).toBeVisible({ timeout: 10_000 })
+      await slotBtns.first().click()
+    }
+
+    // Verify WhatsApp reminder input was pre-filled from ?phone=919876543210
+    const waInput = page.getByPlaceholder(/\+91 98765 43210/i)
+    await expect(waInput).toBeVisible()
+    await expect(waInput).toHaveValue('919876543210')
+
+    await page.getByPlaceholder(/akhilesh chauhan/i).fill('Ananya Sharma')
+    await page.getByPlaceholder('you@example.com').fill(`ananya.${Date.now()}@finstack.io`)
+    await page.getByRole('button', { name: /confirm booking/i }).click()
+
+    await expect(page.getByText(/you're booked/i)).toBeVisible({ timeout: 15_000 })
+    await expect(
+      page.getByText(/whatsapp reminders scheduled for \+919876543210/i),
+    ).toBeVisible()
+
+    await maybeSaveScreenshot(page, '11-meet-booking-whatsapp-reminders.png')
+    await health.assertHealthy(`/meet/${slug}`)
+  })
+
+  test('13. Workflows (/workflows/new), MCP Tools (/api/mcp) & Chrome Extension Popup WhatsApp Quick-Send', async ({
+    page,
+    request,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const health = trackPageHealth(page)
+    await ensureSessionOrJudgeSandbox(page)
+
+    // 1. Verify /api/mcp advertises all 4 native WhatsApp MCP tools
+    const mcpRes = await request.get('/api/mcp')
+    expect(mcpRes.status()).toBe(200)
+    const mcpJson = await mcpRes.json()
+    expect(mcpJson.tools).toEqual(
+      expect.arrayContaining([
+        'list_whatsapp_chats',
+        'search_whatsapp_messages',
+        'send_whatsapp_message',
+        'schedule_whatsapp_followup',
+      ]),
+    )
+
+    // 2. Verify /workflows/new offers WhatsApp triggers & WhatsApp actions
+    const wfRes = await page.goto('/workflows/new?trigger=whatsapp.reply_received')
+    await dismissTourIfPresent(page)
+    await health.assertHealthy('/workflows/new', wfRes)
+
+    await expect(page.locator('body')).toContainText(/whatsapp reply received/i)
+
+    // Add an action and select Send WhatsApp message if action selector is visible
+    const addActionBtn = page.getByRole('button', { name: /add action/i })
+    if (await addActionBtn.isVisible().catch(() => false)) {
+      await addActionBtn.click()
+      const selects = page.locator('select')
+      const lastSelect = selects.last()
+      if (await lastSelect.isVisible().catch(() => false)) {
+        await lastSelect.selectOption('whatsapp.send_message').catch(() => {})
+      }
+    }
+
+    await maybeSaveScreenshot(page, '12-workflows-whatsapp-triggers-and-actions.png')
+
+    // 3. Verify Chrome Extension popup.html includes 1-Click WhatsApp Quick Composer
+    const popupPath = path.resolve(__dirname, '../../../../extension/popup.html')
+    const popupHtml = fs.readFileSync(popupPath, 'utf8')
+    expect(popupHtml).toContain('id="wa-quick-card"')
+    expect(popupHtml).toContain('id="wa-phone-input"')
+    expect(popupHtml).toContain('id="wa-msg-input"')
+    expect(popupHtml).toContain('id="wa-send-btn"')
+  })
 })

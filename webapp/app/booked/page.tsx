@@ -348,6 +348,41 @@ export default function BookedPage() {
     }
   }
 
+  async function handleSimulateWhatsAppReply(run: AgentRunSummary) {
+    setBusyAction(`wa_sim_${run.id}`)
+    setError(null)
+    try {
+      const res = await fetch('/api/booked/simulate-whatsapp-reply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          runId: run.id,
+          replyText: `Hi! Yes, very interested in exploring this for ${run.lead.company || 'our team'} — send over your calendar link for Tuesday!`,
+        }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json.ok) {
+        const errMsg = json.error || 'Could not process WhatsApp reply'
+        setError(errMsg)
+        toast({ title: 'WhatsApp reply error', description: errMsg, variant: 'error' })
+        return
+      }
+      const metered = json.meteredOutcome
+        ? ` · $${((json.meteredOutcome.amountCents ?? 200) / 100).toFixed(2)} positive_reply metered via Stripe!`
+        : ''
+      const msg = `Classified inbound WhatsApp from ${run.lead.firstName} as "${json.classification}"${metered}`
+      setActionMsg(msg)
+      toast({
+        title: 'Autonomous WhatsApp Reply Loop Executed!',
+        description: msg,
+        variant: 'success',
+      })
+      await refreshAll()
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
   async function handleUnlockContact(run: AgentRunSummary) {
     setBusyAction(`unlock_${run.id}`)
     setError(null)
@@ -1055,20 +1090,36 @@ export default function BookedPage() {
                             </button>
                           )}
                           {!r.contactEscrowed && r.currentStep !== 'meeting_verified' && (
-                            <button
-                              type="button"
-                              disabled={busyAction !== null}
-                              onClick={() => void handleSendWhatsApp(r)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-[#25D366]/15 hover:bg-[#25D366]/25 text-[#128C7E] dark:text-[#25D366] border border-[#25D366]/40 disabled:opacity-50 transition-colors cursor-pointer"
-                              title="Send personalized WhatsApp message (via connected WhatsApp phone or 1-click WhatsApp Web)"
-                            >
-                              {busyAction === `wa_${r.id}` ? (
-                                <Loader2 className="w-3 h-3 animate-spin" />
-                              ) : (
-                                <MessageCircle className="w-3 h-3" />
-                              )}
-                              WhatsApp
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                disabled={busyAction !== null}
+                                onClick={() => void handleSendWhatsApp(r)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-[#25D366]/15 hover:bg-[#25D366]/25 text-[#128C7E] dark:text-[#25D366] border border-[#25D366]/40 disabled:opacity-50 transition-colors cursor-pointer"
+                                title="Send personalized WhatsApp message (via connected WhatsApp phone or 1-click WhatsApp Web)"
+                              >
+                                {busyAction === `wa_${r.id}` ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <MessageCircle className="w-3 h-3" />
+                                )}
+                                WhatsApp
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyAction !== null}
+                                onClick={() => void handleSimulateWhatsAppReply(r)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800 disabled:opacity-50 transition-colors cursor-pointer"
+                                title="Simulate inbound prospect WhatsApp reply → AI classification → $2.00 Stripe meter → booking link reply"
+                              >
+                                {busyAction === `wa_sim_${r.id}` ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Sparkles className="w-3 h-3" />
+                                )}
+                                WA Reply ($2)
+                              </button>
+                            </>
                           )}
                           {r.lead.linkedinUrl && (
                             <button
