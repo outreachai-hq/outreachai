@@ -56,15 +56,25 @@ function LoginForm() {
           <p className="text-sm text-gray-500 mb-3">Sign in to your account to continue</p>
 
           {/* Public demo hint — shown while the product is in open testing. */}
-          <div className="mb-5 px-3 py-2 rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-100 dark:border-blue-900/60">
+          <div className="mb-5 px-3 py-2.5 rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-100 dark:border-blue-900/60 space-y-1.5">
             <p className="text-[11px] text-blue-700 dark:text-blue-200 leading-snug">
               <span className="font-semibold">Want to look around first?</span>{' '}
               Use{' '}
-              <code className="font-mono text-[11px] bg-white dark:bg-gray-900 px-1 py-0.5 rounded">akhilesh@demo.com</code>
+              <code className="font-mono text-[11px] bg-white dark:bg-gray-900 px-1 py-0.5 rounded">demo@booked.agent</code>
               {' / '}
-              <code className="font-mono text-[11px] bg-white dark:bg-gray-900 px-1 py-0.5 rounded">password123</code>
-              {' '}to explore the demo workspace.
+              <code className="font-mono text-[11px] bg-white dark:bg-gray-900 px-1 py-0.5 rounded">BookedDemo123!</code>
+              {' '}(or <code className="font-mono text-[11px] bg-white dark:bg-gray-900 px-1 py-0.5 rounded">akhilesh@demo.com</code> / <code className="font-mono text-[11px] bg-white dark:bg-gray-900 px-1 py-0.5 rounded">password123</code>).
             </p>
+            <button
+              type="button"
+              onClick={() => {
+                setEmail('demo@booked.agent')
+                setPassword('BookedDemo123!')
+              }}
+              className="text-[11px] font-semibold text-blue-700 dark:text-blue-300 underline cursor-pointer"
+            >
+              Auto-fill Hackathon Judge Demo Credentials →
+            </button>
           </div>
 
           <OAuthButtons callbackUrl={redirectTarget} dividerText="or sign in with email" />
