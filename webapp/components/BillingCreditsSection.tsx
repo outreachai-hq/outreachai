@@ -3,23 +3,29 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useSession } from 'next-auth/react'
 import {
+  Activity,
   AlertCircle,
   AlertTriangle,
   CalendarCheck,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   CreditCard,
   ExternalLink,
+  FileSpreadsheet,
   Globe2,
   Loader2,
   MessageSquare,
+  PanelRightOpen,
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  TrendingUp,
   Users,
 } from 'lucide-react'
 import { cn } from '@/lib/cn'
+import { EmbeddedCheckoutDrawer } from './EmbeddedCheckoutDrawer'
 
 interface LedgerEntry {
   id: string
@@ -59,8 +65,58 @@ interface BillingState {
   hasProSubscription?: boolean
   stripeConfigured: boolean
   stripeTestMode?: boolean
+  stripePublishableKey?: string | null
   ledger: LedgerEntry[]
   outcomes: OutcomeEntry[]
+}
+
+interface LiveControlPlanePreview {
+  stripeConnected: boolean
+  stripeTestMode: boolean
+  customerId: string | null
+  creditSummary: {
+    stripeAvailableCents: number
+    stripeLedgerCents: number
+    localWalletCents: number
+    inSync: boolean
+  } | null
+  upcomingInvoice: {
+    subtotalCents: number
+    creditAppliedCents: number
+    amountDueCents: number
+    currency: string
+    periodEndUnix: number | null
+    lines: Array<{ description: string; quantity: number; amountCents: number }>
+  } | null
+  proUpgradePreview: {
+    amountDueCents: number
+    currency: string
+  } | null
+  meterSummaries: {
+    lead_researched: number
+    positive_reply: number
+    meeting_verified: number
+  }
+  unitEconomics: {
+    outcomesBilledCents: number
+    estimatedAiComputeCents: number
+    grossMarginPercent: number
+  }
+}
+
+interface SimulatedClockInvoice {
+  clockId: string
+  customerId: string
+  creditGrantId: string
+  invoiceId: string
+  invoiceNumber: string | null
+  status: string | null
+  subtotalCents: number
+  creditAppliedCents: number
+  amountPaidCents: number
+  hostedInvoiceUrl: string | null
+  invoicePdf: string | null
+  lines: Array<{ description: string; quantity: number; amountCents: number }>
 }
 
 const CREDIT_PLANS = [
@@ -124,10 +180,19 @@ export function BillingCreditsSection({
 } = {}) {
   const { update: updateSession } = useSession()
   const [data, setData] = useState<BillingState | null>(null)
+  const [inspector, setInspector] = useState<LiveControlPlanePreview | null>(null)
+  const [simLoading, setSimLoading] = useState(false)
+  const [simResult, setSimResult] = useState<SimulatedClockInvoice | null>(null)
   const [loading, setLoading] = useState(true)
   const [checkoutPack, setCheckoutPack] = useState<number | null>(null)
   const [proLoading, setProLoading] = useState(false)
   const [proCurrency, setProCurrency] = useState<string>('usd')
+  const [useEmbedded, setUseEmbedded] = useState(true)
+  const [embeddedSession, setEmbeddedSession] = useState<{
+    clientSecret: string
+    sessionId: string
+    title: string
+  } | null>(null)
   const [portalLoading, setPortalLoading] = useState(false)
   const [refundingId, setRefundingId] = useState<string | null>(null)
   const [copiedCard, setCopiedCard] = useState(false)
@@ -136,7 +201,10 @@ export function BillingCreditsSection({
 
   const refreshBalance = useCallback(async () => {
     try {
-      const res = await fetch('/api/billing/balance')
+      const [res, prevRes] = await Promise.all([
+        fetch('/api/billing/balance'),
+        fetch('/api/stripe/preview').catch(() => null),
+      ])
       if (!res.ok) {
         const err = await res.json().catch(() => ({}))
         setError(err.error || 'Could not load billing balance.')
@@ -144,6 +212,10 @@ export function BillingCreditsSection({
       }
       const json: BillingState = await res.json()
       setData(json)
+      if (prevRes && prevRes.ok) {
+        const pJson = (await prevRes.json().catch(() => null)) as LiveControlPlanePreview | null
+        if (pJson) setInspector(pJson)
+      }
       setError(null)
     } catch {
       setError('Network error loading billing details.')
@@ -161,7 +233,6 @@ export function BillingCreditsSection({
       const billingParam = params?.get('billing') ?? null
       const sessionId = params?.get('session_id') ?? null
 
-      // Instant verification on return from Stripe Checkout — works without waiting for webhooks!
       if ((billingParam === 'success' || billingParam === 'pro_activated') && sessionId) {
         try {
           const vRes = await fetch('/api/stripe/verify-session', {
@@ -201,13 +272,20 @@ export function BillingCreditsSection({
       }
 
       try {
-        const r = await fetch('/api/billing/balance')
+        const [r, pr] = await Promise.all([
+          fetch('/api/billing/balance'),
+          fetch('/api/stripe/preview').catch(() => null),
+        ])
         if (!r.ok) {
           const err = await r.json().catch(() => ({}))
           throw new Error(err.error || 'Failed to load billing')
         }
         const json = (await r.json()) as BillingState
         if (active) setData(json)
+        if (pr && pr.ok) {
+          const pJson = (await pr.json().catch(() => null)) as LiveControlPlanePreview | null
+          if (active && pJson) setInspector(pJson)
+        }
       } catch (err) {
         if (active) setError(err instanceof Error ? err.message : 'Failed to load billing')
       } finally {
@@ -221,6 +299,35 @@ export function BillingCreditsSection({
     }
   }, [updateSession])
 
+  const publishableKey = data?.stripePublishableKey ?? null
+  const canEmbed = Boolean(publishableKey && useEmbedded)
+
+  const handleEmbeddedCompleted = useCallback(
+    async (completedSessionId: string) => {
+      setEmbeddedSession(null)
+      try {
+        const vRes = await fetch('/api/stripe/verify-session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId: completedSessionId }),
+        })
+        const vJson = await vRes.json().catch(() => ({}))
+        if (vRes.ok && vJson.verified) {
+          setNotice(
+            vJson.kind === 'booked_pro_subscription'
+              ? 'Booked Pro activated via Embedded Checkout! Stripe Entitlements are now live.'
+              : `Added ${formatUsd(vJson.amountCents)} to your wallet via Embedded Checkout!`,
+          )
+          updateSession().catch(() => {})
+        }
+      } catch {
+        // non-fatal
+      }
+      await refreshBalance()
+    },
+    [refreshBalance, updateSession],
+  )
+
   async function handleTopUp(packCents: number) {
     setCheckoutPack(packCents)
     setError(null)
@@ -229,11 +336,28 @@ export function BillingCreditsSection({
       const res = await fetch('/api/stripe/checkout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind: 'booked_credit_topup', packCents, returnPath }),
+        body: JSON.stringify({
+          kind: 'booked_credit_topup',
+          packCents,
+          returnPath,
+          embedded: canEmbed,
+        }),
       })
       const json = await res.json().catch(() => ({}))
-      if (!res.ok || !json.url) {
+      if (!res.ok) {
         setError(json.error || 'Could not start Stripe checkout.')
+        return
+      }
+      if (canEmbed && json.clientSecret && json.sessionId) {
+        setEmbeddedSession({
+          clientSecret: json.clientSecret,
+          sessionId: json.sessionId,
+          title: `Top Up $${(packCents / 100).toFixed(0)} Prepaid Agent Credits`,
+        })
+        return
+      }
+      if (!json.url) {
+        setError('Could not start Stripe checkout.')
         return
       }
       window.location.assign(json.url)
@@ -252,11 +376,28 @@ export function BillingCreditsSection({
       const res = await fetch('/api/stripe/checkout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind: 'pro_subscription', currency: proCurrency, returnPath }),
+        body: JSON.stringify({
+          kind: 'pro_subscription',
+          currency: proCurrency,
+          returnPath,
+          embedded: canEmbed,
+        }),
       })
       const json = await res.json().catch(() => ({}))
-      if (!res.ok || !json.url) {
+      if (!res.ok) {
         setError(json.error || 'Could not start Booked Pro checkout.')
+        return
+      }
+      if (canEmbed && json.clientSecret && json.sessionId) {
+        setEmbeddedSession({
+          clientSecret: json.clientSecret,
+          sessionId: json.sessionId,
+          title: `Subscribe to Booked Pro (${proCurrency.toUpperCase()})`,
+        })
+        return
+      }
+      if (!json.url) {
+        setError('Could not start Booked Pro checkout.')
         return
       }
       window.location.assign(json.url)
@@ -264,6 +405,36 @@ export function BillingCreditsSection({
       setError('Network error starting Booked Pro checkout.')
     } finally {
       setProLoading(false)
+    }
+  }
+
+  async function handleSimulateTestClock() {
+    setSimLoading(true)
+    setError(null)
+    try {
+      const res = await fetch('/api/stripe/simulate-clock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          leadsCount: 1250,
+          repliesCount: 22,
+          meetingsCount: 4,
+          prepaidCreditCents: 10000,
+        }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setError(json.error || 'Could not run 30-day Stripe Test Clock simulation.')
+        return
+      }
+      setSimResult(json as SimulatedClockInvoice)
+      setNotice(
+        `30-Day Test Clock completed! Stripe generated itemized invoice ${json.invoiceNumber || json.invoiceId} ($${(json.subtotalCents / 100).toFixed(2)} outcomes - $${(json.creditAppliedCents / 100).toFixed(2)} credit grant = $${(json.amountPaidCents / 100).toFixed(2)} paid).`,
+      )
+    } catch {
+      setError('Network error running Stripe Test Clock simulation.')
+    } finally {
+      setSimLoading(false)
     }
   }
 
@@ -335,6 +506,18 @@ export function BillingCreditsSection({
         hidden && 'hidden',
       )}
     >
+      {publishableKey && (
+        <EmbeddedCheckoutDrawer
+          open={Boolean(embeddedSession)}
+          publishableKey={publishableKey}
+          clientSecret={embeddedSession?.clientSecret ?? null}
+          sessionId={embeddedSession?.sessionId ?? null}
+          title={embeddedSession?.title ?? 'Stripe Checkout'}
+          onClose={() => setEmbeddedSession(null)}
+          onCompleted={(sid) => void handleEmbeddedCompleted(sid)}
+        />
+      )}
+
       {/* Top Wallet Summary Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-gray-100 dark:border-gray-800">
         <div className="flex items-start sm:items-center gap-3.5">
@@ -366,6 +549,22 @@ export function BillingCreditsSection({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {publishableKey && (
+            <button
+              type="button"
+              onClick={() => setUseEmbedded((v) => !v)}
+              className={cn(
+                'inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors',
+                useEmbedded
+                  ? 'border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300'
+                  : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300',
+              )}
+              title="Toggle between In-App Stripe Embedded Checkout drawer and Hosted Checkout page"
+            >
+              <PanelRightOpen className="w-3.5 h-3.5" />
+              {useEmbedded ? 'Embedded Checkout: ON' : 'Hosted Checkout'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void refreshBalance()}
@@ -470,7 +669,7 @@ export function BillingCreditsSection({
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <h3 className="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-1.5">
             <Sparkles className="w-4 h-4 text-blue-600" />
-            Choose a Prepaid Credit Pack (Instant Stripe Checkout)
+            Choose a Prepaid Credit Pack ({canEmbed ? 'In-App Embedded Checkout' : 'Instant Stripe Checkout'})
           </h3>
           <span className="text-xs text-gray-500 dark:text-gray-400">
             Applied automatically against monthly metered outcome invoices
@@ -631,6 +830,147 @@ export function BillingCreditsSection({
           </div>
         )}
       </div>
+
+      {/* Live Stripe Control Plane Inspector + 1-Click 30-Day Test Clock Time-Travel Demo */}
+      {data?.stripeConfigured && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <Activity className="w-4 h-4 text-emerald-600 mt-0.5 flex-shrink-0" />
+              <div>
+                <h3 className="text-sm font-semibold text-gray-900 dark:text-white">
+                  Live Stripe Control Plane Telemetry &amp; Invoice Preview
+                </h3>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  Real-time <code className="font-mono">creditBalanceSummaries</code>,{' '}
+                  <code className="font-mono">invoices.createPreview</code>,{' '}
+                  <code className="font-mono">meters.listEventSummaries</code> &amp; unit-economics margin
+                </p>
+              </div>
+            </div>
+
+            {data.stripeTestMode && (
+              <button
+                type="button"
+                onClick={() => void handleSimulateTestClock()}
+                disabled={simLoading}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-60 transition-colors shadow-xs"
+              >
+                {simLoading ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Fast-forwarding 30-Day Test Clock…
+                  </>
+                ) : (
+                  <>
+                    <Clock className="w-3.5 h-3.5" />
+                    Simulate 30-Day Outcome Invoice
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+            <div className="rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-3">
+              <p className="text-[11px] font-medium text-gray-500">Stripe Credit Grant Summary</p>
+              <p className="text-base font-bold text-gray-900 dark:text-white mt-0.5">
+                {inspector?.creditSummary
+                  ? formatUsd(inspector.creditSummary.stripeAvailableCents)
+                  : formatUsd(data.creditBalanceCents)}
+              </p>
+              <p className="text-[11px] text-emerald-600 font-medium mt-0.5">
+                {inspector?.creditSummary ? 'Live Stripe API synced' : 'Local wallet ready'}
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-3">
+              <p className="text-[11px] font-medium text-gray-500">Upcoming Metered Invoice</p>
+              <p className="text-base font-bold text-gray-900 dark:text-white mt-0.5">
+                {inspector?.upcomingInvoice
+                  ? formatUsd(inspector.upcomingInvoice.subtotalCents)
+                  : '$0.00'}
+              </p>
+              <p className="text-[11px] text-gray-500 mt-0.5">
+                Net card due:{' '}
+                <strong>
+                  {inspector?.upcomingInvoice
+                    ? formatUsd(inspector.upcomingInvoice.amountDueCents)
+                    : '$0.00'}
+                </strong>
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-3">
+              <p className="text-[11px] font-medium text-gray-500">Stripe Meter Summaries (Mo)</p>
+              <p className="text-xs font-semibold text-gray-800 dark:text-gray-200 mt-1">
+                {inspector?.meterSummaries.lead_researched ?? 0} leads ·{' '}
+                {inspector?.meterSummaries.positive_reply ?? 0} replies ·{' '}
+                {inspector?.meterSummaries.meeting_verified ?? 0} mtgs
+              </p>
+              <p className="text-[11px] text-gray-500 mt-0.5">Aggregated via Billing Meters</p>
+            </div>
+
+            <div className="rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-3">
+              <p className="text-[11px] font-medium text-gray-500 flex items-center gap-1">
+                <TrendingUp className="w-3 h-3 text-emerald-600" />
+                Agent Gross Margin
+              </p>
+              <p className="text-base font-bold text-emerald-600 mt-0.5">
+                {inspector?.unitEconomics.grossMarginPercent ?? 99.5}%
+              </p>
+              <p className="text-[11px] text-gray-500 mt-0.5">
+                {formatUsd(inspector?.unitEconomics.outcomesBilledCents ?? 0)} billed vs{' '}
+                {formatUsd(inspector?.unitEconomics.estimatedAiComputeCents ?? 0)} AI cost
+              </p>
+            </div>
+          </div>
+
+          {simResult && (
+            <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 p-3.5 space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5">
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+                  Test Clock Invoice #{simResult.invoiceNumber || simResult.invoiceId} ({simResult.status})
+                </span>
+                <div className="flex items-center gap-3">
+                  {simResult.hostedInvoiceUrl && (
+                    <a
+                      href={simResult.hostedInvoiceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-semibold text-blue-700 dark:text-blue-300 underline"
+                    >
+                      Open Hosted Stripe Invoice ↗
+                    </a>
+                  )}
+                  {simResult.invoicePdf && (
+                    <a
+                      href={simResult.invoicePdf}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-semibold text-emerald-700 dark:text-emerald-300 underline"
+                    >
+                      Download PDF ↗
+                    </a>
+                  )}
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-4 text-gray-700 dark:text-gray-300">
+                <span>
+                  Gross Outcomes: <strong>{formatUsd(simResult.subtotalCents)}</strong>
+                </span>
+                <span>
+                  Credit Grant Applied: <strong>-{formatUsd(simResult.creditAppliedCents)}</strong>
+                </span>
+                <span>
+                  Net Paid on Card: <strong>{formatUsd(simResult.amountPaidCents)}</strong>
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Graduated Outcome Pricing Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 rounded-xl bg-gray-50 dark:bg-gray-800/40 border border-gray-200 dark:border-gray-800 p-3.5 text-xs">

@@ -324,6 +324,7 @@ vi.mock('@/lib/prisma', () => ({
       delete: vi.fn(),
     },
     agentEvent: {
+      count: vi.fn().mockResolvedValue(0),
       findMany: vi.fn().mockResolvedValue([]),
       findFirst: vi.fn().mockResolvedValue(null),
       create: vi.fn(),

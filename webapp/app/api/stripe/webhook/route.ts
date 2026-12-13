@@ -12,10 +12,12 @@ import {
   grantTopUpCredits,
   isStripeConfigured,
   isValidTopupPack,
+  markDealWonFromStripePayment,
   recordCreditGrantFromWebhook,
   recordTopUpFromCheckout,
   resumeAgentsAfterPaymentRecovery,
   syncCustomerEntitlementsFromStripe,
+  triggerAutoRechargeIfConfigured,
 } from '@/lib/billing'
 
 function extractCustomerId(
@@ -85,6 +87,20 @@ export async function POST(req: NextRequest) {
       case 'checkout.session.completed': {
         const session = event.data.object as Stripe.Checkout.Session
         const meta = session.metadata ?? {}
+
+        if (meta.kind === 'booked_deal_payment' && meta.userId && meta.dealId) {
+          if (session.payment_status === 'paid') {
+            await markDealWonFromStripePayment({
+              userId: meta.userId,
+              dealId: meta.dealId,
+              agentRunId: meta.agentRunId ?? null,
+              amountTotalCents: session.amount_total,
+              currency: session.currency,
+              sessionId: session.id,
+            })
+          }
+          break
+        }
 
         if (meta.kind === 'booked_pro_subscription' && meta.userId) {
           const customerId =
@@ -236,6 +252,14 @@ export async function POST(req: NextRequest) {
             })
             if (title.includes('[CAP]')) {
               await pauseUserAgents(user.id, BILLING_ALERT_CAP_REASON)
+            } else {
+              await triggerAutoRechargeIfConfigured({
+                userId: user.id,
+                customerId,
+                alertId: alertTriggered.alert?.id ?? event.id,
+              }).catch((err) => {
+                console.warn('[stripe/webhook] auto-recharge skipped:', err)
+              })
             }
           }
         }

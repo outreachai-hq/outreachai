@@ -196,6 +196,38 @@ export default function BookedPage() {
     }
   }
 
+  async function handleCreateDealPaymentLink(run: AgentRunSummary) {
+    setBusyAction(`deallink_${run.id}`)
+    setError(null)
+    setActionMsg(null)
+    try {
+      const res = await fetch('/api/stripe/deal-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          runId: run.id,
+          amountCents: 250000,
+          currency: 'usd',
+          createQuote: true,
+        }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json.url) {
+        setError(json.error || 'Could not generate Stripe Payment Link')
+        return
+      }
+      navigator.clipboard?.writeText(json.url).catch(() => {})
+      setActionMsg(
+        `Copied Stripe Payment Link (${json.url})${json.quoteId ? ` + finalized Quote ${json.quoteId}` : ''}! CRM Deal auto-marks Closed Won when paid.`,
+      )
+      await refreshAll()
+    } catch {
+      setError('Network error generating Stripe Payment Link')
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
   async function handleDisputeOutcome(outcomeId: string) {
     setBusyAction(`refund_${outcomeId}`)
     setError(null)
@@ -752,6 +784,20 @@ export default function BookedPage() {
                               LinkedIn
                             </button>
                           )}
+                          <button
+                            type="button"
+                            disabled={busyAction !== null}
+                            onClick={() => void handleCreateDealPaymentLink(r)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800 disabled:opacity-50 transition-colors"
+                            title="Generate a Stripe Payment Link + finalized Quote that auto-closes the CRM Deal when paid"
+                          >
+                            {busyAction === `deallink_${r.id}` ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <CreditCard className="w-3 h-3" />
+                            )}
+                            Payment Link
+                          </button>
                           <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300">
                             {r.currentStep.replace(/_/g, ' ')}
                           </span>

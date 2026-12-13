@@ -162,3 +162,21 @@ export async function reconcileAllBalances() {
 
   return { usersChecked: users.length, mismatches }
 }
+
+/**
+ * High-throughput Stripe v2 Meter Event Session (`POST /v2/billing/meter_event_session`):
+ * Mints a short-lived authentication token capable of streaming thousands of agent outcome
+ * meter events per second without per-event API key contention.
+ */
+export async function createV2MeterEventStreamSession() {
+  const stripe = getStripe()
+  if (!stripe.v2?.billing?.meterEventSession) {
+    throw new Error('Stripe v2 billing.meterEventSession is unavailable in current SDK')
+  }
+  const session = await stripe.v2.billing.meterEventSession.create()
+  return {
+    id: session.id,
+    authenticationToken: session.authentication_token,
+    expiresAt: session.expires_at,
+  }
+}

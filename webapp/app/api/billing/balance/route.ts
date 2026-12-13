@@ -4,6 +4,7 @@ import { prisma } from '@/lib/prisma'
 import {
   BOOKED_ENTITLEMENTS,
   METER_SPECS,
+  getStripePublishableKey,
   isStripeConfigured,
   isStripeTestMode,
 } from '@/lib/billing'
@@ -71,6 +72,7 @@ export async function GET() {
     hasProSubscription: Boolean(user?.stripeProSubscriptionId),
     stripeConfigured: isStripeConfigured(),
     stripeTestMode: isStripeTestMode(),
+    stripePublishableKey: getStripePublishableKey(),
     ledger,
     outcomes,
   })

@@ -109,6 +109,11 @@ export function isStripeTestMode(): boolean {
   return key.startsWith('sk_test_')
 }
 
+export function getStripePublishableKey(): string | null {
+  const pk = cleanEnvSecret(process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY)
+  return pk && pk !== 'pk_disabled' ? pk : null
+}
+
 export function getStripe(): Stripe {
   const key = cleanEnvSecret(process.env.STRIPE_SECRET_KEY)
   if (!key || key === 'sk_disabled') {

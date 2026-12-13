@@ -2,9 +2,10 @@ import { NextRequest, NextResponse } from 'next/server'
 import { handleMcpRequest } from '@/lib/mcp/handle'
 import { executionTools } from '@/lib/mcp/tools/execution'
 import { intelligenceTools } from '@/lib/mcp/tools/intelligence'
+import { billingTools } from '@/lib/mcp/tools/billing'
 import type { JsonRpcRequest } from '@/lib/mcp/types'
 
-const ALL_TOOLS = [...executionTools, ...intelligenceTools]
+const ALL_TOOLS = [...executionTools, ...intelligenceTools, ...billingTools]
 
 function authorized(req: NextRequest): boolean {
   const token = process.env.MCP_AUTH_TOKEN

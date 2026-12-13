@@ -26,6 +26,7 @@ export async function POST(req: NextRequest) {
 
   const body = await req.json().catch(() => ({}))
   const kind = body?.kind === 'pro_subscription' ? 'pro_subscription' : 'booked_credit_topup'
+  const embedded = Boolean(body?.embedded)
   const returnToBillingPage = body?.returnPath === '/billing'
   const appUrl = (process.env.NEXT_PUBLIC_APP_URL || req.nextUrl.origin).replace(/\/$/, '')
 
@@ -79,11 +80,16 @@ export async function POST(req: NextRequest) {
           kind: 'booked_credit_topup',
           packCents: String(pack.amountCents),
         },
-        success_url: successUrl,
-        cancel_url: cancelUrl,
+        ...(embedded
+          ? { ui_mode: 'embedded_page' as const, return_url: successUrl }
+          : { success_url: successUrl, cancel_url: cancelUrl }),
       })
 
-      return NextResponse.json({ url: checkoutSession.url, sessionId: checkoutSession.id })
+      return NextResponse.json({
+        url: checkoutSession.url,
+        clientSecret: checkoutSession.client_secret,
+        sessionId: checkoutSession.id,
+      })
     } catch (err) {
       console.error('[stripe/checkout] topup error:', err)
       Sentry.captureException(err)
@@ -133,11 +139,16 @@ export async function POST(req: NextRequest) {
         userId: session.user.id,
         kind: 'booked_pro_subscription',
       },
-      success_url: successUrl,
-      cancel_url: cancelUrl,
+      ...(embedded
+        ? { ui_mode: 'embedded_page' as const, return_url: successUrl }
+        : { success_url: successUrl, cancel_url: cancelUrl }),
     })
 
-    return NextResponse.json({ url: checkoutSession.url, sessionId: checkoutSession.id })
+    return NextResponse.json({
+      url: checkoutSession.url,
+      clientSecret: checkoutSession.client_secret,
+      sessionId: checkoutSession.id,
+    })
   } catch (err) {
     console.error('[stripe/checkout] pro subscription error:', err)
     Sentry.captureException(err)

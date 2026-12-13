@@ -6,12 +6,22 @@ const stripeMocks = vi.hoisted(() => ({
   checkoutCreate: vi.fn(),
   checkoutRetrieve: vi.fn(),
   customersCreate: vi.fn(),
+  customersRetrieve: vi.fn(),
   pricesList: vi.fn(),
   pricesCreate: vi.fn(),
   subscriptionsCreate: vi.fn(),
   creditGrantsCreate: vi.fn(),
+  creditSummaryRetrieve: vi.fn(),
+  creditTxnsList: vi.fn(),
+  invoicesCreatePreview: vi.fn(),
+  paymentLinksCreate: vi.fn(),
+  quotesCreate: vi.fn(),
+  quotesFinalize: vi.fn(),
+  paymentIntentsCreate: vi.fn(),
   meterEventsCreate: vi.fn(),
   meterAdjustmentsCreate: vi.fn(),
+  meterSummariesList: vi.fn(),
+  v2MeterSessionCreate: vi.fn(),
   productsList: vi.fn(),
   productsCreate: vi.fn(),
   productsListFeatures: vi.fn(),
@@ -37,9 +47,13 @@ vi.mock('stripe', () => ({
         retrieve: stripeMocks.checkoutRetrieve,
       },
     }
-    customers = { create: stripeMocks.customersCreate }
+    customers = { create: stripeMocks.customersCreate, retrieve: stripeMocks.customersRetrieve }
     prices = { list: stripeMocks.pricesList, create: stripeMocks.pricesCreate }
     subscriptions = { create: stripeMocks.subscriptionsCreate }
+    invoices = { createPreview: stripeMocks.invoicesCreatePreview }
+    paymentLinks = { create: stripeMocks.paymentLinksCreate }
+    quotes = { create: stripeMocks.quotesCreate, finalizeQuote: stripeMocks.quotesFinalize }
+    paymentIntents = { create: stripeMocks.paymentIntentsCreate }
     products = {
       list: stripeMocks.productsList,
       create: stripeMocks.productsCreate,
@@ -48,10 +62,22 @@ vi.mock('stripe', () => ({
     }
     billing = {
       creditGrants: { create: stripeMocks.creditGrantsCreate },
+      creditBalanceSummaries: { retrieve: stripeMocks.creditSummaryRetrieve },
+      creditBalanceTransactions: { list: stripeMocks.creditTxnsList },
       meterEvents: { create: stripeMocks.meterEventsCreate },
       meterEventAdjustments: { create: stripeMocks.meterAdjustmentsCreate },
-      meters: { list: stripeMocks.metersList, create: vi.fn(), reactivate: vi.fn() },
+      meters: {
+        list: stripeMocks.metersList,
+        create: vi.fn(),
+        reactivate: vi.fn(),
+        listEventSummaries: stripeMocks.meterSummariesList,
+      },
       alerts: { list: stripeMocks.alertsList, create: stripeMocks.alertsCreate },
+    }
+    v2 = {
+      billing: {
+        meterEventSession: { create: stripeMocks.v2MeterSessionCreate },
+      },
     }
     entitlements = {
       features: { list: stripeMocks.featuresList, create: stripeMocks.featuresCreate },
@@ -79,6 +105,7 @@ import {
   BILLING_ALERT_CAP_REASON,
   PAYMENT_FAILED_PAUSE_REASON,
   chargeOutcome,
+  createV2MeterEventStreamSession,
   getTierUnitCents,
   hasEntitlement,
   recordTopUpFromCheckout,
@@ -88,10 +115,13 @@ import {
 import { POST as postCheckout } from '@/app/api/stripe/checkout/route'
 import { POST as postPortal } from '@/app/api/stripe/portal/route'
 import { POST as postVerifySession } from '@/app/api/stripe/verify-session/route'
+import { GET as getPreview } from '@/app/api/stripe/preview/route'
+import { POST as postDealLink } from '@/app/api/stripe/deal-link/route'
 import { POST as postWebhook } from '@/app/api/stripe/webhook/route'
 import { GET as getBalance } from '@/app/api/billing/balance/route'
 import { POST as postRefund } from '@/app/api/billing/refund/route'
 import { GET as getReconcile } from '@/app/api/cron/reconcile-billing/route'
+import { GET as getMcp } from '@/app/api/mcp/route'
 
 const SAVED_ENV: Record<string, string | undefined> = {}
 const ENV_KEYS = [
@@ -340,7 +370,7 @@ describe('Stripe & billing API routes + Control Plane webhooks', () => {
       }),
     )
     expect(r200.status).toBe(200)
-    expect(await r200.json()).toEqual({ url: 'https://checkout.stripe.com/c/pay/cs_1', sessionId: 'cs_1' })
+    expect(await r200.json()).toMatchObject({ url: 'https://checkout.stripe.com/c/pay/cs_1', sessionId: 'cs_1' })
     expect(stripeMocks.checkoutCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         mode: 'payment',
@@ -348,6 +378,30 @@ describe('Stripe & billing API routes + Control Plane webhooks', () => {
         tax_id_collection: { enabled: true },
         billing_address_collection: 'required',
         success_url: 'http://localhost:3000/billing?billing=success&session_id={CHECKOUT_SESSION_ID}',
+      }),
+    )
+
+    // Embedded Checkout mode returns clientSecret with ui_mode: 'embedded'
+    stripeMocks.checkoutCreate.mockResolvedValueOnce({
+      id: 'cs_emb_1',
+      url: null,
+      client_secret: 'cs_emb_1_secret_xyz',
+    })
+    const rEmb = await postCheckout(
+      new NextRequest('http://localhost/api/stripe/checkout', {
+        method: 'POST',
+        body: JSON.stringify({ packCents: 5000, embedded: true, returnPath: '/billing' }),
+      }),
+    )
+    expect(rEmb.status).toBe(200)
+    expect(await rEmb.json()).toMatchObject({
+      clientSecret: 'cs_emb_1_secret_xyz',
+      sessionId: 'cs_emb_1',
+    })
+    expect(stripeMocks.checkoutCreate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        ui_mode: 'embedded_page',
+        return_url: 'http://localhost:3000/billing?billing=success&session_id={CHECKOUT_SESSION_ID}',
       }),
     )
 
@@ -702,5 +756,136 @@ describe('Stripe & billing API routes + Control Plane webhooks', () => {
       headers: { authorization: 'Bearer cron_secret_123' },
     }))
     expect(r500.status).toBe(500)
+  })
+
+  it('supports Live Control Plane preview, Agentic Deal Payment Links -> Closed Won, v2 Meter Sessions & MCP tools', async () => {
+    // 1. Live Control Plane Inspector (/api/stripe/preview)
+    vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({
+      creditBalanceCents: 9500,
+      stripeCustomerId: 'cus_insp',
+      stripeSubscriptionId: 'sub_insp',
+      stripeProSubscriptionId: null,
+    } as never)
+    vi.mocked(prisma.outcome.aggregate).mockResolvedValueOnce({ _sum: { amountCents: 20400 } } as never)
+    vi.mocked(prisma.agentEvent.count).mockResolvedValueOnce(40 as never)
+    stripeMocks.creditSummaryRetrieve.mockResolvedValueOnce({
+      balances: [
+        {
+          available_balance: { monetary: { currency: 'usd', value: 9500 } },
+          ledger_balance: { monetary: { currency: 'usd', value: 9500 } },
+        },
+      ],
+    })
+    stripeMocks.creditTxnsList.mockResolvedValueOnce({ data: [] })
+    stripeMocks.invoicesCreatePreview
+      .mockResolvedValueOnce({
+        subtotal: 6000,
+        amount_due: 0,
+        currency: 'usd',
+        period_end: 1800000000,
+        total_pretax_credit_amounts: [{ amount: 6000 }],
+        lines: { data: [{ description: '1000 × Lead Researched', quantity: 1000, amount: 5000 }] },
+      })
+      .mockResolvedValueOnce({ amount_due: 4900, currency: 'usd' })
+    process.env.STRIPE_PRO_PRICE_ID = 'price_pro_mock'
+    stripeMocks.metersList.mockResolvedValueOnce({ data: [] })
+
+    const prevRes = await getPreview()
+    expect(prevRes.status).toBe(200)
+    const prevJson = await prevRes.json()
+    expect(prevJson.creditSummary.stripeAvailableCents).toBe(9500)
+    expect(prevJson.upcomingInvoice.subtotalCents).toBe(6000)
+    expect(prevJson.unitEconomics.grossMarginPercent).toBeGreaterThan(95)
+
+    // 2. Agentic Deal Payment Link + Finalized Quote (/api/stripe/deal-link) -> Closed Won Webhook
+    vi.mocked(prisma.pipeline.findFirst).mockResolvedValue({
+      id: 'pipe_1',
+      stages: [
+        { id: 'st_prop', name: 'Meeting booked', position: 0, probability: 60, type: 'open' },
+        { id: 'st_won', name: 'Closed Won', position: 1, probability: 100, type: 'won' },
+      ],
+    } as never)
+    vi.mocked(prisma.deal.create).mockResolvedValueOnce({ id: 'deal_agent_1' } as never)
+    vi.mocked(prisma.deal.update).mockResolvedValue({ id: 'deal_agent_1', status: 'won' } as never)
+    vi.mocked(prisma.dealActivity.create).mockResolvedValue({} as never)
+    stripeMocks.productsCreate.mockResolvedValueOnce({ id: 'prod_deal_1' })
+    stripeMocks.pricesCreate.mockResolvedValueOnce({ id: 'price_deal_1' })
+    stripeMocks.paymentLinksCreate.mockResolvedValueOnce({
+      id: 'plink_1',
+      url: 'https://buy.stripe.com/test_plink_1',
+    })
+    stripeMocks.customersCreate.mockResolvedValueOnce({ id: 'cus_prospect_1' })
+    stripeMocks.quotesCreate.mockResolvedValueOnce({ id: 'qt_1', status: 'draft' })
+    stripeMocks.quotesFinalize.mockResolvedValueOnce({ id: 'qt_1', status: 'open' })
+
+    const dlRes = await postDealLink(
+      new NextRequest('http://localhost/api/stripe/deal-link', {
+        method: 'POST',
+        body: JSON.stringify({ title: 'NordPay Annual License', amountCents: 250000, createQuote: true }),
+      }),
+    )
+    expect(dlRes.status).toBe(200)
+    const dlJson = await dlRes.json()
+    expect(dlJson).toMatchObject({
+      dealId: 'deal_agent_1',
+      paymentLinkId: 'plink_1',
+      url: 'https://buy.stripe.com/test_plink_1',
+      quoteId: 'qt_1',
+      quoteStatus: 'open',
+    })
+
+    // Prospect pays Payment Link -> Webhook marks CRM Deal Closed Won!
+    vi.mocked(prisma.stripeEvent.create).mockResolvedValueOnce({} as never)
+    stripeMocks.constructEvent.mockReturnValueOnce({
+      id: 'evt_deal_paid_1',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_deal_paid_1',
+          payment_status: 'paid',
+          amount_total: 250000,
+          currency: 'usd',
+          metadata: {
+            kind: 'booked_deal_payment',
+            userId: 'user_test_123',
+            dealId: 'deal_agent_1',
+          },
+        },
+      },
+    })
+    const whWon = await postWebhook(
+      new NextRequest('http://localhost/api/stripe/webhook', {
+        method: 'POST',
+        headers: { 'stripe-signature': 'ok' },
+        body: '{}',
+      }),
+    )
+    expect(whWon.status).toBe(200)
+    expect(prisma.deal.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: { id: 'deal_agent_1' },
+        data: expect.objectContaining({ status: 'won', probability: 100, stageId: 'st_won' }),
+      }),
+    )
+
+    // 3. Stripe v2 Meter Event Session & MCP Tool Registration
+    stripeMocks.v2MeterSessionCreate.mockResolvedValueOnce({
+      id: 'mes_v2_1',
+      authentication_token: 'mst_secret_1',
+      expires_at: '2026-12-13T04:00:00Z',
+    })
+    const v2Session = await createV2MeterEventStreamSession()
+    expect(v2Session.id).toBe('mes_v2_1')
+
+    const mcpHealth = await getMcp()
+    const mcpJson = await mcpHealth.json()
+    expect(mcpJson.tools).toEqual(
+      expect.arrayContaining([
+        'stripe_get_credit_budget',
+        'stripe_preview_upcoming_invoice',
+        'stripe_create_deal_payment_link',
+        'stripe_dispute_outcome_refund',
+      ]),
+    )
   })
 })

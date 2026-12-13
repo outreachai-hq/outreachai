@@ -10,6 +10,7 @@ export {
   getTierUnitCents,
   isStripeConfigured,
   isStripeTestMode,
+  getStripePublishableKey,
   isAutomaticTaxActive,
   getStripe,
   ensureBookedStripeCatalog,
@@ -45,4 +46,17 @@ export {
   REFUND_WINDOW_MS,
 } from './credits'
 
-export { syncPendingMeterEvents, reconcileAllBalances } from './meterSync'
+export {
+  syncPendingMeterEvents,
+  reconcileAllBalances,
+  createV2MeterEventStreamSession,
+} from './meterSync'
+
+export {
+  type StripeControlPlaneSnapshot,
+  getLiveStripeControlPlaneInspector,
+  createDealPaymentLinkAndQuote,
+  markDealWonFromStripePayment,
+  triggerAutoRechargeIfConfigured,
+  runInteractiveTestClockSimulation,
+} from './agenticCommerce'
