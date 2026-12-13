@@ -1342,3 +1342,325 @@ model StripeEvent {
   type       String
   receivedAt DateTime @default(now())
 }
+
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// WHATSAPP BAILEYS ENGINE & CHAT PERSISTENCE (PORTED FROM mf-engine-v2)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+model wa_org {
+  id                 String   @id @default(uuid())
+  userId             String?  @unique @map("user_id")
+  name               String
+  apiKey             String   @unique @map("api_key")
+  railsWebhookUrl    String?  @map("rails_webhook_url")
+  railsWebhookSecret String?  @map("rails_webhook_secret")
+  webhookSigningKey  String?  @map("webhook_signing_key")
+  active             Boolean  @default(true)
+  phoneLimit         Int      @default(10) @map("phone_limit")
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  phones             wa_phone[]
+  contacts           wa_contact[]
+  labels             wa_label[]
+  tickets            wa_ticket[]
+  webhooks           wa_webhook[]
+  aiConfig           wa_ai_config?
+  knowledgeBase      wa_knowledge_base[]
+  scheduledMessages  wa_scheduled_message[]
+
+  @@map("wa_orgs")
+}
+
+// PostgreSQL-backed Baileys AuthenticationState (creds + signal keys) so QR
+// sessions persist cleanly across Docker / Node restarts without disk loss.
+model wa_auth_state {
+  phoneId   String   @map("phone_id")
+  keyName   String   @map("key_name")
+  payload   String   @db.Text
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@id([phoneId, keyName])
+  @@index([phoneId])
+  @@map("wa_auth_states")
+}
+
+model wa_phone {
+  phoneId        String    @id @map("phone_id")
+  orgId          String    @map("org_id")
+  orgPhone       String?   @map("org_phone")
+  waState        String    @default("DISCONNECTED") @map("wa_state")
+  isReady        Boolean   @default(false) @map("is_ready")
+  isBrowserOpen  Boolean   @default(true) @map("is_browser_open")
+  qrCode         String?   @map("qr_code") @db.Text
+  connectedAt    DateTime? @map("connected_at")
+  disconnectedAt DateTime? @map("disconnected_at")
+  displayName    String?   @map("display_name")
+  phoneLabel     String?   @map("phone_label")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  org            wa_org    @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId])
+  @@index([orgPhone])
+  @@map("wa_phones")
+}
+
+model wa_chat {
+  id                   String    @id @default(uuid())
+  orgId                String    @map("org_id")
+  chatId               String    @unique @map("chat_id")
+  orgPhone             String    @map("org_phone")
+  chatName             String?   @map("chat_name")
+  chatType             String    @default("user") @map("chat_type")
+  chatImage            String?   @map("chat_image")
+  status               String    @default("open")
+  isMuted              Boolean   @default(false) @map("is_muted")
+  isArchived           Boolean   @default(false) @map("is_archived")
+  closedAt             DateTime? @map("closed_at")
+  flagCount            Int       @default(0) @map("flag_count")
+  messageUnreadCount   Int       @default(0) @map("message_unread_count")
+  memberCount          Int?      @map("member_count")
+  assignedTo           String?   @map("assigned_to")
+  chatAccess           Json      @default("{}") @map("chat_access")
+  aiMetadata           Json?     @map("ai_metadata")
+  createdAt            DateTime  @default(now()) @map("created_at")
+  updatedAt            DateTime  @updatedAt @map("updated_at")
+
+  @@index([orgId])
+  @@index([orgPhone])
+  @@index([updatedAt])
+  @@map("wa_chats")
+}
+
+model wa_message {
+  id              String    @id @default(uuid())
+  orgId           String?   @map("org_id")
+  chatId          String    @map("chat_id")
+  uniqueId        String    @unique @map("unique_id")
+  messageId       String    @unique @map("message_id")
+  senderPhone     String    @map("sender_phone")
+  senderName      String?   @map("sender_name")
+  orgPhone        String    @map("org_phone")
+  fromMe          Boolean   @default(false) @map("from_me")
+  body            String?   @db.Text
+  messageType     String    @default("chat") @map("message_type")
+  hasMedia        Boolean?  @map("has_media")
+  mediaPath       String?   @map("media_path")
+  duration        Int?
+  ack             Int       @default(0)
+  isDeleted       Boolean   @default(false) @map("is_deleted")
+  isStarred       Boolean   @default(false) @map("is_starred")
+  hasReaction     Boolean   @default(false) @map("has_reaction")
+  quotedMessageId String?   @map("quoted_message_id")
+  timestamp       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  deliveries      wa_message_delivery[]
+  reactions       wa_message_reaction[]
+  flags           wa_message_flag[]
+
+  @@index([chatId])
+  @@index([orgId])
+  @@index([orgPhone])
+  @@index([timestamp])
+  @@map("wa_messages")
+}
+
+model wa_message_delivery {
+  id             String    @id @default(uuid())
+  messageId      String    @map("message_id")
+  recipientPhone String    @map("recipient_phone")
+  status         String    @default("pending")
+  deliveredAt    DateTime? @map("delivered_at")
+  readAt         DateTime? @map("read_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  message        wa_message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, recipientPhone])
+  @@index([messageId])
+  @@map("wa_message_deliveries")
+}
+
+model wa_message_reaction {
+  id             String   @id @default(uuid())
+  messageId      String   @map("message_id")
+  reactedByPhone String   @map("reacted_by_phone")
+  emoji          String
+  reactedAt      DateTime @default(now()) @map("reacted_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  message        wa_message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, reactedByPhone, emoji])
+  @@map("wa_message_reactions")
+}
+
+model wa_message_flag {
+  id          String   @id @default(uuid())
+  messageId   String   @map("message_id")
+  flagType    String   @map("flag_type")
+  notes       String?
+  flaggedBy   String?  @map("flagged_by")
+  isResolved  Boolean  @default(false) @map("is_resolved")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  message     wa_message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([messageId])
+  @@map("wa_message_flags")
+}
+
+model wa_contact {
+  jid        String   @id
+  name       String?
+  phone      String?
+  orgPhone   String?  @map("org_phone")
+  orgId      String?  @map("org_id")
+  pushname   String?
+  isBusiness Boolean? @map("is_business")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  org        wa_org?  @relation(fields: [orgId], references: [id], onDelete: SetNull)
+
+  @@index([phone])
+  @@index([orgId])
+  @@map("wa_contacts")
+}
+
+model wa_label {
+  id        String          @id @default(cuid())
+  orgId     String          @map("org_id")
+  name      String
+  color     String          @default("#25D366")
+  scope     String          @default("chat")
+  createdAt DateTime        @default(now()) @map("created_at")
+
+  org       wa_org          @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  chats     wa_chat_label[]
+
+  @@index([orgId])
+  @@map("wa_labels")
+}
+
+model wa_chat_label {
+  chatId    String   @map("chat_id")
+  labelId   String   @map("label_id")
+  orgId     String?  @map("org_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  label     wa_label @relation(fields: [labelId], references: [id], onDelete: Cascade)
+
+  @@id([chatId, labelId])
+  @@map("wa_chat_labels")
+}
+
+model wa_webhook {
+  id        Int                @id @default(autoincrement())
+  orgId     String?            @map("org_id")
+  url       String
+  secret    String?
+  events    Json               @default("[]")
+  phones    Json               @default("[\"all\"]")
+  active    Boolean            @default(true)
+  createdAt DateTime           @default(now()) @map("created_at")
+  updatedAt DateTime           @updatedAt @map("updated_at")
+
+  org       wa_org?            @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  retries   wa_webhook_retry[]
+
+  @@index([orgId])
+  @@map("wa_webhooks")
+}
+
+model wa_webhook_retry {
+  id        Int        @id @default(autoincrement())
+  webhookId Int        @map("webhook_id")
+  eventType String     @map("event_type")
+  payload   Json
+  attempts  Int        @default(0)
+  nextRetry DateTime?  @map("next_retry")
+  lastError String?    @map("last_error")
+  status    String     @default("pending")
+  createdAt DateTime   @default(now()) @map("created_at")
+
+  webhook   wa_webhook @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+
+  @@map("wa_webhook_retries")
+}
+
+model wa_ticket {
+  id          String    @id @default(cuid())
+  orgId       String    @map("org_id")
+  chatId      String?   @map("chat_id")
+  subject     String
+  description String?
+  status      String    @default("open")
+  priority    String    @default("medium")
+  assignedTo  String?   @map("assigned_to")
+  createdBy   String?   @map("created_by")
+  resolvedAt  DateTime? @map("resolved_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  org         wa_org    @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId])
+  @@map("wa_tickets")
+}
+
+model wa_ai_config {
+  orgId        String   @id @map("org_id")
+  enabled      Boolean  @default(false)
+  nickname     String   @default("AI Assistant")
+  instructions String   @default("") @db.Text
+  archetype    String   @default("professional")
+  activation   String   @default("auto")
+  delaySeconds Int      @default(2) @map("delay_seconds")
+  anthropicKey String?  @map("anthropic_key")
+  model        String   @default("claude-sonnet-4-6")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  org          wa_org   @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@map("wa_ai_configs")
+}
+
+model wa_knowledge_base {
+  contextId String   @id @default(cuid()) @map("context_id")
+  orgId     String?  @map("org_id")
+  type      String   @default("faq")
+  question  String
+  answer    String   @db.Text
+  status    String   @default("active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  org       wa_org?  @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId])
+  @@map("wa_knowledge_base")
+}
+
+model wa_scheduled_message {
+  id          String    @id @default(cuid())
+  orgId       String    @map("org_id")
+  chatId      String    @map("chat_id")
+  orgPhone    String    @map("org_phone")
+  message     String    @db.Text
+  scheduledAt DateTime  @map("scheduled_at")
+  status      String    @default("pending")
+  sentAt      DateTime? @map("sent_at")
+  error       String?
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  org         wa_org    @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+  @@index([orgId])
+  @@map("wa_scheduled_messages")
+}

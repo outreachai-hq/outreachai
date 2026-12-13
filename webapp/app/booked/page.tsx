@@ -14,6 +14,7 @@ import {
   Loader2,
   Lock,
   Mail,
+  MessageCircle,
   Pause,
   Play,
   RefreshCw,
@@ -139,6 +140,15 @@ export default function BookedPage() {
   const [copiedQuickEmail, setCopiedQuickEmail] = useState(false)
   const [smtpFallbackReason, setSmtpFallbackReason] = useState<string | null>(null)
 
+  // Quick WhatsApp Send Modal (Baileys embedded + wa.me instant fallback)
+  const [waModal, setWaModal] = useState<{
+    runId: string
+    leadName: string
+    company: string | null
+    phone: string
+    message: string
+  } | null>(null)
+
   useEffect(() => {
     setAutopilotBatch(loadAutopilotBatchFromSession())
   }, [])
@@ -259,6 +269,80 @@ export default function BookedPage() {
     } catch {
       setError('Network error generating Stripe Payment Link')
       toast({ title: 'Network error generating Stripe Payment Link', variant: 'error' })
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
+  async function handleSendWhatsApp(run: AgentRunSummary) {
+    setBusyAction(`wa_${run.id}`)
+    setError(null)
+    try {
+      const res = await fetch('/api/booked/blast', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'send_whatsapp', runId: run.id }),
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        const errMsg = json.error || 'Could not initiate WhatsApp message'
+        setError(errMsg)
+        toast({ title: 'WhatsApp error', description: errMsg, variant: 'error' })
+        return
+      }
+      if (json.sent) {
+        const msg = `Sent personalized WhatsApp message to ${run.lead.firstName}!`
+        setActionMsg(msg)
+        toast({ title: 'WhatsApp Sent', description: msg, variant: 'success' })
+        await refreshAll()
+        return
+      }
+      setWaModal({
+        runId: run.id,
+        leadName: json.leadName || `${run.lead.firstName} ${run.lead.lastName ?? ''}`.trim(),
+        company: json.company ?? run.lead.company,
+        phone: json.phone || run.lead.phone || '',
+        message: json.draftMessage || '',
+      })
+    } catch {
+      setError('Network error preparing WhatsApp message')
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
+  async function handleLaunchWaMeModal() {
+    if (!waModal) return
+    const digits = waModal.phone.replace(/\D/g, '')
+    if (digits.length < 7) {
+      toast({
+        title: 'Phone number required',
+        description: 'Enter the prospect WhatsApp number including country code (e.g. 919876543210 or 14155552671).',
+        variant: 'error',
+      })
+      return
+    }
+    setBusyAction(`wa_modal_${waModal.runId}`)
+    try {
+      const waMeUrl = `https://wa.me/${digits}?text=${encodeURIComponent(waModal.message)}`
+      window.open(waMeUrl, '_blank', 'noopener,noreferrer')
+      const res = await fetch('/api/booked/blast', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'mark_whatsapp_sent',
+          runId: waModal.runId,
+          phone: digits,
+          message: waModal.message,
+        }),
+      })
+      if (res.ok) {
+        const msg = `Opened WhatsApp chat for ${waModal.leadName} & synced to Unified Inbox!`
+        setActionMsg(msg)
+        toast({ title: 'WhatsApp Launched', description: msg, variant: 'success' })
+        setWaModal(null)
+        await refreshAll()
+      }
     } finally {
       setBusyAction(null)
     }
@@ -970,6 +1054,22 @@ export default function BookedPage() {
                               Email
                             </button>
                           )}
+                          {!r.contactEscrowed && r.currentStep !== 'meeting_verified' && (
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() => void handleSendWhatsApp(r)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-[#25D366]/15 hover:bg-[#25D366]/25 text-[#128C7E] dark:text-[#25D366] border border-[#25D366]/40 disabled:opacity-50 transition-colors cursor-pointer"
+                              title="Send personalized WhatsApp message (via connected WhatsApp phone or 1-click WhatsApp Web)"
+                            >
+                              {busyAction === `wa_${r.id}` ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <MessageCircle className="w-3 h-3" />
+                              )}
+                              WhatsApp
+                            </button>
+                          )}
                           {r.lead.linkedinUrl && (
                             <button
                               type="button"
@@ -1250,6 +1350,83 @@ export default function BookedPage() {
                   />
                 </div>
               )}
+            </div>
+          </div>
+        )}
+
+        {/* Centered 1-Click Send via WhatsApp Modal */}
+        {waModal && (
+          <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+            <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-200 dark:border-gray-800 shadow-2xl w-full max-w-lg overflow-hidden">
+              <div className="px-5 py-4 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                    <MessageCircle className="w-4 h-4 text-[#25D366]" />
+                    Send Personalized WhatsApp · {waModal.leadName}
+                  </h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                    Opens pre-filled in WhatsApp Web/App in 1 click, or connect a QR phone in{' '}
+                    <Link href="/whatsapp" className="text-[#128C7E] underline font-semibold">
+                      WhatsApp Hub
+                    </Link>{' '}
+                    for background auto-sending.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setWaModal(null)}
+                  className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800"
+                  aria-label="Close WhatsApp modal"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-3.5">
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">
+                    WhatsApp Number (with country code, e.g. 919876543210 or 14155552671)
+                  </label>
+                  <input
+                    type="tel"
+                    value={waModal.phone}
+                    onChange={(e) => setWaModal({ ...waModal, phone: e.target.value })}
+                    placeholder="919876543210"
+                    className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2 text-xs sm:text-sm text-gray-900 dark:text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">
+                    Personalized WhatsApp Message (Includes Booking Link)
+                  </label>
+                  <textarea
+                    rows={5}
+                    value={waModal.message}
+                    onChange={(e) => setWaModal({ ...waModal, message: e.target.value })}
+                    className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2 text-xs sm:text-sm text-gray-900 dark:text-white"
+                  />
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setWaModal(null)}
+                    className="px-3.5 py-2 rounded-xl text-xs font-semibold border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => void handleLaunchWaMeModal()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-[#25D366] hover:bg-[#1ebe5d] text-slate-950 shadow-xs transition cursor-pointer"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Open in WhatsApp &amp; Sync Inbox
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         )}

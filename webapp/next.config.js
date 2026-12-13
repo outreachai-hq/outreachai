@@ -4,6 +4,7 @@ const { withSentryConfig } = require('@sentry/nextjs/config')
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: 'standalone',
+  serverExternalPackages: ['@whiskeysockets/baileys', 'pino'],
   eslint: { ignoreDuringBuilds: true },
   typescript: { ignoreBuildErrors: false },
   async redirects() {

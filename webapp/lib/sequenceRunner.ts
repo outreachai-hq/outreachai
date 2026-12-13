@@ -644,6 +644,23 @@ export async function runStepForCampaignLead(
       return { tasksCreated: 1 } // reuse tasksCreated counter for whatsapp sends
     }
 
+    // Try built-in embedded Baileys session when no external waBaseUrl is set
+    try {
+      const { sendWhatsAppSmart } = await import('@/lib/whatsapp')
+      const smart = await sendWhatsAppSmart({
+        userId,
+        toPhone: cl.lead.phone,
+        message: body,
+      })
+      if (smart.ok) {
+        await prisma.campaignLead.update({ where: { id: cl.id }, data: advanceData })
+        Activity.whatsappSent({ userId, leadId: cl.leadId, campaignId: cl.campaignId, phone: cl.lead.phone }).catch(() => {})
+        return { tasksCreated: 1 }
+      }
+    } catch {
+      // Fall back to creating a manual WhatsApp task below
+    }
+
     // Fallback: create a manual Task
     const task = await prisma.task.create({
       data: {
