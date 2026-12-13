@@ -1,0 +1,92 @@
+1
+00:00:00,080 --> 00:00:03,146
+Hi everyone, welcome to OutReachAI!
+
+2
+00:00:03,196 --> 00:00:09,735
+Most sales tools charge $500–$2,000/seat monthly — even for zero meetings.
+
+3
+00:00:09,785 --> 00:00:14,098
+That's why we built Booked: $0 monthly seat fees,
+
+4
+00:00:14,148 --> 00:00:20,203
+and Stripe bills strictly when real verified sales outcomes happen.
+
+5
+00:00:21,026 --> 00:00:25,901
+Step 1 — How leads are discovered & how billing begins:
+
+6
+00:00:25,951 --> 00:00:32,438
+In LinkedIn Lead Finder, enter target role, location & industry keywords.
+
+7
+00:00:32,488 --> 00:00:39,064
+OutReachAI scores each profile & enriches verified emails into Lead Lists.
+
+8
+00:00:39,114 --> 00:00:45,919
+Only qualified leads with valid emails trigger our 1st Stripe meter: $0.05.
+
+9
+00:00:46,748 --> 00:00:52,745
+Step 2 — Inside Booked Agent, leads enter our automated funnel.
+
+10
+00:00:52,795 --> 00:01:00,424
+1-Click Send All launches personalized Emails + LinkedIn DMs with booking links.
+
+11
+00:01:00,474 --> 00:01:05,895
+When a prospect replies positively, Stripe meters $2.00 —
+
+12
+00:01:05,945 --> 00:01:11,986
+and when a calendar meeting is verified, Stripe meters $25.00.
+
+13
+00:01:12,806 --> 00:01:18,861
+Clicking Payment Link on any lead creates a live Stripe Link + Quote,
+
+14
+00:01:18,911 --> 00:01:23,816
+automatically marking the CRM deal Closed Won once paid.
+
+15
+00:01:23,866 --> 00:01:30,010
+And if a meeting is a no-show? Clicking Dispute in Outcomes & Disputes
+
+16
+00:01:30,060 --> 00:01:35,990
+cancels the Stripe meter event & refunds wallet credits instantly.
+
+17
+00:01:36,800 --> 00:01:42,455
+Step 3 — Inside Billing & Plans: how Stripe powers our billing engine.
+
+18
+00:01:42,505 --> 00:01:49,464
+Teams top up Prepaid Credit Packs via in-app Stripe Embedded Checkout (Credit Grants).
+
+19
+00:01:49,514 --> 00:01:55,821
+For global teams across India, US & Europe, Booked Pro supports INR, USD & EUR
+
+20
+00:01:55,871 --> 00:02:00,443
+powered live by Stripe Entitlements & Adaptive Pricing.
+
+21
+00:02:01,274 --> 00:02:09,083
+Track live Stripe meter summaries, invoice previews & a full credit ledger.
+
+22
+00:02:09,133 --> 00:02:18,200
+At month end, Stripe applies Credit Grants to settle one clean itemized invoice ($104).
+
+23
+00:02:18,250 --> 00:02:26,409
+With OutReachAI & Stripe, you pay strictly for real sales results. Thank you!
+
