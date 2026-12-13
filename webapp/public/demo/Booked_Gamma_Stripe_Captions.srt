@@ -1,0 +1,76 @@
+1
+00:00:00,080 --> 00:00:06,287
+Welcome to Booked × Stripe — our live 18-API financial control plane.
+
+2
+00:00:06,337 --> 00:00:13,269
+Unlike Sales Navigator's fixed monthly seat fee for junk or unverified leads,
+
+3
+00:00:13,319 --> 00:00:19,888
+Booked charges $0/seat and bills strictly for genuine verified outcomes —
+
+4
+00:00:19,938 --> 00:00:26,466
+powering both AI outcome metering and closed B2B deal volume on Stripe.
+
+5
+00:00:27,290 --> 00:00:34,963
+Station 1 — 4 graduated Stripe Billing Meters ($0.05 · $1.50 · $2 · $25).
+
+6
+00:00:35,013 --> 00:00:41,839
+To prevent scraping raw contacts for $0.05 and bypassing offline,
+
+7
+00:00:41,889 --> 00:00:50,231
+emails & phones stay masked until unlocked via our $1.50 Contact Escrow meter.
+
+8
+00:00:51,068 --> 00:00:58,932
+Station 2 — In-app Stripe Embedded Checkout mints prepaid Credit Grants,
+
+9
+00:00:58,982 --> 00:01:05,966
+with multi-currency Adaptive Pricing across USD, EUR, SGD & INR.
+
+10
+00:01:06,016 --> 00:01:15,119
+Stripe Entitlements gate safe rate-limited Autopilot & warmup — zero account bans.
+
+11
+00:01:15,950 --> 00:01:23,235
+Station 3 — Stripe Billing Alerts ([WARN] 80% / [CAP] 100%) prevent surprise bills,
+
+12
+00:01:23,285 --> 00:01:28,891
+automatically pausing the agent when a spend ceiling is reached.
+
+13
+00:01:28,941 --> 00:01:36,188
+Off-Session Auto-Recharge fires a live PaymentIntent + $20 CreditGrant to resume.
+
+14
+00:01:37,016 --> 00:01:44,879
+Station 4 — Finalized Stripe Quotes & Payment Links auto-close CRM deals on payment.
+
+15
+00:01:44,929 --> 00:01:52,510
+Station 5 — 1-Click Dispute triggers Stripe meterEventAdjustments.create(cancel),
+
+16
+00:01:52,560 --> 00:01:59,244
+instantly refunding no-show meetings and eliminating card chargebacks.
+
+17
+00:02:00,074 --> 00:02:06,606
+Stations 6 & 7 — Live JSON-RPC Stripe MCP tools + 30-Day Test Clock simulation,
+
+18
+00:02:06,656 --> 00:02:13,605
+settling graduated outcome usage minus Credit Grants on one itemized Stripe invoice.
+
+19
+00:02:13,655 --> 00:02:20,911
+Booked × Stripe: the complete financial control plane for outcome-based AI. Thank you!
+
