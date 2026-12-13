@@ -10,7 +10,6 @@
 
 import nodemailer from 'nodemailer'
 import { prisma } from './prisma'
-import { safeDecrypt } from './encryption'
 import { isWithinSendWindow, parseSendWindow, isWithinSchedule, type ScheduleShape } from './timezone'
 import { pickSenderForCampaign } from './senderRotation'
 import { sendViaAccount, isSESPermanentBounce, isSendGridPermanentBounce } from './email/transport'
@@ -614,37 +613,7 @@ export async function runStepForCampaignLead(
     }
     const body = stripHtml(applyVars(step.message ?? '', vars))
 
-    // Load user WA settings
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { waApiKey: true, waPhone: true, waBaseUrl: true },
-    })
-    const waApiKey  = user?.waApiKey  ? (safeDecrypt(user.waApiKey)  ?? null) : null
-    const waPhone   = user?.waPhone   ?? null
-    const waBaseUrl = user?.waBaseUrl ?? null
-
-    if (waApiKey && waPhone && waBaseUrl) {
-      // WhatsApp JID format: strip non-digits then append @s.whatsapp.net
-      const chatId = `${cl.lead.phone.replace(/\D/g, '')}@s.whatsapp.net`
-      const res = await fetch(`${waBaseUrl}/api/v2/wa/message/send`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${waApiKey}`,
-          'x-phone': waPhone,
-        },
-        body: JSON.stringify({ chat_id: chatId, message: body }),
-      })
-      if (!res.ok) {
-        const errText = await res.text().catch(() => res.statusText)
-        return { errors: [`WhatsApp send failed for lead ${cl.id}: ${errText.slice(0, 200)}`] }
-      }
-      await prisma.campaignLead.update({ where: { id: cl.id }, data: advanceData })
-      Activity.whatsappSent({ userId, leadId: cl.leadId, campaignId: cl.campaignId, phone: cl.lead.phone }).catch(() => {})
-      return { tasksCreated: 1 } // reuse tasksCreated counter for whatsapp sends
-    }
-
-    // Try built-in embedded Baileys session when no external waBaseUrl is set
+    // Send via OutreachAI's native embedded Baileys WhatsApp engine
     try {
       const { sendWhatsAppSmart } = await import('@/lib/whatsapp')
       const smart = await sendWhatsAppSmart({
