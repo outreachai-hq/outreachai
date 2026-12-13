@@ -230,15 +230,19 @@ test.describe('WhatsApp Messaging Hub & Booked WhatsApp Outreach (/whatsapp & /b
     await page.waitForTimeout(800)
 
     const removeButtons = page.getByRole('button', { name: /^remove$/i })
-    for (let guard = 0; guard < 5 && (await removeButtons.count()) > 0; guard++) {
+    for (let guard = 0; guard < 12 && (await removeButtons.count()) > 0; guard++) {
       await Promise.all([
         page.waitForResponse(
           (r) =>
             r.url().includes('/api/settings/whatsapp/phone') && r.request().method() === 'POST',
         ),
+        page.waitForResponse(
+          (r) =>
+            r.url().includes('/api/settings/whatsapp/phone') && r.request().method() === 'GET',
+        ),
         removeButtons.first().click(),
       ])
-      await page.waitForTimeout(500)
+      await page.waitForTimeout(300)
     }
     await expect(page.getByText(/no phone sessions added yet/i)).toBeVisible({ timeout: 15_000 })
     await health.assertHealthy('/whatsapp')
@@ -489,18 +493,29 @@ test.describe('WhatsApp Messaging Hub & Booked WhatsApp Outreach (/whatsapp & /b
     expect(waText.toLowerCase()).not.toContain('app2.mfapis.club')
 
     // Verify native "Add phone" works directly on /settings without external API credentials
-    await Promise.all([
+    const [createRes] = await Promise.all([
       page.waitForResponse(
         (r) =>
           r.url().includes('/api/settings/whatsapp/phone') && r.request().method() === 'POST',
       ),
       waSection.getByRole('button', { name: /add phone/i }).click(),
     ])
+    const createdJson = await createRes.json().catch(() => ({}))
+    const createdPhoneId = createdJson?.data?.phone_id
+
     await expect(waSection.getByRole('button', { name: /^qr$/i }).first()).toBeVisible({
       timeout: 15_000,
     })
 
     await maybeSaveScreenshot(page, '08-settings-native-whatsapp-engine.png')
+
+    // Clean up temporary phone slot so repeat production E2E runs stay tidy
+    if (createdPhoneId) {
+      await page.request.post('/api/settings/whatsapp/phone', {
+        data: { action: 'delete', phone: createdPhoneId },
+      })
+    }
+
     await health.assertHealthy('/settings')
   })
 })

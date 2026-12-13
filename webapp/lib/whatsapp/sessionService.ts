@@ -55,6 +55,7 @@ export interface WaSession {
   qrCode: string | null
   qrDataUrl: string | null
   sock: WASocket | null
+  deleted?: boolean
   messages: WaMessageRecord[]
   notifications: WaNotificationRecord[]
   messageMap: Map<string, WaMessageRecord>
@@ -397,6 +398,7 @@ export async function startSession(
       rt.sessions.set(phoneId, session)
     } else {
       session.state = 'connecting'
+      session.deleted = false
       if (orgId) session.orgId = orgId
     }
 
@@ -441,6 +443,30 @@ export async function startSession(
     })
 
     sock.ev.on('connection.update', async (update) => {
+      if (session!.deleted || !rt.sessions.has(phoneId)) {
+        try {
+          sock.end(undefined)
+        } catch {}
+        return
+      }
+
+      // Cross-Lambda deletion check: if another serverless instance deleted this phone from PG,
+      // stop this socket immediately so rotating QR codes never resurrect a deleted session.
+      if (session!.orgId) {
+        const existsInDb = await prisma.wa_phone
+          .findUnique({ where: { phoneId }, select: { phoneId: true } })
+          .catch(() => ({ phoneId }))
+        if (!existsInDb) {
+          session!.deleted = true
+          rt.sessions.delete(phoneId)
+          rt.reconnectAttempts.delete(phoneId)
+          try {
+            sock.end(undefined)
+          } catch {}
+          return
+        }
+      }
+
       const { connection, lastDisconnect, qr } = update
 
       if (qr) {
@@ -762,28 +788,47 @@ export async function createPhone(orgId: string) {
 }
 
 export async function getAllPhonesMerged(orgId: string) {
+  const dbRows = await prisma.wa_phone
+    .findMany({ where: { orgId }, orderBy: { createdAt: 'desc' } })
+    .catch(() => null)
+
+  // When PostgreSQL is reachable, `wa_phones` is authoritative across serverless Lambdas:
+  // evict any stale in-memory session that was deleted on another Lambda instance.
+  if (dbRows !== null) {
+    const validIds = new Set(dbRows.map((r) => r.phoneId))
+    for (const [id, s] of rt.sessions.entries()) {
+      if (s.orgId === orgId && !validIds.has(id)) {
+        s.deleted = true
+        try {
+          s.sock?.end?.(undefined)
+        } catch {}
+        rt.sessions.delete(id)
+        rt.reconnectAttempts.delete(id)
+      }
+    }
+  }
+
   const memByPhoneId = new Map<string, ReturnType<typeof phoneData>>()
   for (const s of rt.sessions.values()) {
-    if (s.orgId === orgId) {
+    if (s.orgId === orgId && !s.deleted) {
       memByPhoneId.set(s.phoneId, phoneData(s))
     }
   }
 
-  const dbRows = await prisma.wa_phone
-    .findMany({ where: { orgId }, orderBy: { createdAt: 'desc' } })
-    .catch(() => [])
-
-  for (const row of dbRows) {
+  for (const row of dbRows ?? []) {
     if (!memByPhoneId.has(row.phoneId)) {
+      const qrDataUrl = row.qrCode
+        ? await QRCode.toDataURL(row.qrCode, { width: 256, margin: 2 }).catch(() => null)
+        : null
       memByPhoneId.set(row.phoneId, {
         phone_id: row.phoneId,
         org_id: row.orgId,
-        wa_state: 'DISCONNECTED',
-        is_ready: false,
+        wa_state: row.isReady ? 'CONNECTED' : 'DISCONNECTED',
+        is_ready: row.isReady,
         org_phone: row.orgPhone,
         qr_code: row.qrCode,
-        qr_code_data_url: null,
-        is_browser_open: false,
+        qr_code_data_url: qrDataUrl,
+        is_browser_open: row.isBrowserOpen,
       })
     }
   }
@@ -806,6 +851,24 @@ export function getQrCode(phoneOrId: string, orgId?: string | null): string | nu
   return s?.qrCode || null
 }
 
+export async function getQrCodeAsync(
+  phoneOrId: string,
+  orgId?: string | null,
+): Promise<string | null> {
+  const mem = getQrCode(phoneOrId, orgId)
+  if (mem) return mem
+  const row = await prisma.wa_phone
+    .findFirst({
+      where: {
+        ...(orgId ? { orgId } : {}),
+        OR: [{ phoneId: phoneOrId }, { orgPhone: phoneOrId }],
+      },
+      select: { qrCode: true },
+    })
+    .catch(() => null)
+  return row?.qrCode || null
+}
+
 export async function requestPairingCode(
   phoneOrId: string,
   phoneNumber: string,
@@ -826,17 +889,22 @@ export async function deletePhone(phoneOrId: string, orgId?: string | null): Pro
   const s = resolveSession(phoneOrId, orgId)
   const targetId = s?.phoneId ?? phoneOrId
   if (s) {
+    s.deleted = true
+    rt.sessions.delete(s.phoneId)
+    rt.reconnectAttempts.delete(s.phoneId)
     try {
       s.sock?.end?.(undefined)
     } catch {
       // Ignore socket close error
     }
-    rt.sessions.delete(s.phoneId)
   }
   await clearPostgresAuthState(targetId)
   const deleted = await prisma.wa_phone
     .deleteMany({
-      where: { phoneId: targetId, ...(orgId ? { orgId } : {}) },
+      where: {
+        OR: [{ phoneId: targetId }, { orgPhone: targetId }],
+        ...(orgId ? { orgId } : {}),
+      },
     })
     .catch(() => ({ count: 0 }))
   return Boolean(s || deleted.count > 0)
@@ -1158,6 +1226,7 @@ export const sessionService = {
   getAllPhonesMerged,
   getPhone,
   getQrCode,
+  getQrCodeAsync,
   requestPairingCode,
   getSessionByPhone,
   fetchChat,
