@@ -133,7 +133,7 @@ async function handleRequest(
     if (method === 'GET' && route === '/phones/qr') {
       const phone = getPhoneParam(req)
       if (!phone) return fail('x-phone header or ?phone= query required', 400)
-      const qr = sessionService.getQrCode(phone, orgId)
+      const qr = await sessionService.getQrCodeAsync(phone, orgId)
       if (!qr) {
         return fail('QR code not available yet — wait 2s or click Restart', 404)
       }

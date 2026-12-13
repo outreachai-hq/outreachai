@@ -11,7 +11,7 @@ export async function GET(req: NextRequest) {
   if (!phone) return NextResponse.json({ error: 'phone required' }, { status: 400 })
 
   const org = await ensureUserWaOrg(session.user.id)
-  const raw = sessionService.getQrCode(phone, org.id)
+  const raw = await sessionService.getQrCodeAsync(phone, org.id)
   if (!raw) {
     return NextResponse.json(
       { error: 'QR not ready yet — click Restart if running in a persistent Docker/Node server.' },
