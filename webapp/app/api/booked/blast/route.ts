@@ -7,20 +7,139 @@ import { ensureUserMeetingUrl, extractLinkedInProfileId } from '@/lib/linkedinAu
 
 export const maxDuration = 60
 
+export interface PreparedBlastDraft {
+  runId: string
+  leadName: string
+  company: string | null
+  to: string
+  subject: string
+  body: string
+}
+
+async function mirrorOutboundEmailToInbox(opts: {
+  userId: string
+  leadId: string
+  leadFullName: string
+  toEmail: string
+  subject: string
+  body: string
+  externalId: string
+  now: Date
+}) {
+  const threadKey = opts.toEmail.toLowerCase()
+  const conv = await prisma.conversation.upsert({
+    where: {
+      userId_channel_emailThreadKey: {
+        userId: opts.userId,
+        channel: 'email',
+        emailThreadKey: threadKey,
+      },
+    },
+    update: {
+      participantName: opts.leadFullName,
+      participantEmail: opts.toEmail,
+      subject: opts.subject,
+      leadId: opts.leadId,
+      lastSenderIsMe: true,
+      unread: false,
+      lastMessageAt: opts.now,
+      syncedAt: opts.now,
+    },
+    create: {
+      userId: opts.userId,
+      channel: 'email',
+      emailThreadKey: threadKey,
+      participantName: opts.leadFullName,
+      participantEmail: opts.toEmail,
+      subject: opts.subject,
+      leadId: opts.leadId,
+      lastSenderIsMe: true,
+      unread: false,
+      lastMessageAt: opts.now,
+      syncedAt: opts.now,
+    },
+    select: { id: true },
+  })
+
+  await prisma.message
+    .create({
+      data: {
+        conversationId: conv.id,
+        direction: 'out',
+        body: opts.body,
+        externalId: opts.externalId,
+        sentAt: opts.now,
+      },
+    })
+    .catch(() => {})
+}
+
 /**
  * POST /api/booked/blast
  * 1-Click Direct Multi-Channel Sender for Booked Agent runs:
  * - Sends personalized cold emails immediately via the user's connected EmailAccount (bypassing send-window deferrals)
+ * - Prepares instant 1-Click Gmail Web / Mail App drafts when no mailbox is connected yet (or if SMTP fails)
  * - Syncs sent email threads to Unified Inbox + advances runs to `waiting_reply`
  * - Returns `linkedinLeadIds` so the client launches 1-Click LinkedIn Auto-DM simultaneously
  */
 export async function POST(req: NextRequest) {
-  const userId = await getUserId(req)
-  if (!userId) {
+  const rawUserId = await getUserId(req)
+  if (!rawUserId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
+  const userId: string = rawUserId
 
   const body = await req.json().catch(() => ({}))
+
+  // Quick 1-click Gmail Web / Mailto completion handler
+  if (body?.action === 'mark_manual_sent' && typeof body?.runId === 'string') {
+    const run = await prisma.agentRun.findFirst({
+      where: { id: body.runId, agent: { userId } },
+      include: { lead: true },
+    })
+    if (!run || !run.lead.email) {
+      return NextResponse.json({ error: 'Run or lead email not found' }, { status: 404 })
+    }
+    const now = new Date()
+    const subject =
+      (typeof body.subject === 'string' && body.subject.trim()) ||
+      run.emailSubject ||
+      `Quick question for ${run.lead.firstName}`
+    const emailBody =
+      (typeof body.body === 'string' && body.body.trim()) || run.emailBody || ''
+    const manualMsgId = `<gmail-web.${run.id}.${Date.now()}@outreachai.in>`
+
+    await applyTransition(
+      { ...run, emailSubject: subject, emailBody, completedAt: null },
+      { type: 'EMAIL_SENT', messageId: manualMsgId, now },
+      { userId, leadEmail: run.lead.email },
+    )
+
+    await prisma.agentEvent
+      .create({
+        data: {
+          agentRunId: run.id,
+          type: 'direct_gmail_email_sent',
+          payload: { to: run.lead.email, subject },
+        },
+      })
+      .catch(() => {})
+
+    const fullName = `${run.lead.firstName} ${run.lead.lastName ?? ''}`.trim() || run.lead.email
+    await mirrorOutboundEmailToInbox({
+      userId,
+      leadId: run.lead.id,
+      leadFullName: fullName,
+      toEmail: run.lead.email,
+      subject,
+      body: emailBody,
+      externalId: manualMsgId,
+      now,
+    })
+
+    return NextResponse.json({ ok: true, markedSent: true, runId: run.id })
+  }
+
   const channels: 'both' | 'email' | 'linkedin' =
     body?.channels === 'email' || body?.channels === 'linkedin' ? body.channels : 'both'
   const runIds = Array.isArray(body?.runIds)
@@ -69,6 +188,40 @@ export async function POST(req: NextRequest) {
   let emailNeedsSetup = false
   const emailErrors: string[] = []
   const linkedinLeadIds: string[] = []
+  const preparedDrafts: PreparedBlastDraft[] = []
+
+  async function ensureDraftForRun(r: (typeof runs)[number]): Promise<{ subject: string; body: string }> {
+    let subject = r.emailSubject?.trim() || ''
+    let emailBody = r.emailBody?.trim() || ''
+
+    if (!subject || !emailBody) {
+      const senderName = r.agent.user.name || 'Outreach Team'
+      const generated = await generateSafeColdDraft({
+        userId,
+        offerBrief: r.agent.offerBrief,
+        senderName,
+        lead: r.lead,
+      })
+      if (generated.ok) {
+        subject = generated.draft.subject
+        emailBody = generated.draft.body
+      } else {
+        const fallback = buildFallbackColdDraft({
+          offerBrief: r.agent.offerBrief,
+          senderName,
+          lead: r.lead,
+        })
+        subject = fallback.subject
+        emailBody = fallback.body
+      }
+    }
+
+    if (meeting.url && !emailBody.includes('/meet/')) {
+      emailBody = `${emailBody}\n\nP.S. You can also grab a quick 15-min slot directly here: ${meeting.url}`
+    }
+
+    return { subject, body: emailBody }
+  }
 
   // 1. Collect LinkedIn lead IDs when LinkedIn channel is requested
   if (channels === 'both' || channels === 'linkedin') {
@@ -90,15 +243,35 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // 2. Direct Email Sending via user's connected EmailAccount
+  // 2. Direct Email Sending via user's connected EmailAccount (or prepare instant Gmail Web drafts)
   if (channels === 'both' || channels === 'email') {
     const emailAccountCount = await prisma.emailAccount.count({ where: { userId } })
     if (emailAccountCount === 0) {
       emailNeedsSetup = true
+      // Pre-build personalized drafts for up to 15 leads so user can send in 1 click via Gmail Web immediately!
+      for (const r of runs.slice(0, 15)) {
+        const toEmail = r.lead.email?.trim()
+        if (!toEmail || r.lastMessageId) continue
+        const draft = await ensureDraftForRun(r)
+        if (!r.emailSubject || !r.emailBody || r.error) {
+          await prisma.agentRun
+            .update({
+              where: { id: r.id },
+              data: { emailSubject: draft.subject, emailBody: draft.body, error: null },
+            })
+            .catch(() => {})
+        }
+        preparedDrafts.push({
+          runId: r.id,
+          leadName: `${r.lead.firstName} ${r.lead.lastName ?? ''}`.trim() || toEmail,
+          company: r.lead.company ?? null,
+          to: toEmail,
+          subject: draft.subject,
+          body: draft.body,
+        })
+      }
     } else {
       const now = new Date()
-      // A run that already sent any email is past initial outreach — a second
-      // "cold" email to the same person would be a duplicate.
       const alreadyEmailed = new Set(
         (
           await prisma.emailMessage.findMany({
@@ -135,35 +308,7 @@ export async function POST(req: NextRequest) {
         }
         let keepLock = false
 
-        let subject = r.emailSubject?.trim() || ''
-        let emailBody = r.emailBody?.trim() || ''
-
-        if (!subject || !emailBody) {
-          const senderName = r.agent.user.name || 'Outreach Team'
-          const generated = await generateSafeColdDraft({
-            userId,
-            offerBrief: r.agent.offerBrief,
-            senderName,
-            lead: r.lead,
-          })
-          if (generated.ok) {
-            subject = generated.draft.subject
-            emailBody = generated.draft.body
-          } else {
-            const fallback = buildFallbackColdDraft({
-              offerBrief: r.agent.offerBrief,
-              senderName,
-              lead: r.lead,
-            })
-            subject = fallback.subject
-            emailBody = fallback.body
-          }
-        }
-
-        // Include user's meeting link naturally if not already present
-        if (meeting.url && !emailBody.includes('/meet/')) {
-          emailBody = `${emailBody}\n\nP.S. You can also grab a quick 15-min slot directly here: ${meeting.url}`
-        }
+        const { subject, body: emailBody } = await ensureDraftForRun(r)
 
         try {
           const sendRes = await sendAgentEmailForRun({
@@ -183,9 +328,6 @@ export async function POST(req: NextRequest) {
             emailsSent++
             keepLock = true // applyTransition below clears the lock
 
-            // Go through the state machine so the first follow-up is scheduled
-            // 3 working days out (a raw step change left nextActionAt in the past,
-            // which fired follow-up #1 on the very next cron tick).
             await applyTransition(
               { ...r, emailSubject: subject, emailBody, completedAt: null },
               { type: 'EMAIL_SENT', messageId: sendRes.messageId, now },
@@ -209,54 +351,17 @@ export async function POST(req: NextRequest) {
               })
               .catch(() => {})
 
-            // Mirror outbound thread into Unified Inbox
             const fullName = `${r.lead.firstName} ${r.lead.lastName ?? ''}`.trim() || toEmail
-            const threadKey = toEmail.toLowerCase()
-            const conv = await prisma.conversation.upsert({
-              where: {
-                userId_channel_emailThreadKey: {
-                  userId,
-                  channel: 'email',
-                  emailThreadKey: threadKey,
-                },
-              },
-              update: {
-                participantName: fullName,
-                participantEmail: toEmail,
-                subject,
-                leadId: r.lead.id,
-                lastSenderIsMe: true,
-                unread: false,
-                lastMessageAt: now,
-                syncedAt: now,
-              },
-              create: {
-                userId,
-                channel: 'email',
-                emailThreadKey: threadKey,
-                participantName: fullName,
-                participantEmail: toEmail,
-                subject,
-                leadId: r.lead.id,
-                lastSenderIsMe: true,
-                unread: false,
-                lastMessageAt: now,
-                syncedAt: now,
-              },
-              select: { id: true },
+            await mirrorOutboundEmailToInbox({
+              userId,
+              leadId: r.lead.id,
+              leadFullName: fullName,
+              toEmail,
+              subject,
+              body: emailBody,
+              externalId: sendRes.messageId,
+              now,
             })
-
-            await prisma.message
-              .create({
-                data: {
-                  conversationId: conv.id,
-                  direction: 'out',
-                  body: emailBody,
-                  externalId: sendRes.messageId,
-                  sentAt: now,
-                },
-              })
-              .catch(() => {})
           } else {
             emailsFailed++
             emailErrors.push(
@@ -264,12 +369,32 @@ export async function POST(req: NextRequest) {
                 ? `${toEmail}: unsubscribed, not sent`
                 : `${toEmail}: mailbox daily limit reached, try again tomorrow`,
             )
+            if (preparedDrafts.length < 15) {
+              preparedDrafts.push({
+                runId: r.id,
+                leadName: `${r.lead.firstName} ${r.lead.lastName ?? ''}`.trim() || toEmail,
+                company: r.lead.company ?? null,
+                to: toEmail,
+                subject,
+                body: emailBody,
+              })
+            }
           }
         } catch (err) {
           emailsFailed++
           emailErrors.push(
             `${toEmail}: ${err instanceof Error ? err.message : 'SMTP send failed'}`,
           )
+          if (preparedDrafts.length < 15) {
+            preparedDrafts.push({
+              runId: r.id,
+              leadName: `${r.lead.firstName} ${r.lead.lastName ?? ''}`.trim() || toEmail,
+              company: r.lead.company ?? null,
+              to: toEmail,
+              subject,
+              body: emailBody,
+            })
+          }
         } finally {
           if (!keepLock) {
             await prisma.agentRun
@@ -289,6 +414,7 @@ export async function POST(req: NextRequest) {
     alreadyContacted,
     remaining,
     emailErrors: emailErrors.slice(0, 5),
+    preparedDrafts,
     linkedinLeadIds,
     meetingUrl: meeting.url,
   })

@@ -642,12 +642,15 @@ export async function topUpAgentLeads(agentId: string, deadlineMs: number) {
 }
 
 async function pickAgentSender(agent: { userId: string; emailAccountId: string | null; timezone: string }) {
-  const account = agent.emailAccountId
+  let account = agent.emailAccountId
     ? await prisma.emailAccount.findFirst({ where: { id: agent.emailAccountId, userId: agent.userId } })
-    : await prisma.emailAccount.findFirst({
-        where: { userId: agent.userId },
-        orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
-      })
+    : null
+  if (!account) {
+    account = await prisma.emailAccount.findFirst({
+      where: { userId: agent.userId },
+      orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+    })
+  }
 
   if (!account) return { account: null, reason: 'No email sending account connected' }
   if (

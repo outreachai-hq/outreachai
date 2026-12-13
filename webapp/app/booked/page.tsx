@@ -6,8 +6,11 @@ import {
   AlertTriangle,
   Bot,
   CalendarCheck,
+  Check,
   Clock,
+  Copy,
   CreditCard,
+  ExternalLink,
   Loader2,
   Mail,
   Pause,
@@ -17,9 +20,12 @@ import {
   Send,
   Settings2,
   Sparkles,
+  X,
   Zap,
 } from 'lucide-react'
 import AppShell from '@/components/AppShell'
+import { ConnectEmailForm } from '@/components/ConnectEmailForm'
+import { useToast } from '@/components/ToastProvider'
 import { BookedWizard } from '@/components/booked/BookedWizard'
 import { BookedRunDrawer } from '@/components/booked/BookedRunDrawer'
 import { LinkedInAutopilotBanner } from '@/components/LinkedInAutopilotBanner'
@@ -94,7 +100,17 @@ function formatFriendlyRunError(raw: string | null): string | null {
   return raw.length > 120 ? `${raw.slice(0, 117)}…` : raw
 }
 
+interface PreparedEmailDraft {
+  runId: string
+  leadName: string
+  company: string | null
+  to: string
+  subject: string
+  body: string
+}
+
 export default function BookedPage() {
+  const { toast } = useToast()
   const [dash, setDash] = useState<BookedDashboardData | null>(null)
   const [runs, setRuns] = useState<AgentRunSummary[]>([])
   const [loading, setLoading] = useState(true)
@@ -109,6 +125,16 @@ export default function BookedPage() {
   const [stepFilter, setStepFilter] = useState<string>('all')
   const [searchQ, setSearchQ] = useState('')
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
+
+  // Quick Email Send & Connect Modal (always visible on screen even when scrolled down!)
+  const [quickEmailDrafts, setQuickEmailDrafts] = useState<PreparedEmailDraft[]>([])
+  const [quickEmailIndex, setQuickEmailIndex] = useState(0)
+  const [quickEmailTab, setQuickEmailTab] = useState<'gmail' | 'connect'>('gmail')
+  const [pendingEmailRunIds, setPendingEmailRunIds] = useState<string[] | undefined>(undefined)
+  const [editSubject, setEditSubject] = useState('')
+  const [editBody, setEditBody] = useState('')
+  const [copiedQuickEmail, setCopiedQuickEmail] = useState(false)
+  const [smtpFallbackReason, setSmtpFallbackReason] = useState<string | null>(null)
 
   useEffect(() => {
     setAutopilotBatch(loadAutopilotBatchFromSession())
@@ -213,16 +239,23 @@ export default function BookedPage() {
       })
       const json = await res.json().catch(() => ({}))
       if (!res.ok || !json.url) {
-        setError(json.error || 'Could not generate Stripe Payment Link')
+        const msg = json.error || 'Could not generate Stripe Payment Link'
+        setError(msg)
+        toast({ title: 'Payment Link failed', description: msg, variant: 'error' })
         return
       }
       navigator.clipboard?.writeText(json.url).catch(() => {})
-      setActionMsg(
-        `Copied Stripe Payment Link (${json.url})${json.quoteId ? ` + finalized Quote ${json.quoteId}` : ''}! CRM Deal auto-marks Closed Won when paid.`,
-      )
+      const msg = `Copied Stripe Payment Link (${json.url})${json.quoteId ? ` + finalized Quote ${json.quoteId}` : ''}! CRM Deal auto-marks Closed Won when paid.`
+      setActionMsg(msg)
+      toast({
+        title: 'Stripe Payment Link Copied!',
+        description: 'Link + Quote copied to clipboard. Deal auto-marks Closed Won on payment.',
+        variant: 'success',
+      })
       await refreshAll()
     } catch {
       setError('Network error generating Stripe Payment Link')
+      toast({ title: 'Network error generating Stripe Payment Link', variant: 'error' })
     } finally {
       setBusyAction(null)
     }
@@ -239,13 +272,18 @@ export default function BookedPage() {
       })
       const json = await res.json()
       if (!res.ok) {
-        setError(json.error || 'Could not process refund dispute')
+        const msg = json.error || 'Could not process refund dispute'
+        setError(msg)
+        toast({ title: 'Dispute failed', description: msg, variant: 'error' })
         return
       }
-      setActionMsg(`Refunded $${((json.refundCents ?? 0) / 100).toFixed(2)} back to your credit balance.`)
+      const msg = `Refunded $${((json.refundCents ?? 0) / 100).toFixed(2)} back to your credit balance.`
+      setActionMsg(msg)
+      toast({ title: 'Outcome Refunded', description: msg, variant: 'success' })
       await refreshAll()
     } catch {
       setError('Network error submitting dispute')
+      toast({ title: 'Network error submitting dispute', variant: 'error' })
     } finally {
       setBusyAction(null)
     }
@@ -262,16 +300,86 @@ export default function BookedPage() {
       })
       const json = await res.json()
       if (!res.ok) {
-        setError(json.error || 'Could not dispute no-show')
+        const msg = json.error || 'Could not dispute no-show'
+        setError(msg)
+        toast({ title: 'Could not mark no-show', description: msg, variant: 'error' })
         return
       }
       setActionMsg('Booking closed as no-show.')
+      toast({ title: 'Booking closed as no-show', variant: 'success' })
       await refreshAll()
     } catch {
       setError('Network error marking no-show')
+      toast({ title: 'Network error marking no-show', variant: 'error' })
     } finally {
       setBusyAction(null)
     }
+  }
+
+  function openQuickEmailModal(
+    drafts: PreparedEmailDraft[],
+    specificRunIds?: string[],
+    fallbackNote?: string | null,
+  ) {
+    if (drafts.length === 0) return
+    setQuickEmailDrafts(drafts)
+    setQuickEmailIndex(0)
+    setEditSubject(drafts[0].subject)
+    setEditBody(drafts[0].body)
+    setQuickEmailTab('gmail')
+    setPendingEmailRunIds(specificRunIds)
+    setSmtpFallbackReason(fallbackNote ?? null)
+    setCopiedQuickEmail(false)
+  }
+
+  function stepToQuickDraft(nextIdx: number, list = quickEmailDrafts) {
+    if (nextIdx >= list.length) {
+      setQuickEmailDrafts([])
+      setSmtpFallbackReason(null)
+      return
+    }
+    setQuickEmailIndex(nextIdx)
+    setEditSubject(list[nextIdx].subject)
+    setEditBody(list[nextIdx].body)
+    setCopiedQuickEmail(false)
+  }
+
+  async function handleQuickComposeSend(mode: 'gmail' | 'mailto') {
+    const current = quickEmailDrafts[quickEmailIndex]
+    if (!current) return
+
+    const url =
+      mode === 'gmail'
+        ? `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(current.to)}&su=${encodeURIComponent(editSubject)}&body=${encodeURIComponent(editBody)}`
+        : `mailto:${encodeURIComponent(current.to)}?subject=${encodeURIComponent(editSubject)}&body=${encodeURIComponent(editBody)}`
+
+    // Open Gmail Web synchronously inside click gesture so popup blocker never blocks it
+    if (mode === 'gmail') {
+      window.open(url, '_blank', 'noopener,noreferrer')
+    } else {
+      window.location.href = url
+    }
+
+    fetch('/api/booked/blast', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'mark_manual_sent',
+        runId: current.runId,
+        subject: editSubject,
+        body: editBody,
+      }),
+    })
+      .then(() => refreshAll())
+      .catch(() => {})
+
+    toast({
+      title: mode === 'gmail' ? `Opened Gmail for ${current.leadName}!` : `Opened Mail App for ${current.leadName}!`,
+      description: 'Pre-filled with your personalized email + meeting link and synced to Inbox.',
+      variant: 'success',
+    })
+
+    stepToQuickDraft(quickEmailIndex + 1)
   }
 
   async function handleDirectBlast(
@@ -310,7 +418,7 @@ export default function BookedPage() {
         }
       }
 
-      // Send Emails directly via connected mailbox
+      // Send Emails directly via connected mailbox (or open 1-Click Gmail / Connect modal if not configured)
       let emailsSent = 0
       let emailsRemaining = 0
       if (channels === 'both' || channels === 'email') {
@@ -328,15 +436,32 @@ export default function BookedPage() {
         }
         emailsSent = json.emailsSent ?? 0
         emailsRemaining = json.remaining ?? 0
+        const drafts: PreparedEmailDraft[] = Array.isArray(json.preparedDrafts) ? json.preparedDrafts : []
+
         if (json.emailNeedsSetup) {
           setEmailSetupBanner(true)
+          if (drafts.length > 0) {
+            openQuickEmailModal(drafts, specificRunIds, null)
+          } else {
+            toast({
+              title: 'Connect your email mailbox first',
+              description: 'Open Settings -> Email Accounts to connect Gmail or SMTP in 30 seconds.',
+              variant: 'info',
+            })
+          }
         } else if (emailsSent === 0 && json.emailErrors?.length > 0) {
           setError(json.emailErrors[0])
+          if (drafts.length > 0) {
+            openQuickEmailModal(drafts, specificRunIds, json.emailErrors[0])
+          } else {
+            toast({ title: 'Could not send email', description: json.emailErrors[0], variant: 'error' })
+          }
         } else if (emailsSent === 0 && json.alreadyContacted > 0 && channels === 'email') {
-          setActionMsg(`All ${json.alreadyContacted} lead${json.alreadyContacted === 1 ? ' was' : 's were'} already emailed — follow-ups go out automatically.`)
+          const msg = `All ${json.alreadyContacted} lead${json.alreadyContacted === 1 ? ' was' : 's were'} already emailed — follow-ups go out automatically.`
+          setActionMsg(msg)
+          toast({ title: 'Already Emailed', description: msg, variant: 'info' })
         }
       } else if (channels === 'linkedin') {
-        // Clear stale run errors in DB
         fetch('/api/booked/blast', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -354,14 +479,24 @@ export default function BookedPage() {
         const more = emailsRemaining > 0
           ? ` ${emailsRemaining} email${emailsRemaining === 1 ? '' : 's'} still queued — click Send again to continue.`
           : ''
-        setActionMsg(`✅ ${parts.join(' + ')}! Replies sync automatically to Unified Inbox.${more}`)
+        const fullMsg = `✅ ${parts.join(' + ')}! Replies sync automatically to Unified Inbox.${more}`
+        setActionMsg(fullMsg)
+        toast({
+          title: parts.join(' + '),
+          description: 'Replies sync automatically to Unified Inbox.',
+          variant: 'success',
+        })
       } else if (emailsRemaining > 0) {
-        setActionMsg(`${emailsRemaining} email${emailsRemaining === 1 ? '' : 's'} are being sent by another process — refresh in a minute.`)
+        const msg = `${emailsRemaining} email${emailsRemaining === 1 ? '' : 's'} are being sent by another process — refresh in a minute.`
+        setActionMsg(msg)
+        toast({ title: 'Sending in progress', description: msg, variant: 'info' })
       }
 
       await refreshAll()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to send outreach')
+      const msg = err instanceof Error ? err.message : 'Failed to send outreach'
+      setError(msg)
+      toast({ title: 'Outreach action failed', description: msg, variant: 'error' })
     } finally {
       setBusyAction(null)
     }
@@ -882,6 +1017,174 @@ export default function BookedPage() {
             onClose={() => setSelectedRunId(null)}
             onChanged={refreshAll}
           />
+        )}
+
+        {/* Centered Quick-Send & Connect Email Modal (always visible regardless of scroll position!) */}
+        {quickEmailDrafts.length > 0 && quickEmailDrafts[quickEmailIndex] && (
+          <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+            <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-200 dark:border-gray-800 shadow-2xl w-full max-w-xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                    <Mail className="w-4 h-4 text-emerald-600" />
+                    Send Personalized Email ({quickEmailIndex + 1} of {quickEmailDrafts.length})
+                  </h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                    Send immediately via your logged-in Gmail in 1 click, or connect your mailbox once for automatic background sending.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setQuickEmailDrafts([])}
+                  className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800"
+                  aria-label="Close email modal"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Mode Switcher Tabs */}
+              <div className="px-5 pt-3 flex items-center gap-2 border-b border-gray-100 dark:border-gray-800">
+                <button
+                  type="button"
+                  onClick={() => setQuickEmailTab('gmail')}
+                  className={`px-3 py-2 text-xs font-semibold border-b-2 -mb-px transition-colors ${
+                    quickEmailTab === 'gmail'
+                      ? 'border-emerald-600 text-emerald-700 dark:text-emerald-400'
+                      : 'border-transparent text-gray-500 hover:text-gray-800'
+                  }`}
+                >
+                  🚀 1-Click Send via Gmail (No Setup)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQuickEmailTab('connect')}
+                  className={`px-3 py-2 text-xs font-semibold border-b-2 -mb-px transition-colors ${
+                    quickEmailTab === 'connect'
+                      ? 'border-blue-600 text-blue-600 dark:text-blue-400'
+                      : 'border-transparent text-gray-500 hover:text-gray-800'
+                  }`}
+                >
+                  ⚡ Connect Mailbox for Auto-Send
+                </button>
+              </div>
+
+              {quickEmailTab === 'gmail' ? (
+                <div className="p-5 space-y-3.5">
+                  {smtpFallbackReason && (
+                    <div className="rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+                      Background SMTP note: {smtpFallbackReason}. You can send right now via Gmail below!
+                    </div>
+                  )}
+
+                  <div className="rounded-xl bg-gray-50 dark:bg-gray-800/60 border border-gray-200 dark:border-gray-700 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                    <div>
+                      <span className="text-gray-500">To: </span>
+                      <strong className="text-gray-900 dark:text-white">
+                        {quickEmailDrafts[quickEmailIndex].leadName}
+                      </strong>{' '}
+                      <span className="text-gray-500">
+                        &lt;{quickEmailDrafts[quickEmailIndex].to}&gt;
+                      </span>
+                    </div>
+                    {quickEmailDrafts.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => stepToQuickDraft(quickEmailIndex + 1)}
+                        className="text-blue-600 font-semibold hover:underline"
+                      >
+                        Skip →
+                      </button>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">
+                      Subject
+                    </label>
+                    <input
+                      type="text"
+                      value={editSubject}
+                      onChange={(e) => setEditSubject(e.target.value)}
+                      className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2 text-xs sm:text-sm text-gray-900 dark:text-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">
+                      Personalized Message (Includes Booking Link)
+                    </label>
+                    <textarea
+                      rows={6}
+                      value={editBody}
+                      onChange={(e) => setEditBody(e.target.value)}
+                      className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2 text-xs sm:text-sm text-gray-900 dark:text-white leading-relaxed"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleQuickComposeSend('gmail')}
+                        className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition-colors"
+                      >
+                        <ExternalLink className="w-4 h-4" />
+                        Open in Gmail &amp; Send Now ↗
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleQuickComposeSend('mailto')}
+                        className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-semibold border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-200 hover:bg-gray-50 transition-colors"
+                      >
+                        <Mail className="w-3.5 h-3.5" />
+                        Mail App
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard
+                          ?.writeText(`Subject: ${editSubject}\n\n${editBody}`)
+                          .catch(() => {})
+                        setCopiedQuickEmail(true)
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg text-xs font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800"
+                    >
+                      {copiedQuickEmail ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-600" /> Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" /> Copy
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="p-5">
+                  <ConnectEmailForm
+                    onConnected={async (acc) => {
+                      toast({
+                        title: `Connected ${acc.email}!`,
+                        description: 'Sending your queued email(s) automatically now…',
+                        variant: 'success',
+                      })
+                      const targetIds = pendingEmailRunIds
+                      setQuickEmailDrafts([])
+                      await refreshAll()
+                      await handleDirectBlast('email', targetIds)
+                    }}
+                    onCancel={() => setQuickEmailTab('gmail')}
+                  />
+                </div>
+              )}
+            </div>
+          </div>
         )}
       </div>
     </AppShell>
