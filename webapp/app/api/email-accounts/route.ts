@@ -246,5 +246,17 @@ export async function DELETE(req: NextRequest) {
   const body = await req.json().catch(() => null)
   if (!body?.id) return NextResponse.json({ error: 'id required' }, { status: 400 })
   await prisma.emailAccount.deleteMany({ where: { id: body.id, userId } })
+
+  // Campaigns without a mailbox pool send from the default account: if the
+  // default was just removed, promote the oldest remaining one so sends don't stop.
+  const hasDefault = await prisma.emailAccount.count({ where: { userId, isDefault: true } })
+  if (hasDefault === 0) {
+    const next = await prisma.emailAccount.findFirst({
+      where: { userId },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true },
+    })
+    if (next) await prisma.emailAccount.update({ where: { id: next.id }, data: { isDefault: true } })
+  }
   return NextResponse.json({ ok: true })
 }

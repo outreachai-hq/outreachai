@@ -2,8 +2,10 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getUserId } from '@/lib/getUserId'
 import { buildFallbackColdDraft, generateSafeColdDraft } from '@/lib/booked/drafter'
-import { sendAgentEmailForRun } from '@/lib/booked/runner'
+import { applyTransition, sendAgentEmailForRun } from '@/lib/booked/runner'
 import { ensureUserMeetingUrl, extractLinkedInProfileId } from '@/lib/linkedinAutoReply'
+
+export const maxDuration = 60
 
 /**
  * POST /api/booked/blast
@@ -28,6 +30,8 @@ export async function POST(req: NextRequest) {
   const runs = await prisma.agentRun.findMany({
     where: {
       agent: { userId },
+      // Never re-open runs the user closed or that already finished.
+      status: { in: ['active', 'failed'] },
       ...(runIds.length > 0
         ? { id: { in: runIds.slice(0, 100) } }
         : {
@@ -56,6 +60,10 @@ export async function POST(req: NextRequest) {
   const origin = (req.nextUrl ?? new URL(req.url)).origin
   const meeting = await ensureUserMeetingUrl(userId, origin)
 
+  // Leave headroom under maxDuration; unsent runs stay put for the next click.
+  const deadline = Date.now() + 45_000
+  let remaining = 0
+  let alreadyContacted = 0
   let emailsSent = 0
   let emailsFailed = 0
   let emailNeedsSetup = false
@@ -89,9 +97,43 @@ export async function POST(req: NextRequest) {
       emailNeedsSetup = true
     } else {
       const now = new Date()
+      // A run that already sent any email is past initial outreach — a second
+      // "cold" email to the same person would be a duplicate.
+      const alreadyEmailed = new Set(
+        (
+          await prisma.emailMessage.findMany({
+            where: { agentRunId: { in: runs.map((r) => r.id) } },
+            select: { agentRunId: true },
+            distinct: ['agentRunId'],
+          })
+        ).map((m) => m.agentRunId),
+      )
+
       for (const r of runs) {
         const toEmail = r.lead.email?.trim()
         if (!toEmail) continue
+        if (r.lastMessageId || alreadyEmailed.has(r.id)) {
+          alreadyContacted++
+          continue
+        }
+        if (Date.now() > deadline) {
+          remaining++
+          continue
+        }
+
+        // Claim the run so the cron tick (or a second click) can't send it concurrently.
+        const claimed = await prisma.agentRun.updateMany({
+          where: {
+            id: r.id,
+            OR: [{ lockedUntil: null }, { lockedUntil: { lt: new Date() } }],
+          },
+          data: { lockedUntil: new Date(Date.now() + 5 * 60_000) },
+        })
+        if (claimed.count === 0) {
+          remaining++
+          continue
+        }
+        let keepLock = false
 
         let subject = r.emailSubject?.trim() || ''
         let emailBody = r.emailBody?.trim() || ''
@@ -139,18 +181,16 @@ export async function POST(req: NextRequest) {
 
           if ('sent' in sendRes && sendRes.sent) {
             emailsSent++
+            keepLock = true // applyTransition below clears the lock
 
-            await prisma.agentRun.update({
-              where: { id: r.id },
-              data: {
-                status: 'active',
-                currentStep: 'waiting_reply',
-                emailSubject: subject,
-                emailBody,
-                lastMessageId: sendRes.messageId,
-                error: null,
-              },
-            })
+            // Go through the state machine so the first follow-up is scheduled
+            // 3 working days out (a raw step change left nextActionAt in the past,
+            // which fired follow-up #1 on the very next cron tick).
+            await applyTransition(
+              { ...r, emailSubject: subject, emailBody, completedAt: null },
+              { type: 'EMAIL_SENT', messageId: sendRes.messageId, now },
+              { userId, leadEmail: toEmail },
+            )
 
             await prisma.draftMessage
               .updateMany({
@@ -219,13 +259,23 @@ export async function POST(req: NextRequest) {
               .catch(() => {})
           } else {
             emailsFailed++
-            emailErrors.push(`${toEmail}: skipped/rate-limited`)
+            emailErrors.push(
+              'skippedReason' in sendRes && sendRes.skippedReason === 'suppressed'
+                ? `${toEmail}: unsubscribed, not sent`
+                : `${toEmail}: mailbox daily limit reached, try again tomorrow`,
+            )
           }
         } catch (err) {
           emailsFailed++
           emailErrors.push(
             `${toEmail}: ${err instanceof Error ? err.message : 'SMTP send failed'}`,
           )
+        } finally {
+          if (!keepLock) {
+            await prisma.agentRun
+              .update({ where: { id: r.id }, data: { lockedUntil: null } })
+              .catch(() => {})
+          }
         }
       }
     }
@@ -236,6 +286,8 @@ export async function POST(req: NextRequest) {
     emailsSent,
     emailsFailed,
     emailNeedsSetup,
+    alreadyContacted,
+    remaining,
     emailErrors: emailErrors.slice(0, 5),
     linkedinLeadIds,
     meetingUrl: meeting.url,

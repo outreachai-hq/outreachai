@@ -30,6 +30,21 @@ import {
 } from '@/lib/linkedinAutopilotClient'
 import type { AgentRunSummary, BookedDashboardData } from '@/components/booked/types'
 
+// Steps where the first cold email has not gone out yet (mirrors /api/booked/blast).
+const UNSENT_EMAIL_STEPS = new Set(['research', 'draft', 'awaiting_approval', 'send', 'failed'])
+
+// Runs in these steps already replied, booked or ended — a cold DM would be wrong.
+const NO_DM_STEPS = new Set([
+  'reply_received',
+  'classifying',
+  'handling_objection',
+  'booking',
+  'meeting_proposed',
+  'meeting_verified',
+  'completed',
+  'closed',
+])
+
 const FUNNEL_LABELS: Array<{ key: string; label: string }> = [
   { key: 'draft', label: 'Drafting' },
   { key: 'awaiting_approval', label: 'Approval Queue' },
@@ -241,7 +256,9 @@ export default function BookedPage() {
       const targetRuns = specificRunIds
         ? runs.filter((r) => specificRunIds.includes(r.id))
         : runs
+      // Never DM leads whose run is closed, replied or already in the meeting stage.
       const linkedinTargets = targetRuns
+        .filter((r) => r.status !== 'completed' && !NO_DM_STEPS.has(r.currentStep))
         .filter((r) => Boolean(r.lead.linkedinUrl && r.lead.linkedinUrl.includes('linkedin.com')))
         .map((r) => r.lead.id)
 
@@ -263,6 +280,7 @@ export default function BookedPage() {
 
       // Send Emails directly via connected mailbox
       let emailsSent = 0
+      let emailsRemaining = 0
       if (channels === 'both' || channels === 'email') {
         const res = await fetch('/api/booked/blast', {
           method: 'POST',
@@ -277,10 +295,13 @@ export default function BookedPage() {
           throw new Error(json.error || 'Could not send emails')
         }
         emailsSent = json.emailsSent ?? 0
+        emailsRemaining = json.remaining ?? 0
         if (json.emailNeedsSetup) {
           setEmailSetupBanner(true)
         } else if (emailsSent === 0 && json.emailErrors?.length > 0) {
           setError(json.emailErrors[0])
+        } else if (emailsSent === 0 && json.alreadyContacted > 0 && channels === 'email') {
+          setActionMsg(`All ${json.alreadyContacted} lead${json.alreadyContacted === 1 ? ' was' : 's were'} already emailed — follow-ups go out automatically.`)
         }
       } else if (channels === 'linkedin') {
         // Clear stale run errors in DB
@@ -298,7 +319,12 @@ export default function BookedPage() {
       if (emailsSent > 0) parts.push(`Sent ${emailsSent} personalized email${emailsSent === 1 ? '' : 's'}`)
       if (liLaunchedCount > 0) parts.push(`Launched ${liLaunchedCount} LinkedIn DM${liLaunchedCount === 1 ? '' : 's'}`)
       if (parts.length > 0) {
-        setActionMsg(`✅ ${parts.join(' + ')}! Replies sync automatically to Unified Inbox.`)
+        const more = emailsRemaining > 0
+          ? ` ${emailsRemaining} email${emailsRemaining === 1 ? '' : 's'} still queued — click Send again to continue.`
+          : ''
+        setActionMsg(`✅ ${parts.join(' + ')}! Replies sync automatically to Unified Inbox.${more}`)
+      } else if (emailsRemaining > 0) {
+        setActionMsg(`${emailsRemaining} email${emailsRemaining === 1 ? '' : 's'} are being sent by another process — refresh in a minute.`)
       }
 
       await refreshAll()
@@ -310,9 +336,15 @@ export default function BookedPage() {
   }
 
   const showWizard = editingWizard || (!loading && dash && !dash.agent)
-  const emailReadyCount = runs.filter((r) => Boolean(r.lead.email)).length
-  const linkedinReadyCount = runs.filter((r) =>
-    Boolean(r.lead.linkedinUrl && r.lead.linkedinUrl.includes('linkedin.com')),
+  // Count only leads the blast would actually message (same steps the API picks).
+  const emailReadyCount = runs.filter(
+    (r) => Boolean(r.lead.email) && r.status !== 'completed' && UNSENT_EMAIL_STEPS.has(r.currentStep),
+  ).length
+  const linkedinReadyCount = runs.filter(
+    (r) =>
+      r.status !== 'completed' &&
+      !NO_DM_STEPS.has(r.currentStep) &&
+      Boolean(r.lead.linkedinUrl && r.lead.linkedinUrl.includes('linkedin.com')),
   ).length
 
   return (
@@ -594,7 +626,7 @@ export default function BookedPage() {
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        disabled={busyAction !== null}
+                        disabled={busyAction !== null || (emailReadyCount === 0 && linkedinReadyCount === 0)}
                         onClick={() => void handleDirectBlast('both')}
                         className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-sm disabled:opacity-60 transition-colors"
                       >

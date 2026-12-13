@@ -71,6 +71,27 @@ export async function POST(req: NextRequest) {
 
   const now = new Date()
   let skippedNoLinkedInUrl = 0
+  let skippedAlreadyMessaged = 0
+
+  // A repeated click (or "Send All" over a list that was already messaged) must not
+  // DM the same person twice: skip profiles with a live or delivered action of this
+  // type in the last 30 days, and duplicates inside this request.
+  const candidateProfileIds = leads
+    .map((l) => extractLinkedInProfileId(l.linkedinUrl))
+    .filter((p): p is string => Boolean(p))
+  const recentActions = candidateProfileIds.length
+    ? await prisma.linkedInAction.findMany({
+        where: {
+          userId,
+          actionType,
+          profileId: { in: candidateProfileIds },
+          status: { in: ['pending', 'picked_up', 'done'] },
+          createdAt: { gte: new Date(now.getTime() - 30 * 86_400_000) },
+        },
+        select: { profileId: true },
+      })
+    : []
+  const alreadyMessaged = new Set(recentActions.map((a) => a.profileId.toLowerCase()))
   const queuedItems: Array<{
     actionId: string
     leadId: string
@@ -88,6 +109,11 @@ export async function POST(req: NextRequest) {
       skippedNoLinkedInUrl++
       continue
     }
+    if (alreadyMessaged.has(profileId)) {
+      skippedAlreadyMessaged++
+      continue
+    }
+    alreadyMessaged.add(profileId)
 
     let rendered = renderLinkedInTemplate(messageTemplate, {
       firstName: lead.firstName,
@@ -212,6 +238,7 @@ export async function POST(req: NextRequest) {
     {
       queuedCount: queuedItems.length,
       skippedNoLinkedInUrl,
+      skippedAlreadyMessaged,
       meetingUrl: meeting.url,
       queuedItems,
     },

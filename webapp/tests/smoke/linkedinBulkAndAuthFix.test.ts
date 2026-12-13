@@ -104,6 +104,7 @@ describe('Bulk LinkedIn Outreach & Reply-to-Meeting Loop', () => {
         aiOpener: null,
       },
     ] as never)
+    vi.mocked(prisma.linkedInAction.findMany).mockResolvedValueOnce([] as never)
     vi.mocked(prisma.contact.findFirst).mockResolvedValue(null)
     vi.mocked(prisma.contact.create).mockResolvedValue({ id: 'ct_1' } as never)
     vi.mocked(prisma.conversation.upsert).mockResolvedValue({ id: 'conv_1' } as never)
@@ -215,7 +216,7 @@ describe('Bulk LinkedIn Outreach & Reply-to-Meeting Loop', () => {
       campaignLeadId: null,
       actionType: 'chat_message',
     } as never)
-    vi.mocked(prisma.linkedInAction.update).mockResolvedValueOnce({} as never)
+    vi.mocked(prisma.linkedInAction.updateMany).mockResolvedValueOnce({ count: 1 } as never)
     vi.mocked(prisma.lead.update).mockResolvedValueOnce({} as never)
 
     const req = new NextRequest('https://outreachai.in/api/linkedin-actions/act_1', {
@@ -230,5 +231,82 @@ describe('Bulk LinkedIn Outreach & Reply-to-Meeting Loop', () => {
       where: { id: 'lead_99' },
       data: { status: 'completed' },
     })
+  })
+
+  it('PATCH /api/linkedin-actions/[id] ignores a duplicate "done" so the sequence never advances twice', async () => {
+    vi.mocked(prisma.linkedInAction.findFirst).mockResolvedValueOnce({
+      id: 'act_2', userId: 'user_test_123', leadId: 'lead_1', campaignLeadId: 'cl_1',
+      actionType: 'chat_message', status: 'done',
+    } as never)
+    vi.mocked(prisma.linkedInAction.updateMany).mockResolvedValueOnce({ count: 0 } as never)
+
+    const res = await patchLinkedInActionRoute(
+      new NextRequest('https://outreachai.in/api/linkedin-actions/act_2', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'done' }),
+      }),
+      { params: Promise.resolve({ id: 'act_2' }) },
+    )
+    expect(await res.json()).toMatchObject({ ok: true, duplicate: true })
+    expect(prisma.campaignLead.update).not.toHaveBeenCalled()
+    expect(prisma.lead.update).not.toHaveBeenCalled()
+  })
+
+  it('PATCH /api/linkedin-actions/[id] advances currentStepId with the step so the DM is not queued again', async () => {
+    vi.mocked(prisma.linkedInAction.findFirst).mockResolvedValueOnce({
+      id: 'act_3', userId: 'user_test_123', leadId: null, campaignLeadId: 'cl_1',
+      actionType: 'chat_message', status: 'picked_up',
+    } as never)
+    vi.mocked(prisma.linkedInAction.updateMany).mockResolvedValueOnce({ count: 1 } as never)
+    vi.mocked(prisma.campaignLead.findUnique).mockResolvedValueOnce({
+      id: 'cl_1', leadId: 'lead_1', campaignId: 'c1', currentStep: 1,
+      campaign: { sequence: { steps: [{ id: 's0', type: 'email' }, { id: 's1', type: 'chat_message' }, { id: 's2', type: 'email', waitDays: 2 }] } },
+    } as never)
+    vi.mocked(prisma.campaignLead.update).mockResolvedValueOnce({} as never)
+
+    await patchLinkedInActionRoute(
+      new NextRequest('https://outreachai.in/api/linkedin-actions/act_3', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'done' }),
+      }),
+      { params: Promise.resolve({ id: 'act_3' }) },
+    )
+    expect(prisma.campaignLead.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'cl_1' },
+        data: expect.objectContaining({ currentStep: 2, currentStepId: 's2', status: 'pending' }),
+      }),
+    )
+  })
+
+  it('POST /api/linkedin-actions/bulk skips profiles already messaged and duplicates in one request', async () => {
+    vi.mocked(prisma.meetingPage.findUnique).mockResolvedValueOnce({ id: 'mp_1', slug: 'call', active: true } as never)
+    vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({ aiReplyAutoDraft: 'linkedin' } as never)
+    vi.mocked(prisma.lead.findMany).mockResolvedValueOnce([
+      { id: 'l1', firstName: 'A', lastName: null, company: null, headline: null, linkedinUrl: 'https://www.linkedin.com/in/already-dmed', aiOpener: null },
+      { id: 'l2', firstName: 'B', lastName: null, company: null, headline: null, linkedinUrl: 'https://www.linkedin.com/in/fresh', aiOpener: null },
+      { id: 'l3', firstName: 'B', lastName: null, company: null, headline: null, linkedinUrl: 'https://linkedin.com/in/fresh/', aiOpener: null },
+    ] as never)
+    vi.mocked(prisma.linkedInAction.findMany).mockResolvedValueOnce([{ profileId: 'already-dmed' }] as never)
+    vi.mocked(prisma.contact.findFirst).mockResolvedValue(null)
+    vi.mocked(prisma.contact.create).mockResolvedValue({ id: 'ct' } as never)
+    vi.mocked(prisma.conversation.upsert).mockResolvedValue({ id: 'conv' } as never)
+    vi.mocked(prisma.linkedInAction.create).mockResolvedValueOnce({ id: 'act_new' } as never)
+    vi.mocked(prisma.message.create).mockResolvedValue({} as never)
+    vi.mocked(prisma.lead.update).mockResolvedValue({} as never)
+
+    const res = await bulkLinkedInRoute(
+      new NextRequest('https://outreachai.in/api/linkedin-actions/bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ leadIds: ['l1', 'l2', 'l3'], messageTemplate: 'Hi {{firstName}}' }),
+      }),
+    )
+    const json = await res.json()
+    expect(json.queuedCount).toBe(1)
+    expect(json.skippedAlreadyMessaged).toBe(2)
+    expect(prisma.linkedInAction.create).toHaveBeenCalledTimes(1)
   })
 })

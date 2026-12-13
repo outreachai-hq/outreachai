@@ -239,6 +239,7 @@ export async function startOneClickLinkedInAutopilot({
     error?: string
     meetingUrl?: string
     queuedItems?: QueuedAutopilotItem[]
+    skippedAlreadyMessaged?: number
   } = {}
 
   try {
@@ -265,7 +266,11 @@ export async function startOneClickLinkedInAutopilot({
   const queuedItems: QueuedAutopilotItem[] = Array.isArray(data.queuedItems) ? data.queuedItems : []
   if (queuedItems.length === 0) {
     if (syncWin && !syncWin.closed) syncWin.close()
-    throw new Error('None of the selected leads have a valid LinkedIn profile URL.')
+    throw new Error(
+      data.skippedAlreadyMessaged
+        ? `All ${data.skippedAlreadyMessaged} selected lead${data.skippedAlreadyMessaged === 1 ? ' was' : 's were'} already messaged on LinkedIn in the last 30 days.`
+        : 'None of the selected leads have a valid LinkedIn profile URL.',
+    )
   }
 
   const handoff = await triggerExtensionAutopilot(queuedItems, syncWin)

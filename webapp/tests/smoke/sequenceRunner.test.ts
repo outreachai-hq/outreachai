@@ -29,7 +29,7 @@ vi.mock('@/lib/timezone', async () => {
 })
 
 import { prisma } from '@/lib/prisma'
-import { runStepForCampaignLead, stripHtml } from '@/lib/sequenceRunner'
+import { abVariantIndex, runStepForCampaignLead, stripHtml } from '@/lib/sequenceRunner'
 import { pickSenderForCampaign } from '@/lib/senderRotation'
 import { isWithinSendWindow } from '@/lib/timezone'
 import nodemailer from 'nodemailer'
@@ -550,6 +550,68 @@ describe('applyVars — conditional blocks', () => {
 
 import { runPendingStepsForUser } from '@/lib/sequenceRunner'
 
+describe('sequence runner — delivery regressions', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('A/B split uses the whole lead id (cuid ids all start with "c")', () => {
+    const ids = Array.from({ length: 200 }, (_, i) => `cmabc${i.toString(36)}xyz${i * 7}`)
+    const buckets = [0, 0]
+    for (const id of ids) buckets[abVariantIndex(id, 2)]++
+    expect(buckets[0]).toBeGreaterThan(60)
+    expect(buckets[1]).toBeGreaterThan(60)
+    expect(abVariantIndex('cm_same', 2)).toBe(abVariantIndex('cm_same', 2))
+  })
+
+  it('"replied" condition only looks at this lead\'s own email', async () => {
+    vi.mocked(prisma.lead.findUnique).mockResolvedValueOnce({ email: 'jane@example.com' } as any)
+    vi.mocked(prisma.emailMessage.count).mockResolvedValueOnce(0 as any)
+    vi.mocked(prisma.campaignLead.update).mockResolvedValue({} as any)
+    const cl = buildCl({
+      steps: [
+        { id: 'c1', type: 'condition', on: 'replied', ifTrueStepId: 'yes', ifFalseStepId: 'no' },
+        { id: 'yes', type: 'wait' },
+        { id: 'no', type: 'wait' },
+      ],
+    })
+    await runStepForCampaignLead(cl as any)
+    const where = (vi.mocked(prisma.emailMessage.count).mock.calls[0][0] as any).where
+    expect(where.to).toEqual({ equals: 'jane@example.com', mode: 'insensitive' })
+    const data = (vi.mocked(prisma.campaignLead.update).mock.calls[0][0] as any).data
+    expect(data.currentStepId).toBe('no')
+  })
+
+  it('email step without an address advances instead of blocking the queue forever', async () => {
+    vi.mocked(prisma.campaignLead.update).mockResolvedValue({} as any)
+    const cl = buildCl({
+      leadEmail: null,
+      steps: [{ id: 's1', type: 'email', subject: 'Hi', message: 'B' }, { id: 's2', type: 'chat_message', message: 'Hey' }],
+    })
+    await runStepForCampaignLead(cl as any)
+    const data = (vi.mocked(prisma.campaignLead.update).mock.calls[0][0] as any).data
+    expect(data).toMatchObject({ currentStep: 1, currentStepId: 's2', status: 'pending' })
+  })
+
+  it('outside the send window the lead is pushed back so it cannot starve other campaigns', async () => {
+    vi.mocked(isWithinSendWindow).mockReturnValueOnce(false)
+    vi.mocked(prisma.campaignLead.update).mockResolvedValue({} as any)
+    await runStepForCampaignLead(buildCl({ steps: [{ id: 's1', type: 'email', subject: 'Hi', message: 'B' }] }) as any)
+    const data = (vi.mocked(prisma.campaignLead.update).mock.calls[0][0] as any).data
+    expect(data.nextActionAt.getTime()).toBeGreaterThan(Date.now())
+  })
+
+  it('a lead leased by another runner is skipped (no double send)', async () => {
+    vi.mocked(prisma.campaignLead.findMany).mockResolvedValueOnce([
+      { ...buildCl({ steps: [{ id: 's1', type: 'email', subject: 'Hi', message: 'B' }] }), status: 'pending', nextActionAt: new Date(0) },
+    ] as any)
+    vi.mocked(prisma.conversation.findFirst).mockResolvedValue(null as any)
+    vi.mocked(prisma.emailMessage.findFirst).mockResolvedValue(null as any)
+    vi.mocked(prisma.campaignLead.updateMany).mockResolvedValueOnce({ count: 0 } as any)
+    const r = await runPendingStepsForUser('user_1', 50)
+    expect(r.emailsSent).toBe(0)
+    expect(vi.mocked(pickSenderForCampaign)).not.toHaveBeenCalled()
+  })
+})
+
 describe('runPendingStepsForUser — time budget', () => {
   beforeEach(() => vi.clearAllMocks())
 
@@ -560,6 +622,7 @@ describe('runPendingStepsForUser — time budget', () => {
       id: `cl_${i}`,
     }))
     vi.mocked(prisma.campaignLead.findMany).mockResolvedValueOnce(pending as any)
+    vi.mocked(prisma.campaignLead.updateMany).mockResolvedValue({ count: 1 } as any)
 
     // Use fake timers to manipulate Date.now()
     vi.useFakeTimers()
