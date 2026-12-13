@@ -179,6 +179,24 @@ function calcGraduatedCents(
   return total
 }
 
+async function timedFetch(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Promise<{ res: Response; latencyMs: number }> {
+  const started = Date.now()
+  const res = await fetch(input, init)
+  return { res, latencyMs: Math.max(1, Date.now() - started) }
+}
+
+function makeLogEntry(entry: Omit<ApiEventLog, 'id' | 'ts'>): ApiEventLog {
+  const ts = new Date().toLocaleTimeString('en-US', { hour12: false })
+  return {
+    ...entry,
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    ts,
+  }
+}
+
 const STRIPE_18_APIS = [
   'billing.meters',
   'billing.meterEvents (v1)',
@@ -247,18 +265,14 @@ export default function StripeDemoHubPage() {
   const [drawerTitle, setDrawerTitle] = useState('Top Up Prepaid Agent Credits')
 
   const pushLog = useCallback((entry: Omit<ApiEventLog, 'id' | 'ts'>) => {
-    const ts = new Date().toLocaleTimeString('en-US', { hour12: false })
-    setLogs((prev) => [
-      { ...entry, id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, ts },
-      ...prev.slice(0, 24),
-    ])
+    const next = makeLogEntry(entry)
+    setLogs((prev) => [next, ...prev.slice(0, 24)])
   }, [])
 
   const refresh = useCallback(async (silent = false) => {
     if (!silent) setLoading(true)
-    const t0 = performance.now()
     try {
-      const res = await fetch('/api/stripe/demo', { cache: 'no-store' })
+      const { res, latencyMs } = await timedFetch('/api/stripe/demo', { cache: 'no-store' })
       if (!res.ok) return
       const json = (await res.json()) as DemoSnapshot
       setData(json)
@@ -272,7 +286,7 @@ export default function StripeDemoHubPage() {
             json.user?.stripeSubscriptionId,
             json.user?.stripeProSubscriptionId,
           ].filter(Boolean) as string[],
-          latencyMs: Math.round(performance.now() - t0),
+          latencyMs,
           status: 'ok',
         })
       }
@@ -298,15 +312,13 @@ export default function StripeDemoHubPage() {
       logMeta: { api: string; onSuccess: (res: Record<string, unknown>) => { summary: string; ids?: string[]; url?: string } },
     ) => {
       setBusyKey(key)
-      const t0 = performance.now()
       try {
-        const res = await fetch('/api/stripe/demo', {
+        const { res, latencyMs } = await timedFetch('/api/stripe/demo', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         })
         const json = (await res.json()) as Record<string, unknown>
-        const latencyMs = Math.round(performance.now() - t0)
         if (!res.ok || json.error) {
           pushLog({
             api: logMeta.api,
@@ -365,107 +377,108 @@ export default function StripeDemoHubPage() {
   }, [simLeads, simReplies, simMeetings])
 
   // Open Embedded Checkout Drawer (Top-Up or Pro Subscription)
-  const openEmbeddedCheckout = async (opts: {
-    mode: 'payment' | 'subscription'
-    amountCents?: number
-    currency?: string
-    title: string
-  }) => {
-    setBusyKey(`checkout_${opts.mode}_${opts.amountCents ?? opts.currency}`)
-    const t0 = performance.now()
-    try {
-      const res = await fetch('/api/stripe/checkout', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode: opts.mode,
-          amountCents: opts.amountCents,
-          currency: opts.currency,
-          embedded: true,
-          returnPath: '/stripe-demo',
-        }),
-      })
-      const json = (await res.json()) as {
-        clientSecret?: string
-        sessionId?: string
-        url?: string
-        error?: string
-      }
-      const latencyMs = Math.round(performance.now() - t0)
-      if (!res.ok || json.error) {
-        pushLog({
-          api: 'POST /api/stripe/checkout',
-          summary: json.error || 'Checkout creation failed',
-          resourceIds: [],
-          latencyMs,
-          status: 'err',
+  const openEmbeddedCheckout = useCallback(
+    async (opts: {
+      mode: 'payment' | 'subscription'
+      amountCents?: number
+      currency?: string
+      title: string
+    }) => {
+      setBusyKey(`checkout_${opts.mode}_${opts.amountCents ?? opts.currency}`)
+      try {
+        const { res, latencyMs } = await timedFetch('/api/stripe/checkout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode: opts.mode,
+            amountCents: opts.amountCents,
+            currency: opts.currency,
+            embedded: true,
+            returnPath: '/stripe-demo',
+          }),
         })
-        return
+        const json = (await res.json()) as {
+          clientSecret?: string
+          sessionId?: string
+          url?: string
+          error?: string
+        }
+        if (!res.ok || json.error) {
+          pushLog({
+            api: 'POST /api/stripe/checkout',
+            summary: json.error || 'Checkout creation failed',
+            resourceIds: [],
+            latencyMs,
+            status: 'err',
+          })
+          return
+        }
+
+        pushLog({
+          api: 'stripe.checkout.sessions.create (ui_mode: embedded_page)',
+          summary: `Initialized ${opts.title} with Adaptive Pricing & B2B Tax ID collection`,
+          resourceIds: json.sessionId ? [json.sessionId] : [],
+          latencyMs,
+          status: 'ok',
+        })
+
+        if (json.clientSecret && data?.stripePublishableKey) {
+          setDrawerTitle(opts.title)
+          setDrawerSecret(json.clientSecret)
+          setDrawerSessionId(json.sessionId ?? null)
+          setDrawerOpen(true)
+        } else if (json.url) {
+          window.open(json.url, '_blank', 'noopener,noreferrer')
+        }
+      } finally {
+        setBusyKey(null)
       }
+    },
+    [data?.stripePublishableKey, pushLog],
+  )
 
-      pushLog({
-        api: 'stripe.checkout.sessions.create (ui_mode: embedded_page)',
-        summary: `Initialized ${opts.title} with Adaptive Pricing & B2B Tax ID collection`,
-        resourceIds: json.sessionId ? [json.sessionId] : [],
-        latencyMs,
-        status: 'ok',
-      })
-
-      if (json.clientSecret && data?.stripePublishableKey) {
-        setDrawerTitle(opts.title)
-        setDrawerSecret(json.clientSecret)
-        setDrawerSessionId(json.sessionId ?? null)
-        setDrawerOpen(true)
-      } else if (json.url) {
-        window.open(json.url, '_blank', 'noopener,noreferrer')
-      }
-    } finally {
-      setBusyKey(null)
-    }
-  }
-
-  const openPortal = async (flow?: 'payment_method_update') => {
-    setBusyKey(`portal_${flow ?? 'home'}`)
-    const t0 = performance.now()
-    try {
-      const res = await fetch('/api/stripe/portal', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ returnPath: '/stripe-demo', ...(flow ? { flow } : {}) }),
-      })
-      const json = (await res.json()) as { url?: string; error?: string }
-      const latencyMs = Math.round(performance.now() - t0)
-      if (!res.ok || !json.url) {
+  const openPortal = useCallback(
+    async (flow?: 'payment_method_update') => {
+      setBusyKey(`portal_${flow ?? 'home'}`)
+      try {
+        const { res, latencyMs } = await timedFetch('/api/stripe/portal', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ returnPath: '/stripe-demo', ...(flow ? { flow } : {}) }),
+        })
+        const json = (await res.json()) as { url?: string; error?: string }
+        if (!res.ok || !json.url) {
+          pushLog({
+            api: 'stripe.billingPortal.sessions.create',
+            summary: json.error || 'Bootstrap customer first before opening Portal',
+            resourceIds: [],
+            latencyMs,
+            status: 'warn',
+          })
+          return
+        }
         pushLog({
           api: 'stripe.billingPortal.sessions.create',
-          summary: json.error || 'Bootstrap customer first before opening Portal',
+          summary: flow
+            ? 'Generated Customer Portal deep-link (payment_method_update)'
+            : 'Generated Customer Portal session (invoices, cards & plan management)',
           resourceIds: [],
+          externalUrl: json.url,
           latencyMs,
-          status: 'warn',
+          status: 'ok',
         })
-        return
+        window.open(json.url, '_blank', 'noopener,noreferrer')
+      } finally {
+        setBusyKey(null)
       }
-      pushLog({
-        api: 'stripe.billingPortal.sessions.create',
-        summary: flow
-          ? 'Generated Customer Portal deep-link (payment_method_update)'
-          : 'Generated Customer Portal session (invoices, cards & plan management)',
-        resourceIds: [],
-        externalUrl: json.url,
-        latencyMs,
-        status: 'ok',
-      })
-      window.open(json.url, '_blank', 'noopener,noreferrer')
-    } finally {
-      setBusyKey(null)
-    }
-  }
+    },
+    [pushLog],
+  )
 
-  const handleGenerateDealLink = async () => {
+  const handleGenerateDealLink = useCallback(async () => {
     setBusyKey('deal_link')
-    const t0 = performance.now()
     try {
-      const res = await fetch('/api/stripe/deal-link', {
+      const { res, latencyMs } = await timedFetch('/api/stripe/deal-link', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -482,7 +495,6 @@ export default function StripeDemoHubPage() {
         dealId?: string
         error?: string
       }
-      const latencyMs = Math.round(performance.now() - t0)
       if (!res.ok || !json.url || !json.dealId || !json.paymentLinkId) {
         pushLog({
           api: 'stripe.paymentLinks.create + quotes.finalizeQuote',
@@ -513,55 +525,55 @@ export default function StripeDemoHubPage() {
     } finally {
       setBusyKey(null)
     }
-  }
+  }, [dealAmountUsd, dealCurrency, dealTitle, pushLog, refresh])
 
-  const handleRefundOutcome = async (outcomeId: string) => {
-    setBusyKey(`refund_${outcomeId}`)
-    const t0 = performance.now()
-    try {
-      const res = await fetch('/api/billing/refund', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          outcomeId,
-          reason: 'Prospect no-show disputed on Live Demo Hub',
-        }),
-      })
-      const json = (await res.json()) as {
-        ok?: boolean
-        refundedCents?: number
-        stripeAction?: string
-        error?: string
-      }
-      const latencyMs = Math.round(performance.now() - t0)
-      if (!res.ok || !json.ok) {
+  const handleRefundOutcome = useCallback(
+    async (outcomeId: string) => {
+      setBusyKey(`refund_${outcomeId}`)
+      try {
+        const { res, latencyMs } = await timedFetch('/api/billing/refund', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            outcomeId,
+            reason: 'Prospect no-show disputed on Live Demo Hub',
+          }),
+        })
+        const json = (await res.json()) as {
+          ok?: boolean
+          refundedCents?: number
+          stripeAction?: string
+          error?: string
+        }
+        if (!res.ok || !json.ok) {
+          pushLog({
+            api: 'POST /api/billing/refund',
+            summary: json.error || 'Refund failed',
+            resourceIds: [outcomeId],
+            latencyMs,
+            status: 'err',
+          })
+          return
+        }
         pushLog({
-          api: 'POST /api/billing/refund',
-          summary: json.error || 'Refund failed',
+          api: 'billing.meterEventAdjustments.create (cancel)',
+          summary: `Cancelled meter event & re-credited ${fmtUsd(json.refundedCents ?? 0)} to agent wallet`,
           resourceIds: [outcomeId],
           latencyMs,
-          status: 'err',
+          status: 'ok',
         })
-        return
+        await refresh(true)
+      } finally {
+        setBusyKey(null)
       }
-      pushLog({
-        api: 'billing.meterEventAdjustments.create (cancel)',
-        summary: `Cancelled meter event & re-credited ${fmtUsd(json.refundedCents ?? 0)} to agent wallet`,
-        resourceIds: [outcomeId],
-        latencyMs,
-        status: 'ok',
-      })
-      await refresh(true)
-    } finally {
-      setBusyKey(null)
-    }
-  }
+    },
+    [pushLog, refresh],
+  )
 
-  const handleRunTestClock = async () => {
+  const handleRunTestClock = useCallback(async () => {
     setBusyKey('test_clock')
-    const t0 = performance.now()
     try {
-      const res = await fetch('/api/stripe/simulate-clock', {
+      const { res, latencyMs } = await timedFetch('/api/stripe/simulate-clock', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -572,7 +584,6 @@ export default function StripeDemoHubPage() {
         }),
       })
       const json = (await res.json()) as ClockSimulationResult & { error?: string }
-      const latencyMs = Math.round(performance.now() - t0)
       if (!res.ok || json.error) {
         pushLog({
           api: 'testHelpers.testClocks (30-day advance)',
@@ -595,7 +606,7 @@ export default function StripeDemoHubPage() {
     } finally {
       setBusyKey(null)
     }
-  }
+  }, [pushLog])
 
   const handleRunMcpTool = async (toolName: string) => {
     setActiveMcpTool(toolName)
