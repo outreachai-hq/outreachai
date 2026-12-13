@@ -36,7 +36,7 @@ export async function POST(
   if (!body || typeof body !== 'object') {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
   }
-  const { startAt: startAtStr, guestName, guestEmail, notes, r: bodyRunToken } = body
+  const { startAt: startAtStr, guestName, guestEmail, guestPhone: rawGuestPhone, notes, r: bodyRunToken } = body
   const runToken =
     (typeof bodyRunToken === 'string' && bodyRunToken.trim()) ||
     req.nextUrl.searchParams.get('r') ||
@@ -73,7 +73,7 @@ export async function POST(
           status: 'active',
           agent: { userId: page.userId },
         },
-        include: { lead: { select: { firstName: true, lastName: true, company: true, email: true } } },
+        include: { lead: { select: { id: true, firstName: true, lastName: true, company: true, email: true, phone: true } } },
       })
     : await prisma.agentRun.findFirst({
         where: {
@@ -83,13 +83,21 @@ export async function POST(
           lead: { email: { equals: normalizedGuestEmail, mode: 'insensitive' } },
         },
         orderBy: { createdAt: 'desc' },
-        include: { lead: { select: { firstName: true, lastName: true, company: true, email: true } } },
+        include: { lead: { select: { id: true, firstName: true, lastName: true, company: true, email: true, phone: true } } },
       })
+
+  const { normalizeWhatsAppDigits } = await import('@/lib/whatsapp/sendHelper')
+  const normalizedGuestPhone = normalizeWhatsAppDigits(
+    typeof rawGuestPhone === 'string' && rawGuestPhone.trim()
+      ? rawGuestPhone
+      : matchedRun?.lead?.phone ?? null,
+  )
 
   let booking: {
     id: string
     guestName: string
     guestEmail: string
+    guestPhone: string | null
     startAt: Date
     endAt: Date
     notes: string | null
@@ -119,6 +127,7 @@ export async function POST(
           meetingPageId: page.id,
           guestName: guestName.trim(),
           guestEmail: normalizedGuestEmail,
+          guestPhone: normalizedGuestPhone,
           startAt,
           endAt,
           notes: notes?.trim() ?? null,
@@ -196,9 +205,70 @@ export async function POST(
     }).catch(() => {})
   }
 
+  // Schedule WhatsApp confirmation + 24h & 15m no-show prevention reminders when guestPhone is present
+  let whatsappRemindersScheduled = 0
+  if (normalizedGuestPhone) {
+    if (matchedRun?.lead && !matchedRun.lead.phone) {
+      await prisma.lead
+        .update({ where: { id: matchedRun.lead.id }, data: { phone: normalizedGuestPhone } })
+        .catch(() => {})
+    }
+
+    try {
+      const { ensureUserWaOrg, whatsappService, sendWhatsAppSmart } = await import('@/lib/whatsapp')
+      const org = await ensureUserWaOrg(page.userId)
+      const appUrl = (process.env.NEXT_PUBLIC_APP_URL || 'https://outreachai.in').replace(/\/$/, '')
+      const reschedUrl = `${appUrl}/meet/${page.slug}?phone=${encodeURIComponent(normalizedGuestPhone)}`
+      const whenFormatted = booking.startAt.toUTCString()
+
+      const confirmMsg = `Hi ${booking.guestName}! Your ${page.title} (${page.duration} min) is confirmed for ${whenFormatted}. Reply CONFIRM to lock it in, or RESCHEDULE anytime: ${reschedUrl}`
+
+      // Attempt instant send if a live Baileys QR socket is connected, otherwise enqueue in scheduled queue
+      const immediate = await sendWhatsAppSmart({
+        userId: page.userId,
+        toPhone: normalizedGuestPhone,
+        message: confirmMsg,
+      }).catch(() => null)
+      if (!immediate?.ok) {
+        await whatsappService.createScheduled(org.id, {
+          chatId: normalizedGuestPhone,
+          orgPhone: 'default',
+          message: confirmMsg,
+          scheduledAt: new Date(),
+        })
+        whatsappRemindersScheduled++
+      }
+
+      const t24h = new Date(booking.startAt.getTime() - 24 * 3600_000)
+      if (t24h.getTime() > Date.now() + 60_000) {
+        await whatsappService.createScheduled(org.id, {
+          chatId: normalizedGuestPhone,
+          orgPhone: 'default',
+          message: `24h Reminder: ${page.title} tomorrow (${whenFormatted}). Reply CONFIRM to confirm attendance or RESCHEDULE to pick a new time: ${reschedUrl}`,
+          scheduledAt: t24h,
+        })
+        whatsappRemindersScheduled++
+      }
+
+      const t15m = new Date(booking.startAt.getTime() - 15 * 60_000)
+      if (t15m.getTime() > Date.now() + 60_000) {
+        await whatsappService.createScheduled(org.id, {
+          chatId: normalizedGuestPhone,
+          orgPhone: 'default',
+          message: `Starting in 15 minutes: ${page.title}! Reply RESCHEDULE if you need another slot: ${reschedUrl}`,
+          scheduledAt: t15m,
+        })
+        whatsappRemindersScheduled++
+      }
+    } catch (err) {
+      console.error('[meetings/book] WhatsApp reminder scheduling warning:', err)
+    }
+  }
+
   runWorkflowsForEvent('booking.confirmed', page.userId, {
     bookingId: booking.id,
     guestEmail: booking.guestEmail,
+    guestPhone: normalizedGuestPhone,
     startAt: booking.startAt.toISOString(),
   }).catch(() => {})
 
@@ -209,6 +279,8 @@ export async function POST(
       endAt: booking.endAt.toISOString(),
       cancelToken: booking.cancelToken,
       guestName: booking.guestName,
+      guestPhone: booking.guestPhone,
+      whatsappRemindersScheduled,
     },
   })
 }

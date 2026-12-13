@@ -1061,20 +1061,23 @@ model MeetingPage {
 }
 
 model Booking {
-  id            String      @id @default(cuid())
-  meetingPageId String
-  meetingPage   MeetingPage @relation(fields: [meetingPageId], references: [id], onDelete: Cascade)
-  guestName     String
-  guestEmail    String
-  startAt       DateTime
-  endAt         DateTime
-  notes         String?     @db.Text
-  status        String      @default("confirmed")  // confirmed | cancelled
-  cancelToken   String      @unique @default(cuid())
-  agentRunId    String?     @unique
-  createdAt     DateTime    @default(now())
+  id                String      @id @default(cuid())
+  meetingPageId     String
+  meetingPage       MeetingPage @relation(fields: [meetingPageId], references: [id], onDelete: Cascade)
+  guestName         String
+  guestEmail        String
+  guestPhone        String?
+  whatsappConfirmed Boolean     @default(false)
+  startAt           DateTime
+  endAt             DateTime
+  notes             String?     @db.Text
+  status            String      @default("confirmed")  // confirmed | cancelled
+  cancelToken       String      @unique @default(cuid())
+  agentRunId        String?     @unique
+  createdAt         DateTime    @default(now())
 
   @@index([meetingPageId, startAt])
+  @@index([guestPhone])
 }
 
 // Plan 12 — In-house CRM Pipeline.
@@ -1369,6 +1372,7 @@ model wa_org {
   aiConfig           wa_ai_config?
   knowledgeBase      wa_knowledge_base[]
   scheduledMessages  wa_scheduled_message[]
+  broadcasts         wa_broadcast[]
 
   @@map("wa_orgs")
 }
@@ -1771,4 +1775,53 @@ model wa_scheduled_message {
   @@index([status])
   @@index([orgId])
   @@map("wa_scheduled_messages")
+}
+
+model wa_broadcast {
+  id              String                   @id @default(cuid())
+  orgId           String                   @map("org_id")
+  userId          String                   @map("user_id")
+  name            String
+  leadListId      String?                  @map("lead_list_id")
+  templateBody    String                   @db.Text @map("template_body")
+  dailyCap        Int                      @default(50) @map("daily_cap")
+  minJitterSec    Int                      @default(20) @map("min_jitter_sec")
+  maxJitterSec    Int                      @default(45) @map("max_jitter_sec")
+  status          String                   @default("active") // active | paused | completed
+  totalRecipients Int                      @default(0) @map("total_recipients")
+  sentCount       Int                      @default(0) @map("sent_count")
+  failedCount     Int                      @default(0) @map("failed_count")
+  skippedCount    Int                      @default(0) @map("skipped_count")
+  createdAt       DateTime                 @default(now()) @map("created_at")
+  updatedAt       DateTime                 @updatedAt @map("updated_at")
+
+  org             wa_org                   @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  recipients      wa_broadcast_recipient[]
+
+  @@index([orgId])
+  @@index([userId])
+  @@index([status])
+  @@map("wa_broadcasts")
+}
+
+model wa_broadcast_recipient {
+  id              String       @id @default(cuid())
+  broadcastId     String       @map("broadcast_id")
+  leadId          String?      @map("lead_id")
+  phone           String
+  recipientName   String?      @map("recipient_name")
+  company         String?
+  renderedMessage String       @db.Text @map("rendered_message")
+  scheduledAt     DateTime     @map("scheduled_at")
+  status          String       @default("pending") // pending | sent | failed | skipped
+  sentAt          DateTime?    @map("sent_at")
+  error           String?
+  createdAt       DateTime     @default(now()) @map("created_at")
+
+  broadcast       wa_broadcast @relation(fields: [broadcastId], references: [id], onDelete: Cascade)
+
+  @@index([broadcastId, status])
+  @@index([scheduledAt, status])
+  @@index([phone])
+  @@map("wa_broadcast_recipients")
 }

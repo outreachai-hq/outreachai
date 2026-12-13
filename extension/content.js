@@ -2152,4 +2152,26 @@ window.addEventListener('unhandledrejection', (e) => {
     setTimeout(updateProfileInfo, 2500);
   }
 
+  // Expose active LinkedIn prospect name + phone for 1-Click WhatsApp in popup.js
+  chrome.runtime?.onMessage?.addListener((msg, _sender, sendResponse) => {
+    if (msg?.type === 'GET_LINKEDIN_PROSPECT_INFO') {
+      try {
+        const h1 = document.querySelector('h1');
+        const fullName = h1 ? h1.textContent.trim() : '';
+        const firstName = fullName.split(/\s+/)[0] || '';
+        const telLink = document.querySelector('a[href^="tel:"]');
+        let phone = telLink ? telLink.getAttribute('href').replace(/^tel:/i, '').replace(/[^\d+]/g, '') : '';
+        if (!phone) {
+          const modalText = document.querySelector('.pv-contact-info')?.textContent || '';
+          const m = modalText.match(/\+?\d[\d\s()-]{7,16}\d/);
+          if (m) phone = m[0].replace(/[^\d+]/g, '');
+        }
+        sendResponse({ fullName, firstName, phone });
+      } catch {
+        sendResponse({ fullName: '', firstName: '', phone: '' });
+      }
+      return true;
+    }
+  });
+
 })();

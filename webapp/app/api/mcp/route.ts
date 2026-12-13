@@ -3,9 +3,10 @@ import { handleMcpRequest } from '@/lib/mcp/handle'
 import { executionTools } from '@/lib/mcp/tools/execution'
 import { intelligenceTools } from '@/lib/mcp/tools/intelligence'
 import { billingTools } from '@/lib/mcp/tools/billing'
+import { whatsappTools } from '@/lib/mcp/tools/whatsapp'
 import type { JsonRpcRequest } from '@/lib/mcp/types'
 
-const ALL_TOOLS = [...executionTools, ...intelligenceTools, ...billingTools]
+const ALL_TOOLS = [...executionTools, ...intelligenceTools, ...billingTools, ...whatsappTools]
 
 function authorized(req: NextRequest): boolean {
   const token = process.env.MCP_AUTH_TOKEN

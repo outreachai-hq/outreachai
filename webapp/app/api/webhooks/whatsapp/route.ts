@@ -95,6 +95,19 @@ export async function POST(req: NextRequest) {
 
   const senderPhone = jidToPhone(chatId)
 
+  // Trigger autonomous Booked reply loop, meeting CONFIRM/RESCHEDULE, and STOP opt-out even if no CampaignLead matches
+  if (body?.trim()) {
+    import('@/lib/booked/whatsappReplyHandler')
+      .then(({ handleInboundWhatsAppMessage }) =>
+        handleInboundWhatsAppMessage({
+          userId: user.id,
+          fromPhone: senderPhone,
+          body,
+        }),
+      )
+      .catch(() => {})
+  }
+
   // Find the lead by phone number
   const leads = await prisma.lead.findMany({
     where: { phone: { not: null }, leadList: { userId: user.id } },

@@ -202,6 +202,99 @@ async function executeAction(
       break
     }
 
+    // ── WhatsApp native actions ─────────────────────────────────────────────
+    case 'whatsapp.send_message': {
+      const rawTemplate = String(cfg.message ?? '').trim()
+      if (!rawTemplate) return
+
+      const lead = leadId
+        ? await prisma.lead.findUnique({
+            where: { id: leadId },
+            select: { firstName: true, lastName: true, company: true, phone: true },
+          })
+        : null
+
+      const targetPhone =
+        (typeof cfg.phone === 'string' && cfg.phone.trim()) ||
+        (typeof payload.phone === 'string' && payload.phone.trim()) ||
+        (typeof payload.guestPhone === 'string' && payload.guestPhone.trim()) ||
+        lead?.phone ||
+        ''
+
+      const rendered = rawTemplate
+        .replace(/\{\{\s*firstName\s*\}\}/gi, lead?.firstName || 'there')
+        .replace(/\{\{\s*lastName\s*\}\}/gi, lead?.lastName || '')
+        .replace(/\{\{\s*company\s*\}\}/gi, lead?.company || 'your team')
+
+      const { normalizeWhatsAppDigits, buildWaMeUrl, sendWhatsAppSmart } = await import('@/lib/whatsapp/sendHelper')
+      const digits = normalizeWhatsAppDigits(targetPhone)
+      if (!digits) return
+
+      const sent = await sendWhatsAppSmart({
+        userId,
+        toPhone: digits,
+        message: rendered,
+      }).catch(() => null)
+
+      if (!sent?.ok) {
+        const waUrl = sent?.waMeUrl ?? buildWaMeUrl(digits, rendered)
+        await prisma.task.create({
+          data: {
+            userId,
+            leadId: leadId ?? null,
+            type: 'whatsapp',
+            title: `1-Click WhatsApp follow-up · ${lead?.firstName ?? `+${digits}`}`,
+            notes: `${rendered}\n\nOpen in WhatsApp: ${waUrl}`,
+            dueAt: new Date(),
+          },
+        })
+      }
+      break
+    }
+
+    case 'whatsapp.add_label': {
+      const labelName = String(cfg.label ?? '').trim()
+      if (!labelName) return
+      const { ensureUserWaOrg, whatsappService } = await import('@/lib/whatsapp')
+      const org = await ensureUserWaOrg(userId)
+      const existingLabels = await whatsappService.listLabels(org.id)
+      const label =
+        existingLabels.find((l) => l.name.toLowerCase() === labelName.toLowerCase()) ??
+        (await whatsappService.createLabel(org.id, labelName))
+
+      const rawPhone =
+        (typeof payload.phone === 'string' && payload.phone) ||
+        (typeof payload.guestPhone === 'string' && payload.guestPhone) ||
+        (leadId
+          ? (await prisma.lead.findUnique({ where: { id: leadId }, select: { phone: true } }))?.phone
+          : null)
+      if (rawPhone) {
+        const digits = rawPhone.replace(/\D/g, '')
+        if (digits.length >= 7) {
+          await whatsappService.addChatLabel(`${digits}@s.whatsapp.net`, label.id, org.id)
+        }
+      }
+      break
+    }
+
+    case 'whatsapp.create_ticket': {
+      const subject = String(cfg.subject ?? '').trim()
+      if (!subject) return
+      const { ensureUserWaOrg, whatsappService } = await import('@/lib/whatsapp')
+      const org = await ensureUserWaOrg(userId)
+      const rawPhone =
+        (typeof payload.phone === 'string' && payload.phone) ||
+        (typeof payload.guestPhone === 'string' && payload.guestPhone) ||
+        null
+      const chatId = rawPhone ? `${rawPhone.replace(/\D/g, '')}@s.whatsapp.net` : undefined
+      await whatsappService.createTicket(org.id, {
+        subject,
+        chatId,
+        priority: typeof cfg.priority === 'string' ? cfg.priority : 'medium',
+      })
+      break
+    }
+
     // ── Notify actions ───────────────────────────────────────────────────────
     case 'notify.webhook': {
       const url = String(cfg.url ?? '')
