@@ -167,31 +167,42 @@ export async function POST(
     const phone   = user?.waPhone   ?? null
     const baseUrl = user?.waBaseUrl ?? null
 
-    if (!apiKey || !phone || !baseUrl) {
-      return NextResponse.json(
-        { error: 'WhatsApp not configured — add credentials in Settings → WhatsApp' },
-        { status: 400 }
-      )
-    }
+    if (apiKey && phone && baseUrl) {
+      const chatId = `${conv.smsPhone}@s.whatsapp.net`
+      const waRes = await fetch(`${baseUrl}/api/v2/wa/message/send`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${apiKey}`,
+          'x-phone': phone,
+        },
+        body: JSON.stringify({ chat_id: chatId, message: text }),
+      })
 
-    const chatId = `${conv.smsPhone}@s.whatsapp.net`
-
-    const waRes = await fetch(`${baseUrl}/api/v2/wa/message/send`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${apiKey}`,
-        'x-phone': phone,
-      },
-      body: JSON.stringify({ chat_id: chatId, message: text }),
-    })
-
-    if (!waRes.ok) {
-      const err = await waRes.json().catch(() => ({}))
-      return NextResponse.json(
-        { error: err?.message ?? `mfapis error (${waRes.status})` },
-        { status: 502 }
-      )
+      if (!waRes.ok) {
+        const err = await waRes.json().catch(() => ({}))
+        return NextResponse.json(
+          { error: err?.message ?? `WhatsApp gateway error (${waRes.status})` },
+          { status: 502 }
+        )
+      }
+    } else {
+      const { sendWhatsAppSmart } = await import('@/lib/whatsapp')
+      const smart = await sendWhatsAppSmart({
+        userId,
+        toPhone: conv.smsPhone,
+        message: text,
+      })
+      if (!smart.ok) {
+        return NextResponse.json(
+          {
+            error: 'No live WhatsApp QR phone connected — use WhatsApp Hub (/whatsapp) to scan QR or send via WhatsApp Web.',
+            waMeUrl: smart.waMeUrl,
+            fallbackMode: 'wa_me',
+          },
+          { status: 400 },
+        )
+      }
     }
 
     const message = await prisma.message.create({

@@ -105,6 +105,7 @@ export interface AgentRunSummary {
     firstName: string
     lastName: string | null
     email: string | null
+    phone?: string | null
     linkedinUrl?: string | null
     company: string | null
     headline: string | null

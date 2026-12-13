@@ -1,0 +1,179 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { NextRequest } from 'next/server'
+import { prisma } from '@/lib/prisma'
+import { auth } from '@/lib/auth'
+import {
+  buildWaMeUrl,
+  normalizeWhatsAppDigits,
+} from '@/lib/whatsapp/sendHelper'
+import { applyContactEscrowToLead, maskPhone } from '@/lib/booked/contactEscrow'
+import { GET as getWaRoute, POST as postWaRoute } from '@/app/api/v2/wa/[[...slug]]/route'
+import { POST as postBookedBlast } from '@/app/api/booked/blast/route'
+
+describe('WhatsApp Baileys Engine, /api/v2/wa Gateway & Booked WhatsApp Outreach', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(auth).mockResolvedValue({
+      user: { id: 'user_test_123', email: 'test@example.com', name: 'Test User' },
+    } as never)
+  })
+
+  it('normalizes international WhatsApp numbers, builds wa.me links, and masks escrowed phones', () => {
+    expect(normalizeWhatsAppDigits('+91 98765 43210')).toBe('919876543210')
+    expect(normalizeWhatsAppDigits('14155552671@s.whatsapp.net')).toBe('14155552671')
+    expect(normalizeWhatsAppDigits('123')).toBeNull()
+
+    expect(buildWaMeUrl('919876543210', 'Hi Priya!')).toBe(
+      'https://wa.me/919876543210?text=Hi%20Priya!',
+    )
+
+    expect(maskPhone('+919876543210')).toBe('+91 •••• ••10')
+    const escrowed = applyContactEscrowToLead(
+      {
+        firstName: 'Priya',
+        lastName: 'Nair',
+        email: 'priya@apextreasury.io',
+        phone: '+919876543210',
+        company: 'Apex Treasury',
+      },
+      false,
+    )
+    expect(escrowed.phone).toBe('+91 •••• ••10')
+  })
+
+  it('serves GET /api/v2/wa/health and authenticates Bearer / session requests', async () => {
+    const healthRes = await getWaRoute(new NextRequest('http://localhost/api/v2/wa/health'), {
+      params: Promise.resolve({ slug: ['health'] }),
+    })
+    expect(healthRes.status).toBe(200)
+    const healthJson = await healthRes.json()
+    expect(healthJson.status).toBe('healthy')
+
+    vi.mocked(prisma.wa_org.findUnique).mockResolvedValue({
+      id: 'wa_org_1',
+      userId: 'user_test_123',
+      name: 'Test Org',
+      apiKey: 'wa_secret_123',
+      active: true,
+    } as never)
+
+    const analyticsRes = await getWaRoute(
+      new NextRequest('http://localhost/api/v2/wa/api/analytics', {
+        headers: { Authorization: 'Bearer wa_secret_123' },
+      }),
+      { params: Promise.resolve({ slug: ['api', 'analytics'] }) },
+    )
+    expect(analyticsRes.status).toBe(200)
+    const analyticsJson = await analyticsRes.json()
+    expect(analyticsJson.success).toBe(true)
+    expect(analyticsJson.data).toHaveProperty('total_messages')
+  })
+
+  it('provides wa.me instant fallback in /api/v2/wa/smart-send and persists manual sends to Inbox', async () => {
+    vi.mocked(prisma.wa_org.findUnique).mockResolvedValue({
+      id: 'wa_org_1',
+      userId: 'user_test_123',
+      name: 'Test Org',
+      apiKey: 'wa_secret_123',
+      active: true,
+    } as never)
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({
+      waApiKey: null,
+      waPhone: null,
+      waBaseUrl: null,
+    } as never)
+
+    const smartRes = await postWaRoute(
+      new NextRequest('http://localhost/api/v2/wa/smart-send', {
+        method: 'POST',
+        body: JSON.stringify({ toPhone: '+91 98765 43210', message: 'Hello from OutreachAI!' }),
+      }),
+      { params: Promise.resolve({ slug: ['smart-send'] }) },
+    )
+    expect(smartRes.status).toBe(200)
+    const smartJson = await smartRes.json()
+    expect(smartJson.success).toBe(true)
+    expect(smartJson.data.ok).toBe(false)
+    expect(smartJson.data.fallbackMode).toBe('wa_me')
+    expect(smartJson.data.waMeUrl).toContain('https://wa.me/919876543210')
+
+    // Record manual wa.me send -> persists into wa_chat, wa_message & Unified Inbox Conversation
+    vi.mocked(prisma.lead.findFirst).mockResolvedValue(null)
+    vi.mocked(prisma.conversation.findFirst).mockResolvedValue(null)
+    vi.mocked(prisma.conversation.create).mockResolvedValue({ id: 'conv_wa_1' } as never)
+    vi.mocked(prisma.message.create).mockResolvedValue({ id: 'msg_wa_1' } as never)
+
+    const recRes = await postWaRoute(
+      new NextRequest('http://localhost/api/v2/wa/record-manual-send', {
+        method: 'POST',
+        body: JSON.stringify({
+          toPhone: '919876543210',
+          leadName: 'Priya Nair',
+          message: 'Hello from OutreachAI!',
+        }),
+      }),
+      { params: Promise.resolve({ slug: ['record-manual-send'] }) },
+    )
+    expect(recRes.status).toBe(201)
+    expect(prisma.wa_message.upsert).toHaveBeenCalled()
+    expect(prisma.conversation.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ channel: 'whatsapp', smsPhone: '919876543210' }),
+      }),
+    )
+  })
+
+  it('supports Booked Agent WhatsApp outreach via POST /api/booked/blast', async () => {
+    vi.mocked(prisma.agentRun.findFirst).mockResolvedValue({
+      id: 'run_wa_1',
+      emailBody: 'Hi Elena — quick question on multi-currency treasury.',
+      agent: {
+        id: 'ag_1',
+        offerBrief: 'Automated reconciliation for payments teams',
+        user: { id: 'user_test_123', name: 'Test Sender' },
+      },
+      lead: {
+        id: 'lead_1',
+        firstName: 'Elena',
+        lastName: 'Rostova',
+        company: 'NordPay EU',
+        phone: '+46701234567',
+      },
+    } as never)
+    vi.mocked(prisma.meetingPage.findFirst).mockResolvedValue({
+      id: 'mp_1',
+      slug: 'demo-call',
+      title: '15m Intro',
+      duration: 15,
+      isActive: true,
+    } as never)
+    vi.mocked(prisma.meetingPage.create).mockResolvedValue({
+      id: 'mp_1',
+      slug: 'demo-call',
+    } as never)
+    vi.mocked(prisma.wa_org.findUnique).mockResolvedValue({
+      id: 'wa_org_1',
+      userId: 'user_test_123',
+      name: 'Test Org',
+      apiKey: 'wa_secret_123',
+      active: true,
+    } as never)
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({
+      waApiKey: null,
+      waPhone: null,
+      waBaseUrl: null,
+    } as never)
+
+    const blastRes = await postBookedBlast(
+      new NextRequest('http://localhost:3000/api/booked/blast', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'send_whatsapp', runId: 'run_wa_1' }),
+      }),
+    )
+    expect(blastRes.status).toBe(200)
+    const blastJson = await blastRes.json()
+    expect(blastJson.ok).toBe(true)
+    expect(blastJson.fallbackMode).toBe('wa_me')
+    expect(blastJson.waMeUrl).toContain('https://wa.me/46701234567')
+  })
+})

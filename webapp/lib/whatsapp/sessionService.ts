@@ -1,0 +1,1179 @@
+import crypto from 'crypto'
+import { EventEmitter } from 'events'
+import makeWASocket, {
+  DisconnectReason,
+  fetchLatestBaileysVersion,
+  getContentType,
+  isJidGroup,
+  type WASocket,
+  type WAMessage,
+} from '@whiskeysockets/baileys'
+import pino from 'pino'
+import QRCode from 'qrcode'
+import { prisma } from '@/lib/prisma'
+import { Activity } from '@/lib/activity'
+import { runWorkflowsForEvent } from '@/lib/workflowEngine'
+import { clearPostgresAuthState, loadPostgresAuthState } from './postgresAuthState'
+import { whatsappService } from './whatsappService'
+
+export interface WaMessageRecord {
+  unique_id: string
+  message_id: string
+  chat_id: string
+  org_id: string | null
+  org_phone: string | null
+  sender_phone: string
+  sender_name: string | null
+  body: string
+  message_type: string
+  duration: number | null
+  timestamp: string
+  media_path: string | null
+  is_deleted: boolean
+  from_me: boolean
+  fromMe: boolean
+  ack: number
+  quoted_id?: string | null
+}
+
+export interface WaNotificationRecord {
+  type: string
+  chat_id: string
+  org_phone: string | null
+  unique_id: string
+  author: string
+  body: string | null
+  timestamp: string
+  metadata: Record<string, unknown> | null
+}
+
+export interface WaSession {
+  phoneId: string
+  orgId: string | null
+  orgPhone: string | null
+  state: 'connecting' | 'waiting_for_qr' | 'connected' | 'disconnected'
+  qrCode: string | null
+  qrDataUrl: string | null
+  sock: WASocket | null
+  messages: WaMessageRecord[]
+  notifications: WaNotificationRecord[]
+  messageMap: Map<string, WaMessageRecord>
+}
+
+interface GlobalWaState {
+  sessions: Map<string, WaSession>
+  reconnectAttempts: Map<string, number>
+  startingSet: Set<string>
+  events: EventEmitter
+  bootstrapped: boolean
+  cachedVersion: [number, number, number] | null
+  versionFetchedAt: number
+}
+
+const g = globalThis as unknown as { __outreachWaRuntime?: GlobalWaState }
+if (!g.__outreachWaRuntime) {
+  const ev = new EventEmitter()
+  ev.setMaxListeners(100)
+  g.__outreachWaRuntime = {
+    sessions: new Map(),
+    reconnectAttempts: new Map(),
+    startingSet: new Set(),
+    events: ev,
+    bootstrapped: false,
+    cachedVersion: null,
+    versionFetchedAt: 0,
+  }
+}
+
+const rt = g.__outreachWaRuntime
+export const smEvents = rt.events
+export const sessions = rt.sessions
+
+const MSG_BUFFER_MAX = 1500
+const MAX_RECONNECT_ATTEMPTS = 10
+const VERSION_TTL_MS = 60 * 60 * 1000
+const SKIP_TYPES = new Set(['protocolMessage', 'senderKeyDistributionMessage'])
+
+const TYPE_MAP: Record<string, string> = {
+  conversation: 'chat',
+  extendedTextMessage: 'chat',
+  imageMessage: 'image',
+  videoMessage: 'video',
+  audioMessage: 'audio',
+  pttMessage: 'ptt',
+  documentMessage: 'document',
+  stickerMessage: 'sticker',
+  contactMessage: 'contact',
+  locationMessage: 'location',
+}
+
+function pushToBuffer<T>(buf: T[], item: T) {
+  buf.push(item)
+  if (buf.length > MSG_BUFFER_MAX) {
+    buf.splice(0, buf.length - MSG_BUFFER_MAX)
+  }
+}
+
+function extractBarePhone(jid: string | null | undefined): string | null {
+  if (!jid) return null
+  return jid.split(':')[0].split('@')[0].replace(/\D/g, '') || null
+}
+
+function extractBody(msg: WAMessage): string {
+  if (!msg.message) return ''
+  const key = getContentType(msg.message)
+  const m = msg.message as Record<string, unknown>
+  if (key === 'conversation') return String(m.conversation ?? '')
+  if (key === 'extendedTextMessage') {
+    return String((m.extendedTextMessage as { text?: string })?.text ?? '')
+  }
+  if (key === 'imageMessage') {
+    return String((m.imageMessage as { caption?: string })?.caption ?? '')
+  }
+  if (key === 'videoMessage') {
+    return String((m.videoMessage as { caption?: string })?.caption ?? '')
+  }
+  if (key === 'documentMessage') {
+    return String((m.documentMessage as { caption?: string; fileName?: string })?.caption ?? '')
+  }
+  return ''
+}
+
+function msgType(msg: WAMessage): string {
+  if (!msg.message) return 'unknown'
+  const key = getContentType(msg.message)
+  return (key && TYPE_MAP[key]) || key || 'unknown'
+}
+
+function buildMessageRecord(msg: WAMessage, orgPhone: string | null): WaMessageRecord {
+  const uniqueId = msg.key.id || crypto.randomUUID()
+  const chatId = msg.key.remoteJid || ''
+  const fromMe = Boolean(msg.key.fromMe)
+  const senderJid = fromMe
+    ? orgPhone
+      ? `${orgPhone}@s.whatsapp.net`
+      : chatId
+    : msg.key.participant || chatId
+  const tsNum = Number(msg.messageTimestamp || Math.floor(Date.now() / 1000))
+  const isoTs = new Date((tsNum > 1e12 ? tsNum : tsNum * 1000)).toISOString()
+
+  return {
+    unique_id: uniqueId,
+    message_id: uniqueId,
+    chat_id: chatId,
+    org_id: null,
+    org_phone: orgPhone,
+    sender_phone: senderJid,
+    sender_name: msg.pushName || null,
+    body: extractBody(msg),
+    message_type: msgType(msg),
+    duration: null,
+    timestamp: isoTs,
+    media_path: null,
+    is_deleted: false,
+    from_me: fromMe,
+    fromMe,
+    ack: fromMe ? 1 : 2,
+  }
+}
+
+export async function mirrorWaMessageToUnifiedInbox(opts: {
+  orgId: string | null
+  chatId: string
+  body: string
+  fromMe: boolean
+  senderName?: string | null
+  externalId?: string
+}) {
+  if (!opts.orgId || isJidGroup(opts.chatId) || !opts.body.trim()) return
+
+  const org = await prisma.wa_org
+    .findUnique({ where: { id: opts.orgId }, select: { userId: true } })
+    .catch(() => null)
+  const userId = org?.userId
+  if (!userId) return
+
+  const peerDigits = extractBarePhone(opts.chatId)
+  if (!peerDigits) return
+
+  const now = new Date()
+  const matchedLead = await prisma.lead
+    .findFirst({
+      where: {
+        leadList: { userId },
+        phone: { contains: peerDigits.slice(-10) },
+      },
+      select: { id: true, firstName: true, lastName: true },
+    })
+    .catch(() => null)
+
+  const displayName =
+    opts.senderName ||
+    (matchedLead ? [matchedLead.firstName, matchedLead.lastName].filter(Boolean).join(' ') : '') ||
+    `+${peerDigits}`
+
+  let conv = await prisma.conversation
+    .findFirst({
+      where: { userId, channel: 'whatsapp', smsPhone: peerDigits },
+      select: { id: true },
+    })
+    .catch(() => null)
+
+  if (conv) {
+    await prisma.conversation
+      .update({
+        where: { id: conv.id },
+        data: {
+          lastMessageAt: now,
+          lastSenderIsMe: opts.fromMe,
+          unread: !opts.fromMe,
+          ...(matchedLead?.id ? { leadId: matchedLead.id } : {}),
+        },
+      })
+      .catch(() => {})
+  } else {
+    conv = await prisma.conversation
+      .create({
+        data: {
+          userId,
+          leadId: matchedLead?.id ?? null,
+          channel: 'whatsapp',
+          smsPhone: peerDigits,
+          participantName: displayName,
+          participantEmail: peerDigits,
+          lastMessageAt: now,
+          lastSenderIsMe: opts.fromMe,
+          unread: !opts.fromMe,
+        },
+        select: { id: true },
+      })
+      .catch(() => null)
+  }
+
+  if (conv) {
+    await prisma.message
+      .create({
+        data: {
+          conversationId: conv.id,
+          direction: opts.fromMe ? 'out' : 'in',
+          body: opts.body,
+          externalId: opts.externalId ?? null,
+          sentAt: now,
+        },
+      })
+      .catch(() => {})
+
+    if (!opts.fromMe) {
+      if (matchedLead) {
+        Activity.whatsappReplied({
+          userId,
+          leadId: matchedLead.id,
+          phone: peerDigits,
+        }).catch(() => {})
+      }
+      runWorkflowsForEvent('conversation.reply_received', userId, {
+        conversationId: conv.id,
+        channel: 'whatsapp',
+        leadId: matchedLead?.id ?? null,
+      }).catch(() => {})
+    }
+  }
+}
+
+export async function persistWaMessageRecord(record: WaMessageRecord) {
+  const orgId = record.org_id || 'default'
+  const orgPhone = record.org_phone || 'default'
+  const isGroup = isJidGroup(record.chat_id)
+  const chatName = record.sender_name || record.chat_id.replace(/@.+$/, '')
+
+  await prisma.wa_chat
+    .upsert({
+      where: { chatId: record.chat_id },
+      create: {
+        orgId,
+        chatId: record.chat_id,
+        orgPhone,
+        chatType: isGroup ? 'group' : 'user',
+        chatName,
+        messageUnreadCount: record.from_me ? 0 : 1,
+      },
+      update: {
+        orgPhone,
+        ...(record.sender_name && !record.from_me ? { chatName: record.sender_name } : {}),
+        messageUnreadCount: record.from_me ? 0 : { increment: 1 },
+      },
+    })
+    .catch(() => {})
+
+  await prisma.wa_message
+    .upsert({
+      where: { uniqueId: record.unique_id },
+      create: {
+        orgId: record.org_id,
+        chatId: record.chat_id,
+        uniqueId: record.unique_id,
+        messageId: record.message_id || record.unique_id,
+        senderPhone: record.sender_phone,
+        senderName: record.sender_name,
+        orgPhone,
+        fromMe: record.from_me,
+        body: record.body,
+        messageType: record.message_type,
+        duration: record.duration,
+        mediaPath: record.media_path,
+        ack: record.ack,
+        isDeleted: record.is_deleted,
+        quotedMessageId: record.quoted_id ?? null,
+        timestamp: new Date(record.timestamp),
+      },
+      update: {
+        ack: record.ack,
+        isDeleted: record.is_deleted,
+        body: record.body || undefined,
+      },
+    })
+    .catch(() => {})
+
+  await mirrorWaMessageToUnifiedInbox({
+    orgId: record.org_id,
+    chatId: record.chat_id,
+    body: record.body,
+    fromMe: record.from_me,
+    senderName: record.sender_name,
+    externalId: record.unique_id,
+  }).catch(() => {})
+}
+
+async function getBaileysVersion(): Promise<[number, number, number]> {
+  if (rt.cachedVersion && Date.now() - rt.versionFetchedAt < VERSION_TTL_MS) {
+    return rt.cachedVersion
+  }
+  try {
+    const { version } = await fetchLatestBaileysVersion()
+    rt.cachedVersion = version
+    rt.versionFetchedAt = Date.now()
+    return version
+  } catch {
+    return [2, 3000, 1019707846]
+  }
+}
+
+function phoneData(s: WaSession) {
+  return {
+    phone_id: s.phoneId,
+    org_id: s.orgId,
+    wa_state: s.state === 'connected' ? 'CONNECTED' : 'DISCONNECTED',
+    is_ready: s.state === 'connected',
+    org_phone: s.orgPhone,
+    qr_code: s.qrCode,
+    qr_code_data_url: s.qrDataUrl,
+    is_browser_open: s.state !== 'disconnected',
+  }
+}
+
+export async function startSession(
+  phoneId: string,
+  orgId?: string | null,
+  knownOrgPhone?: string | null,
+): Promise<void> {
+  if (rt.startingSet.has(phoneId)) return
+  rt.startingSet.add(phoneId)
+
+  try {
+    let session = rt.sessions.get(phoneId)
+    if (!session) {
+      session = {
+        phoneId,
+        orgId: orgId ?? null,
+        orgPhone: knownOrgPhone ?? null,
+        state: 'connecting',
+        qrCode: null,
+        qrDataUrl: null,
+        sock: null,
+        messages: [],
+        notifications: [],
+        messageMap: new Map(),
+      }
+      rt.sessions.set(phoneId, session)
+    } else {
+      session.state = 'connecting'
+      if (orgId) session.orgId = orgId
+    }
+
+    if (session.orgId) {
+      await prisma.wa_phone
+        .upsert({
+          where: { phoneId },
+          create: {
+            phoneId,
+            orgId: session.orgId,
+            orgPhone: session.orgPhone,
+            waState: 'CONNECTING',
+            isReady: false,
+            isBrowserOpen: true,
+          },
+          update: {
+            waState: 'CONNECTING',
+            isBrowserOpen: true,
+          },
+        })
+        .catch(() => {})
+    }
+
+    const [{ state, saveCreds, clearState }, version] = await Promise.all([
+      loadPostgresAuthState(phoneId),
+      getBaileysVersion(),
+    ])
+
+    const sock = makeWASocket({
+      version,
+      auth: state,
+      printQRInTerminal: false,
+      logger: pino({ level: 'silent' }) as never,
+      browser: ['OutreachAI WhatsApp', 'Chrome', '126.0.0'],
+      syncFullHistory: false,
+    })
+
+    session.sock = sock
+
+    sock.ev.on('creds.update', () => {
+      void saveCreds().catch(() => {})
+    })
+
+    sock.ev.on('connection.update', async (update) => {
+      const { connection, lastDisconnect, qr } = update
+
+      if (qr) {
+        session!.qrCode = qr
+        session!.state = 'waiting_for_qr'
+        session!.qrDataUrl = await QRCode.toDataURL(qr, { width: 256, margin: 2 }).catch(
+          () => null,
+        )
+        if (session!.orgId) {
+          await prisma.wa_phone
+            .upsert({
+              where: { phoneId },
+              create: {
+                phoneId,
+                orgId: session!.orgId,
+                waState: 'WAITING_FOR_QR',
+                isReady: false,
+                qrCode: qr,
+              },
+              update: {
+                waState: 'WAITING_FOR_QR',
+                isReady: false,
+                qrCode: qr,
+              },
+            })
+            .catch(() => {})
+        }
+        smEvents.emit('org.phone.qr', {
+          orgId: session!.orgId,
+          phone_id: phoneId,
+          qr_code: qr,
+          qr_code_data_url: session!.qrDataUrl,
+        })
+      }
+
+      if (connection === 'open') {
+        rt.reconnectAttempts.set(phoneId, 0)
+        const connectedPhone = extractBarePhone(sock.user?.id) || session!.orgPhone
+        session!.orgPhone = connectedPhone
+        session!.state = 'connected'
+        session!.qrCode = null
+        session!.qrDataUrl = null
+
+        if (session!.orgId) {
+          await prisma.wa_phone
+            .upsert({
+              where: { phoneId },
+              create: {
+                phoneId,
+                orgId: session!.orgId,
+                orgPhone: connectedPhone,
+                waState: 'CONNECTED',
+                isReady: true,
+                qrCode: null,
+                connectedAt: new Date(),
+                displayName: sock.user?.name ?? null,
+              },
+              update: {
+                orgPhone: connectedPhone,
+                waState: 'CONNECTED',
+                isReady: true,
+                qrCode: null,
+                connectedAt: new Date(),
+                displayName: sock.user?.name ?? undefined,
+              },
+            })
+            .catch(() => {})
+
+          // Sync connected phone onto User.waPhone automatically
+          const org = await prisma.wa_org
+            .findUnique({ where: { id: session!.orgId }, select: { userId: true } })
+            .catch(() => null)
+          if (org?.userId && connectedPhone) {
+            await prisma.user
+              .update({
+                where: { id: org.userId },
+                data: { waPhone: connectedPhone },
+              })
+              .catch(() => {})
+          }
+        }
+
+        smEvents.emit('org.phone.connected', {
+          orgId: session!.orgId,
+          phone_id: phoneId,
+          org_phone: connectedPhone,
+        })
+      }
+
+      if (connection === 'close') {
+        const statusCode = (
+          lastDisconnect?.error as { output?: { statusCode?: number } } | undefined
+        )?.output?.statusCode
+        const loggedOut = statusCode === DisconnectReason.loggedOut
+
+        session!.state = 'disconnected'
+        session!.qrCode = null
+        session!.qrDataUrl = null
+
+        if (session!.orgId) {
+          await prisma.wa_phone
+            .update({
+              where: { phoneId },
+              data: {
+                waState: 'DISCONNECTED',
+                isReady: false,
+                qrCode: null,
+                disconnectedAt: new Date(),
+              },
+            })
+            .catch(() => {})
+        }
+
+        smEvents.emit('org.phone.disconnected', {
+          orgId: session!.orgId,
+          phone_id: phoneId,
+          org_phone: session!.orgPhone,
+        })
+
+        if (loggedOut) {
+          await clearState()
+          rt.reconnectAttempts.delete(phoneId)
+        } else {
+          const attempts = (rt.reconnectAttempts.get(phoneId) ?? 0) + 1
+          rt.reconnectAttempts.set(phoneId, attempts)
+          if (attempts <= MAX_RECONNECT_ATTEMPTS && rt.sessions.has(phoneId)) {
+            const delay = Math.min(5_000 * Math.pow(2, attempts - 1), 120_000)
+            setTimeout(() => {
+              if (rt.sessions.has(phoneId)) {
+                void startSession(phoneId, session!.orgId, session!.orgPhone)
+              }
+            }, delay)
+          }
+        }
+      }
+    })
+
+    sock.ev.on('messages.upsert', async ({ messages: upserted }) => {
+      for (const msg of upserted) {
+        if (!msg.message) continue
+        const mtype = getContentType(msg.message)
+        if (mtype && SKIP_TYPES.has(mtype)) continue
+
+        if (mtype === 'reactionMessage') {
+          const react = (msg.message as {
+            reactionMessage?: { key?: { id?: string }; text?: string }
+          }).reactionMessage
+          const targetUniqueId = react?.key?.id
+          const emoji = react?.text || ''
+          if (targetUniqueId && emoji) {
+            const targetRow = await prisma.wa_message
+              .findUnique({ where: { uniqueId: targetUniqueId }, select: { id: true } })
+              .catch(() => null)
+            if (targetRow) {
+              const reactor = extractBarePhone(msg.key.participant || msg.key.remoteJid) || 'peer'
+              await prisma.wa_message_reaction
+                .upsert({
+                  where: {
+                    messageId_reactedByPhone_emoji: {
+                      messageId: targetRow.id,
+                      reactedByPhone: reactor,
+                      emoji,
+                    },
+                  },
+                  create: {
+                    messageId: targetRow.id,
+                    reactedByPhone: reactor,
+                    emoji,
+                  },
+                  update: { reactedAt: new Date() },
+                })
+                .catch(() => {})
+            }
+          }
+          continue
+        }
+
+        const isNew = !session!.messageMap.has(msg.key.id || '')
+        const record = buildMessageRecord(msg, session!.orgPhone)
+        record.org_id = session!.orgId
+        pushToBuffer(session!.messages, record)
+        session!.messageMap.set(record.unique_id, record)
+        await persistWaMessageRecord(record)
+
+        if (record.sender_name && record.chat_id && session!.orgId) {
+          await whatsappService
+            .upsertContact(
+              record.chat_id,
+              record.sender_name,
+              extractBarePhone(record.chat_id),
+              session!.orgId,
+              session!.orgPhone,
+            )
+            .catch(() => {})
+        }
+
+        smEvents.emit(isNew ? 'message.created' : 'message.updated', {
+          orgId: session!.orgId,
+          ...record,
+        })
+
+        if (session!.orgId) {
+          const whEvent = isNew
+            ? record.from_me
+              ? 'message.sent'
+              : 'message.received'
+            : 'message.updated'
+          void whatsappService
+            .dispatchWebhooks(session!.orgId, session!.orgPhone, whEvent, record)
+            .catch(() => {})
+
+          // Optional AI Auto-Responder on inbound 1:1 messages
+          if (isNew && !record.from_me && !isJidGroup(record.chat_id) && record.body.trim()) {
+            const aiCfg = await whatsappService.getAiConfig(session!.orgId).catch(() => null)
+            if (aiCfg?.enabled && session!.orgPhone) {
+              const orgPhone = session!.orgPhone
+              const orgIdSnap = session!.orgId
+              setTimeout(
+                async () => {
+                  try {
+                    const reply = await whatsappService.generateAiAutoReply(orgIdSnap, record.body)
+                    await sendMessage(orgPhone, record.chat_id, reply, orgIdSnap)
+                  } catch {
+                    // Ignore auto-reply failure if socket disconnected
+                  }
+                },
+                Math.max(500, (aiCfg.delaySeconds ?? 2) * 1000),
+              )
+            }
+          }
+        }
+      }
+    })
+
+    sock.ev.on('messages.update', async (updates) => {
+      for (const u of updates) {
+        const msgId = u.key?.id
+        if (!msgId) continue
+        const existing = session!.messageMap.get(msgId)
+
+        if (typeof u.update?.status === 'number') {
+          const ack = u.update.status
+          if (existing) existing.ack = ack
+          await prisma.wa_message
+            .updateMany({ where: { uniqueId: msgId }, data: { ack } })
+            .catch(() => {})
+        }
+        if (u.update?.message === null) {
+          if (existing) existing.is_deleted = true
+          await prisma.wa_message
+            .updateMany({ where: { uniqueId: msgId }, data: { isDeleted: true } })
+            .catch(() => {})
+        }
+      }
+    })
+
+    sock.ev.on('contacts.upsert', (contacts) => {
+      if (!session!.orgId) return
+      for (const c of contacts) {
+        const name = c.notify || c.name || null
+        const digits = extractBarePhone(c.id)
+        if (name || digits) {
+          void whatsappService
+            .upsertContact(c.id, name, digits, session!.orgId, session!.orgPhone)
+            .catch(() => {})
+        }
+      }
+    })
+  } finally {
+    rt.startingSet.delete(phoneId)
+  }
+}
+
+export async function bootstrap(): Promise<void> {
+  if (rt.bootstrapped) return
+  rt.bootstrapped = true
+  const dbPhones = await prisma.wa_phone.findMany().catch(() => [])
+  for (const p of dbPhones) {
+    void startSession(p.phoneId, p.orgId, p.orgPhone).catch(() => {})
+  }
+}
+
+function resolveSession(phoneOrId: string, orgId?: string | null): WaSession | null {
+  const byId = rt.sessions.get(phoneOrId) ?? null
+  if (byId) {
+    if (orgId && byId.orgId && byId.orgId !== orgId) return null
+    return byId
+  }
+  return getSessionByPhone(phoneOrId, orgId)
+}
+
+export function getSessionByPhone(orgPhone: string, orgId?: string | null): WaSession | null {
+  const cleanTarget = orgPhone.replace(/\D/g, '')
+  for (const s of rt.sessions.values()) {
+    if (orgId && s.orgId && s.orgId !== orgId) continue
+    if (s.orgPhone === orgPhone || (cleanTarget && s.orgPhone === cleanTarget)) {
+      return s
+    }
+  }
+  // If caller passed "default" or any active phone for this orgId, return first connected
+  if (orgId) {
+    for (const s of rt.sessions.values()) {
+      if (s.orgId === orgId && s.state === 'connected') return s
+    }
+  }
+  return null
+}
+
+export async function createPhone(orgId: string) {
+  const phoneId = crypto.randomUUID()
+  await startSession(phoneId, orgId)
+  // Wait briefly (up to 1.8s) so Baileys often populates the first QR code immediately
+  for (let i = 0; i < 6; i++) {
+    const cur = rt.sessions.get(phoneId)
+    if (cur?.qrCode || cur?.state === 'connected') break
+    await new Promise((r) => setTimeout(r, 300))
+  }
+  return phoneData(rt.sessions.get(phoneId)!)
+}
+
+export async function getAllPhonesMerged(orgId: string) {
+  const memByPhoneId = new Map<string, ReturnType<typeof phoneData>>()
+  for (const s of rt.sessions.values()) {
+    if (s.orgId === orgId) {
+      memByPhoneId.set(s.phoneId, phoneData(s))
+    }
+  }
+
+  const dbRows = await prisma.wa_phone
+    .findMany({ where: { orgId }, orderBy: { createdAt: 'desc' } })
+    .catch(() => [])
+
+  for (const row of dbRows) {
+    if (!memByPhoneId.has(row.phoneId)) {
+      memByPhoneId.set(row.phoneId, {
+        phone_id: row.phoneId,
+        org_id: row.orgId,
+        wa_state: 'DISCONNECTED',
+        is_ready: false,
+        org_phone: row.orgPhone,
+        qr_code: row.qrCode,
+        qr_code_data_url: null,
+        is_browser_open: false,
+      })
+    }
+  }
+
+  return Array.from(memByPhoneId.values())
+}
+
+export function getAllPhones(orgId?: string | null) {
+  const all = Array.from(rt.sessions.values())
+  return (orgId ? all.filter((s) => s.orgId === orgId) : all).map(phoneData)
+}
+
+export function getPhone(phoneOrId: string, orgId?: string | null) {
+  const s = resolveSession(phoneOrId, orgId)
+  return s ? phoneData(s) : null
+}
+
+export function getQrCode(phoneOrId: string, orgId?: string | null): string | null {
+  const s = resolveSession(phoneOrId, orgId)
+  return s?.qrCode || null
+}
+
+export async function requestPairingCode(
+  phoneOrId: string,
+  phoneNumber: string,
+  orgId?: string | null,
+): Promise<string> {
+  const session = resolveSession(phoneOrId, orgId)
+  if (!session) throw new Error('Phone session not found')
+  if (!session.sock) throw new Error('Phone is still initializing — try again in 2 seconds')
+  if (session.state === 'connected') throw new Error('Phone is already connected')
+  const digits = phoneNumber.replace(/\D/g, '')
+  if (digits.length < 7 || digits.length > 15) {
+    throw new Error('Invalid phone number: enter 7–15 digits including country code')
+  }
+  return session.sock.requestPairingCode(digits)
+}
+
+export async function deletePhone(phoneOrId: string, orgId?: string | null): Promise<boolean> {
+  const s = resolveSession(phoneOrId, orgId)
+  const targetId = s?.phoneId ?? phoneOrId
+  if (s) {
+    try {
+      s.sock?.end?.(undefined)
+    } catch {
+      // Ignore socket close error
+    }
+    rt.sessions.delete(s.phoneId)
+  }
+  await clearPostgresAuthState(targetId)
+  const deleted = await prisma.wa_phone
+    .deleteMany({
+      where: { phoneId: targetId, ...(orgId ? { orgId } : {}) },
+    })
+    .catch(() => ({ count: 0 }))
+  return Boolean(s || deleted.count > 0)
+}
+
+export async function resetPhone(phoneOrId: string, orgId?: string | null): Promise<boolean> {
+  const s = resolveSession(phoneOrId, orgId)
+  const targetId = s?.phoneId ?? phoneOrId
+  if (s) {
+    try {
+      s.sock?.end?.(undefined)
+    } catch {
+      // Ignore socket close error
+    }
+  }
+  await clearPostgresAuthState(targetId)
+  await startSession(targetId, s?.orgId ?? orgId ?? null, null)
+  return true
+}
+
+export async function restartPhone(phoneOrId: string, orgId?: string | null): Promise<boolean> {
+  const s = resolveSession(phoneOrId, orgId)
+  const dbRow = !s
+    ? await prisma.wa_phone
+        .findFirst({ where: { phoneId: phoneOrId, ...(orgId ? { orgId } : {}) } })
+        .catch(() => null)
+    : null
+  if (!s && !dbRow) return false
+  if (s) {
+    try {
+      s.sock?.end?.(undefined)
+    } catch {
+      // Ignore socket close error
+    }
+  }
+  await startSession(
+    s?.phoneId ?? dbRow!.phoneId,
+    s?.orgId ?? dbRow?.orgId ?? orgId ?? null,
+    s?.orgPhone ?? dbRow?.orgPhone ?? null,
+  )
+  return true
+}
+
+export async function sendMessage(
+  orgPhone: string,
+  chatId: string,
+  message: string,
+  orgId?: string | null,
+): Promise<{ message_id: string }> {
+  const s = resolveSession(orgPhone, orgId)
+  if (!s?.sock || s.state !== 'connected') {
+    throw new Error('WhatsApp phone session not connected')
+  }
+
+  const digits = chatId.includes('@') ? '' : chatId.replace(/\D/g, '')
+  const jid = chatId.includes('@') ? chatId : `${digits}@s.whatsapp.net`
+  const result = await s.sock.sendMessage(jid, { text: message })
+  const msgId = result?.key?.id || crypto.randomUUID()
+
+  const record: WaMessageRecord = {
+    unique_id: msgId,
+    message_id: msgId,
+    chat_id: jid,
+    org_id: orgId ?? s.orgId,
+    org_phone: s.orgPhone || orgPhone,
+    sender_phone: `${s.orgPhone || orgPhone}@s.whatsapp.net`,
+    sender_name: null,
+    body: message,
+    message_type: 'chat',
+    duration: null,
+    timestamp: new Date().toISOString(),
+    media_path: null,
+    is_deleted: false,
+    from_me: true,
+    fromMe: true,
+    ack: 1,
+  }
+  pushToBuffer(s.messages, record)
+  s.messageMap.set(record.unique_id, record)
+  await persistWaMessageRecord(record)
+
+  return { message_id: msgId }
+}
+
+export async function sendReply(
+  orgPhone: string,
+  chatId: string,
+  message: string,
+  quotedMsgId?: string,
+  orgId?: string | null,
+): Promise<{ message_id: string }> {
+  const s = resolveSession(orgPhone, orgId)
+  if (!s?.sock || s.state !== 'connected') {
+    throw new Error('WhatsApp phone session not connected')
+  }
+  const jid = chatId.includes('@') ? chatId : `${chatId.replace(/\D/g, '')}@s.whatsapp.net`
+  const quoted = quotedMsgId ? s.messageMap.get(quotedMsgId) : null
+  const result = await s.sock.sendMessage(
+    jid,
+    { text: message },
+    quoted
+      ? {
+          quoted: {
+            key: { remoteJid: jid, id: quotedMsgId, fromMe: quoted.fromMe },
+            message: { conversation: quoted.body },
+          } as never,
+        }
+      : undefined,
+  )
+  const msgId = result?.key?.id || crypto.randomUUID()
+  const record: WaMessageRecord = {
+    unique_id: msgId,
+    message_id: msgId,
+    chat_id: jid,
+    org_id: orgId ?? s.orgId,
+    org_phone: s.orgPhone || orgPhone,
+    sender_phone: `${s.orgPhone || orgPhone}@s.whatsapp.net`,
+    sender_name: null,
+    body: message,
+    message_type: 'chat',
+    duration: null,
+    timestamp: new Date().toISOString(),
+    media_path: null,
+    is_deleted: false,
+    from_me: true,
+    fromMe: true,
+    ack: 1,
+    quoted_id: quotedMsgId ?? null,
+  }
+  pushToBuffer(s.messages, record)
+  s.messageMap.set(record.unique_id, record)
+  await persistWaMessageRecord(record)
+  return { message_id: msgId }
+}
+
+export async function sendReaction(
+  orgPhone: string,
+  messageId: string,
+  chatId: string,
+  emoji: string,
+  orgId?: string | null,
+) {
+  const s = resolveSession(orgPhone, orgId)
+  if (!s?.sock || s.state !== 'connected') {
+    throw new Error('WhatsApp phone session not connected')
+  }
+  const jid = chatId.includes('@') ? chatId : `${chatId.replace(/\D/g, '')}@s.whatsapp.net`
+  await s.sock.sendMessage(jid, {
+    react: { text: emoji, key: { remoteJid: jid, id: messageId } },
+  })
+  return { success: true }
+}
+
+export async function sendMedia(
+  orgPhone: string,
+  chatId: string,
+  mediaType: string,
+  url: string,
+  caption?: string,
+  filename?: string,
+  orgId?: string | null,
+): Promise<{ message_id: string }> {
+  const s = resolveSession(orgPhone, orgId)
+  if (!s?.sock || s.state !== 'connected') {
+    throw new Error('WhatsApp phone session not connected')
+  }
+  const jid = chatId.includes('@') ? chatId : `${chatId.replace(/\D/g, '')}@s.whatsapp.net`
+
+  const MAX_SIZE = 50 * 1024 * 1024
+  const headResp = await fetch(url, {
+    method: 'HEAD',
+    signal: AbortSignal.timeout(8_000),
+  }).catch(() => null)
+  if (headResp) {
+    const len = parseInt(headResp.headers.get('content-length') || '0', 10)
+    if (len > MAX_SIZE) throw new Error('Media file exceeds 50 MB limit')
+  }
+
+  const payload =
+    mediaType === 'image'
+      ? { image: { url }, caption: caption || '' }
+      : mediaType === 'audio'
+        ? { audio: { url }, mimetype: 'audio/mpeg', ptt: false }
+        : mediaType === 'video'
+          ? { video: { url }, caption: caption || '' }
+          : {
+              document: { url },
+              fileName: filename || 'attachment',
+              caption: caption || '',
+              mimetype: 'application/octet-stream',
+            }
+
+  const result = await s.sock.sendMessage(jid, payload as never)
+  return { message_id: result?.key?.id || crypto.randomUUID() }
+}
+
+export async function contactCheck(
+  orgPhone: string,
+  contactIds: string[],
+  orgId?: string | null,
+) {
+  const s = resolveSession(orgPhone, orgId)
+  if (!s?.sock || s.state !== 'connected') {
+    throw new Error('WhatsApp phone session not connected')
+  }
+  const numbers = contactIds.map((id) => id.replace(/@.+$/, '').replace(/\D/g, ''))
+  const results = await s.sock.onWhatsApp(...numbers)
+  return contactIds.map((id) => {
+    const num = id.replace(/@.+$/, '').replace(/\D/g, '')
+    const found = Array.isArray(results) ? results.find((r) => r.jid?.startsWith(num)) : null
+    return { id, exists: Boolean(found?.exists), jid: found?.jid || null }
+  })
+}
+
+export async function fetchChat(chatId: string, orgPhone: string, orgId?: string | null) {
+  const s = resolveSession(orgPhone, orgId)
+  if (s?.sock && s.state === 'connected' && isJidGroup(chatId)) {
+    const meta = await s.sock.groupMetadata(chatId)
+    const members = Object.fromEntries(
+      meta.participants.map((p) => [p.id, { admin: p.admin || null }]),
+    )
+    return {
+      chat_id: chatId,
+      chat_type: 'group',
+      chat_name: meta.subject,
+      chat_image: null,
+      members,
+      org_phone: s.orgPhone || orgPhone,
+    }
+  }
+  const jid = chatId.includes('@') ? chatId : `${chatId.replace(/\D/g, '')}@s.whatsapp.net`
+  return {
+    chat_id: jid,
+    chat_type: isJidGroup(jid) ? 'group' : 'user',
+    chat_name: jid.split('@')[0],
+    chat_image: null,
+    members: { [jid]: {} },
+    org_phone: s?.orgPhone || orgPhone,
+  }
+}
+
+export function fetchMessage(messageId: string, orgPhone: string, orgId?: string | null) {
+  const s = resolveSession(orgPhone, orgId)
+  return s?.messageMap.get(messageId) || null
+}
+
+export function listMessages(
+  orgPhone: string,
+  startTime?: string,
+  endTime?: string,
+  orgId?: string | null,
+) {
+  const s = resolveSession(orgPhone, orgId)
+  if (!s) return []
+  const minMs = startTime ? new Date(startTime).getTime() : 0
+  const maxMs = endTime ? new Date(endTime).getTime() : Number.MAX_SAFE_INTEGER
+  return s.messages.filter((m) => {
+    const t = new Date(m.timestamp).getTime()
+    return t >= minMs && t <= maxMs
+  })
+}
+
+export function listNotifications(
+  orgPhone: string,
+  startTime?: string,
+  endTime?: string,
+  orgId?: string | null,
+) {
+  const s = resolveSession(orgPhone, orgId)
+  if (!s) return []
+  const minMs = startTime ? new Date(startTime).getTime() : 0
+  const maxMs = endTime ? new Date(endTime).getTime() : Number.MAX_SAFE_INTEGER
+  return s.notifications.filter((n) => {
+    const t = new Date(n.timestamp).getTime()
+    return t >= minMs && t <= maxMs
+  })
+}
+
+export async function processDueScheduledMessages(): Promise<{ sent: number; failed: number }> {
+  const due = await prisma.wa_scheduled_message
+    .findMany({
+      where: { status: 'pending', scheduledAt: { lte: new Date() } },
+      take: 25,
+    })
+    .catch(() => [])
+
+  let sent = 0
+  let failed = 0
+  for (const item of due) {
+    try {
+      await sendMessage(item.orgPhone, item.chatId, item.message, item.orgId)
+      await prisma.wa_scheduled_message.update({
+        where: { id: item.id },
+        data: { status: 'sent', sentAt: new Date() },
+      })
+      sent++
+    } catch (err) {
+      await prisma.wa_scheduled_message.update({
+        where: { id: item.id },
+        data: {
+          status: 'failed',
+          error: err instanceof Error ? err.message : String(err),
+        },
+      })
+      failed++
+    }
+  }
+  return { sent, failed }
+}
+
+export const sessionService = {
+  bootstrap,
+  startSession,
+  createPhone,
+  deletePhone,
+  resetPhone,
+  restartPhone,
+  getAllPhones,
+  getAllPhonesMerged,
+  getPhone,
+  getQrCode,
+  requestPairingCode,
+  getSessionByPhone,
+  fetchChat,
+  fetchMessage,
+  listMessages,
+  listNotifications,
+  sendMessage,
+  sendReply,
+  sendReaction,
+  sendMedia,
+  contactCheck,
+  processDueScheduledMessages,
+  persistWaMessageRecord,
+  mirrorWaMessageToUnifiedInbox,
+  sessions: rt.sessions,
+  smEvents,
+}
+
+export default sessionService

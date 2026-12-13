@@ -41,6 +41,7 @@ export async function GET(req: NextRequest) {
             firstName: true,
             lastName: true,
             email: true,
+            phone: true,
             linkedinUrl: true,
             company: true,
             headline: true,

@@ -29,6 +29,7 @@ RUN npm install -g "prisma@$(node -p "require('/tmp/prisma-package.json').versio
 
 RUN addgroup --system --gid 1001 nodejs
 RUN adduser --system --uid 1001 nextjs
+RUN mkdir -p /app/wa-sessions && chown -R nextjs:nodejs /app/wa-sessions
 
 COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./

@@ -18,6 +18,7 @@ export interface EscrowedLeadFields {
   firstName: string
   lastName: string | null
   email: string | null
+  phone?: string | null
   company: string | null
   headline?: string | null
   score?: number
@@ -109,6 +110,13 @@ export function maskLastName(lastName: string | null | undefined): string | null
   return `${clean.slice(0, 1)}.`
 }
 
+export function maskPhone(phone: string | null | undefined): string | null {
+  if (!phone) return null
+  const digits = phone.replace(/\D/g, '')
+  if (digits.length < 4) return '••••••'
+  return `+${digits.slice(0, 2)} •••• ••${digits.slice(-2)}`
+}
+
 export function applyContactEscrowToLead<T extends EscrowedLeadFields>(
   lead: T,
   unlocked: boolean,
@@ -119,6 +127,7 @@ export function applyContactEscrowToLead<T extends EscrowedLeadFields>(
     lastName: maskLastName(lead.lastName),
     email: maskEmail(lead.email),
     company: maskCompany(lead.company),
+    ...(Object.prototype.hasOwnProperty.call(lead, 'phone') ? { phone: maskPhone(lead.phone) } : {}),
     ...(Object.prototype.hasOwnProperty.call(lead, 'linkedinUrl') ? { linkedinUrl: null } : {}),
   }
 }

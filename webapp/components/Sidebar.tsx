@@ -12,7 +12,7 @@ import {
   BarChart2, Shield, Flame, Activity,
   Settings, LogOut, Download, UserSearch, Bug, Newspaper, ShieldCheck,
   TrendingUp, Zap, Building2, GitBranch, Phone, ListChecks,
-  FileText, Mail, CalendarClock, Sparkles, CreditCard,
+  FileText, Mail, MessageCircle, CalendarClock, Sparkles, CreditCard,
 } from 'lucide-react'
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -50,6 +50,7 @@ const NAV_ENGAGE: NavItemDef[] = [
   { href: '/sequences', label: 'Sequences', icon: GitBranch },
   { href: '/outreach-queue', label: 'Outreach Queue', icon: ListChecks },
   { href: '/inbox', label: 'Inbox', icon: Inbox },
+  { href: '/whatsapp', label: 'WhatsApp Hub', icon: MessageCircle, badge: { kind: 'live' } },
   { href: '/templates', label: 'Templates', icon: FileText },
   { href: '/email', label: 'Email Outreach', icon: Mail },
   { href: '/tasks', label: 'Tasks', icon: CheckSquare },
