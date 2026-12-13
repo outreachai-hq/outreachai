@@ -1,9 +1,10 @@
 'use client'
 
 import { useEffect } from 'react'
+import Link from 'next/link'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
-import { CreditCard } from 'lucide-react'
+import { CreditCard, Sparkles } from 'lucide-react'
 import AppShell from '@/components/AppShell'
 import { BillingCreditsSection } from '@/components/BillingCreditsSection'
 
@@ -22,14 +23,23 @@ export default function BillingPage() {
   return (
     <AppShell>
       <div className="p-4 sm:p-6 md:p-8 max-w-5xl mx-auto space-y-6">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2.5">
-            <CreditCard className="w-6 h-6 text-blue-600" />
-            Plans &amp; Billing
-          </h1>
-          <p className="text-xs sm:text-sm text-gray-500 dark:text-gray-400 mt-1">
-            Simple outcome-based credits powered by Stripe — top up in one click and pay only when AI finds leads, gets replies, or books meetings.
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h1 className="text-xl sm:text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2.5">
+              <CreditCard className="w-6 h-6 text-blue-600" />
+              Plans &amp; Billing
+            </h1>
+            <p className="text-xs sm:text-sm text-gray-500 dark:text-gray-400 mt-1">
+              Simple outcome-based credits powered by Stripe — top up in one click and pay only when AI finds leads, gets replies, or books meetings.
+            </p>
+          </div>
+          <Link
+            href="/stripe-demo"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs transition"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            All-in-One Live Demo Hub →
+          </Link>
         </div>
 
         <BillingCreditsSection returnPath="/billing" />

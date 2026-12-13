@@ -117,6 +117,7 @@ import { POST as postPortal } from '@/app/api/stripe/portal/route'
 import { POST as postVerifySession } from '@/app/api/stripe/verify-session/route'
 import { GET as getPreview } from '@/app/api/stripe/preview/route'
 import { POST as postDealLink } from '@/app/api/stripe/deal-link/route'
+import { GET as getDemo, POST as postDemo } from '@/app/api/stripe/demo/route'
 import { POST as postWebhook } from '@/app/api/stripe/webhook/route'
 import { GET as getBalance } from '@/app/api/billing/balance/route'
 import { POST as postRefund } from '@/app/api/billing/refund/route'
@@ -887,5 +888,63 @@ describe('Stripe & billing API routes + Control Plane webhooks', () => {
         'stripe_dispute_outcome_refund',
       ]),
     )
+  })
+
+  it('serves unified /api/stripe/demo snapshot & interactive state-machine actions', async () => {
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    expect((await getDemo()).status).toBe(401)
+
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({
+      id: 'user_test_123',
+      email: 'test@example.com',
+      name: 'Test User',
+      plan: 'pro',
+      activeEntitlements: ['booked_autopilot'],
+      creditBalanceCents: 7500,
+      lowBalanceWarnedAt: null,
+      stripeCustomerId: null,
+      stripeSubscriptionId: null,
+      stripeProSubscriptionId: null,
+    } as never)
+    vi.mocked(prisma.bookedAgent.findFirst).mockResolvedValueOnce({
+      id: 'agent_demo_1',
+      name: 'Demo Agent',
+      status: 'running',
+      pausedReason: null,
+      mode: 'autopilot',
+      dailyNewLeads: 100,
+      monthlyBudgetCents: 25000,
+      leadsResearched: 10,
+      repliesReceived: 2,
+      meetingsBooked: 1,
+      totalSpent: 29.5,
+      lastTickAt: new Date(),
+    } as never)
+    vi.mocked(prisma.deal.findMany).mockResolvedValueOnce([] as never)
+    vi.mocked(prisma.outcome.findMany).mockResolvedValueOnce([] as never)
+    vi.mocked(prisma.creditLedger.findMany).mockResolvedValueOnce([] as never)
+    vi.mocked(prisma.outcome.aggregate).mockResolvedValueOnce({ _sum: { amountCents: 2950 } } as never)
+    vi.mocked(prisma.agentEvent.count).mockResolvedValueOnce(5 as never)
+
+    const snapRes = await getDemo()
+    expect(snapRes.status).toBe(200)
+    const snapJson = await snapRes.json()
+    expect(snapJson.user.creditBalanceCents).toBe(7500)
+    expect(snapJson.mcpTools.length).toBeGreaterThanOrEqual(4)
+
+    stripeMocks.v2MeterSessionCreate.mockResolvedValueOnce({
+      id: 'mes_demo_v2',
+      authentication_token: 'mst_demo_secret_token_123456',
+      expires_at: '2026-12-13T05:00:00Z',
+    })
+    const v2Res = await postDemo(
+      new NextRequest('http://localhost/api/stripe/demo', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'mint_v2_session' }),
+      }),
+    )
+    expect(v2Res.status).toBe(200)
+    const v2Json = await v2Res.json()
+    expect(v2Json.id).toBe('mes_demo_v2')
   })
 })
