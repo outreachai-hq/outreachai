@@ -1,7 +1,12 @@
 import { NextResponse } from 'next/server'
 import { auth } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
-import { BOOKED_ENTITLEMENTS, METER_SPECS, isStripeConfigured } from '@/lib/billing'
+import {
+  BOOKED_ENTITLEMENTS,
+  METER_SPECS,
+  isStripeConfigured,
+  isStripeTestMode,
+} from '@/lib/billing'
 
 export async function GET() {
   const session = await auth()
@@ -65,6 +70,7 @@ export async function GET() {
     hasMeteredSubscription: Boolean(user?.stripeSubscriptionId),
     hasProSubscription: Boolean(user?.stripeProSubscriptionId),
     stripeConfigured: isStripeConfigured(),
+    stripeTestMode: isStripeTestMode(),
     ledger,
     outcomes,
   })

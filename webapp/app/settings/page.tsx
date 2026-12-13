@@ -11,6 +11,7 @@ import { SchedulesSection } from '@/components/SchedulesSection'
 import { ConversationLabelsSection } from '@/components/ConversationLabelsSection'
 import { CustomFieldsSection } from '@/components/CustomFieldsSection'
 import { AutoDraftSection } from '@/components/AutoDraftSection'
+import { ConnectEmailForm, type ConnectedEmailAccount } from '@/components/ConnectEmailForm'
 import { useToast } from '@/components/ToastProvider'
 import { useConfirm } from '@/components/ConfirmDialogProvider'
 import { BillingCreditsSection } from '@/components/BillingCreditsSection'
@@ -20,6 +21,7 @@ interface LinkedInAccount {
   id: string
   name: string
   email: string | null
+  profileUrl?: string | null
   avatarColor: string
   isDefault: boolean
 }
@@ -38,6 +40,7 @@ interface EmailAccount {
   smtpHost: string | null
   smtpPort: number | null
   smtpUser: string | null
+  imapHost?: string | null
   isDefault: boolean
   dailyLimit?: number
   signature?: string | null
@@ -70,9 +73,7 @@ export default function SettingsPage() {
   // Email accounts
   const [emailAccounts, setEmailAccounts] = useState<EmailAccount[]>([])
   const [addingEmail, setAddingEmail] = useState(false)
-  const [emailForm, setEmailForm] = useState({ name: '', email: '', smtpHost: '', smtpPort: '587', smtpUser: '', smtpPass: '' })
-  const [emailSaving, setEmailSaving] = useState(false)
-  const [emailError, setEmailError] = useState<string | null>(null)
+  const [replySyncingId, setReplySyncingId] = useState<string | null>(null)
   // SES
   const [addingSES, setAddingSES] = useState(false)
   const [sesForm, setSesForm] = useState({ name: '', email: '', awsRegion: 'us-east-1', awsAccessKeyId: '', awsSecretAccessKey: '' })
@@ -80,7 +81,6 @@ export default function SettingsPage() {
   const [sesError, setSesError] = useState<string | null>(null)
   const [sesShowSecret, setSesShowSecret] = useState(false)
   // Guide toggles
-  const [smtpShowGuide, setSmtpShowGuide] = useState(false)
   const [sesShowGuide, setSesShowGuide] = useState(false)
   const [liShowGuide, setLiShowGuide] = useState(false)
   const [waShowGuide, setWaShowGuide] = useState(false)
@@ -98,9 +98,15 @@ export default function SettingsPage() {
   const userId = session?.user?.id ?? ''
   const userEmail = session?.user?.email ?? ''
 
-  // LinkedIn OAuth status
+  // LinkedIn OAuth status + simple profile/extension connection
   const [linkedInStatus, setLinkedInStatus] = useState<LinkedInStatus | null>(null)
   const [disconnecting, setDisconnecting] = useState(false)
+  const [linkedInProfiles, setLinkedInProfiles] = useState<LinkedInAccount[]>([])
+  const [extensionSynced, setExtensionSynced] = useState(false)
+  const [quickLiForm, setQuickLiForm] = useState({ name: '', profileUrl: '' })
+  const [quickLiSaving, setQuickLiSaving] = useState(false)
+  const [quickLiError, setQuickLiError] = useState<string | null>(null)
+  const [showAdvancedLiOAuth, setShowAdvancedLiOAuth] = useState(false)
 
   // LinkedIn BYOK app credentials
   const [linkedInAppSaved, setLinkedInAppSaved] = useState<{ clientId: string | null; clientSecret: string | null } | null>(null)
@@ -118,7 +124,59 @@ export default function SettingsPage() {
       .then(r => r.json())
       .then(d => setLinkedInAppSaved({ clientId: d.clientId, clientSecret: d.clientSecret }))
       .catch(() => {})
+    fetch('/api/linkedin-accounts')
+      .then(r => (r.ok ? r.json() : { accounts: [] }))
+      .then(d => setLinkedInProfiles(d.accounts ?? []))
+      .catch(() => {})
+    fetch('/api/extension/status')
+      .then(r => (r.ok ? r.json() : { connected: false }))
+      .then(d => setExtensionSynced(Boolean(d.connected)))
+      .catch(() => {})
   }, [])
+
+  useEffect(() => {
+    const defaultName = session?.user?.name?.trim() || ''
+    if (defaultName && !quickLiForm.name) {
+      setQuickLiForm(prev => ({ ...prev, name: prev.name || defaultName }))
+    }
+  }, [session?.user?.name, quickLiForm.name])
+
+  async function saveQuickLinkedInProfile(e: React.FormEvent) {
+    e.preventDefault()
+    setQuickLiSaving(true)
+    setQuickLiError(null)
+    try {
+      const res = await fetch('/api/linkedin-accounts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: quickLiForm.name.trim() || session?.user?.name || 'My LinkedIn',
+          email: userEmail || null,
+          profileUrl: quickLiForm.profileUrl.trim(),
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setQuickLiError(data.error || 'Could not save LinkedIn profile')
+        return
+      }
+      setLinkedInProfiles(prev => [data.account, ...prev])
+      setQuickLiForm(prev => ({ ...prev, profileUrl: '' }))
+      toast({ title: 'LinkedIn profile connected!', variant: 'success' })
+    } finally {
+      setQuickLiSaving(false)
+    }
+  }
+
+  async function deleteQuickLinkedInProfile(id: string) {
+    await fetch('/api/linkedin-accounts', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+    })
+    setLinkedInProfiles(prev => prev.filter(p => p.id !== id))
+    toast({ title: 'LinkedIn profile removed', variant: 'success' })
+  }
 
   async function saveLinkedInApp() {
     setLinkedInAppSaving(true)
@@ -324,20 +382,36 @@ export default function SettingsPage() {
       .then(d => { if (d.accounts) setEmailAccounts(d.accounts) })
   }, [])
 
-  async function addEmailAccount() {
-    setEmailSaving(true)
-    setEmailError(null)
-    const res = await fetch('/api/email-accounts', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...emailForm, smtpPort: Number(emailForm.smtpPort) }),
-    })
-    const data = await res.json()
-    if (!res.ok) { setEmailError(data.error ?? 'Failed to save'); setEmailSaving(false); return }
-    setEmailAccounts(prev => [...prev, data.account])
-    setEmailForm({ name: '', email: '', smtpHost: '', smtpPort: '587', smtpUser: '', smtpPass: '' })
+  function handleEmailConnected(account: ConnectedEmailAccount, warning: string | null) {
+    setEmailAccounts(prev => [...prev, account])
     setAddingEmail(false)
-    setEmailSaving(false)
+    toast({
+      title: `${account.email} connected`,
+      description: warning ?? 'Sending and reply detection are ready.',
+      variant: warning ? 'info' : 'success',
+    })
+  }
+
+  async function turnOnReplySync(id: string) {
+    setReplySyncingId(id)
+    try {
+      const res = await fetch('/api/email-accounts', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, enableReplySync: true }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        toast({ title: 'Could not turn on reply detection', description: data.error ?? 'Please try again.', variant: 'error' })
+        return
+      }
+      setEmailAccounts(prev => prev.map(a => a.id === id ? { ...a, ...data.account } : a))
+      toast({ title: 'Reply detection is on', description: 'Replies to this mailbox are now picked up automatically.', variant: 'success' })
+    } catch {
+      toast({ title: 'Network error', description: 'Please try again.', variant: 'error' })
+    } finally {
+      setReplySyncingId(null)
+    }
   }
 
   async function addSendGridAccount() {
@@ -790,28 +864,22 @@ export default function SettingsPage() {
   const SECTION_CATEGORY: Record<string, string> = Object.fromEntries(
     NAV_GROUPS.flatMap(g => g.items.map(i => [i.id, g.label]))
   )
-  const isSectionVisible = (id: string) =>
-    activeCategory === 'All' || SECTION_CATEGORY[id] === activeCategory
+  const ALL_SECTION_IDS = new Set(NAV_GROUPS.flatMap(g => g.items.map(i => i.id)))
+  const isSectionVisible = (id: string) => activeSection === id
 
-  const visibleNavItems = NAV_GROUPS.filter(
-    g => activeCategory === 'All' || g.label === activeCategory
-  ).flatMap(g => g.items)
+  const visibleNavItems = NAV_GROUPS.flatMap(g => g.items)
 
   const hasEmailConnected = emailAccounts.length > 0
-  const hasLinkedInConnected = Boolean(linkedInStatus?.connected)
+  const hasLinkedInConnected = Boolean(linkedInStatus?.connected) || linkedInProfiles.length > 0 || extensionSynced
   const hasAiProvider = Object.values(aiConfigured).some(Boolean)
 
   function jumpToSection(id: string) {
     const cat = SECTION_CATEGORY[id]
-    if (activeCategory !== 'All' && cat && cat !== activeCategory) {
-      setActiveCategory(cat)
-    }
+    if (cat) setActiveCategory(cat)
     setActiveSection(id)
     history.replaceState(null, '', `#${id}`)
-    requestAnimationFrame(() => {
-      const el = document.getElementById(id)
-      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    })
+    const scrollRoot = document.querySelector('main') as HTMLElement | null
+    if (scrollRoot) scrollRoot.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
   useEffect(() => {
@@ -831,146 +899,126 @@ export default function SettingsPage() {
     setTimeout(() => setSnippetCopied(false), 2000)
   }
 
-  // Fix 5: useLayoutEffect + rAF waits for paint before scrolling, more reliable than setTimeout
+  // Sync active tab from URL hash on initial load and hash navigation
   useLayoutEffect(() => {
-    const hash = window.location.hash.slice(1)
-    if (!hash) return
-    requestAnimationFrame(() => {
-      const el = document.getElementById(hash)
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    const syncFromHash = () => {
+      const hash = window.location.hash.slice(1)
+      if (hash && ALL_SECTION_IDS.has(hash)) {
         setActiveSection(hash)
+        const cat = SECTION_CATEGORY[hash]
+        if (cat) setActiveCategory(cat)
       }
-    })
-  }, [])
-
-  useEffect(() => {
-    const sectionIds = NAV_GROUPS.flatMap(g => g.items.map(i => i.id))
-    const scrollRoot = document.querySelector('main') as HTMLElement | null
-    const observer = new IntersectionObserver(
-      entries => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            const id = entry.target.id
-            setActiveSection(id)
-            history.replaceState(null, '', `#${id}`)
-          }
-        }
-      },
-      { root: scrollRoot, rootMargin: '-10% 0px -75% 0px' }
-    )
-    for (const id of sectionIds) {
-      const el = document.getElementById(id)
-      if (el) observer.observe(el)
     }
-    return () => observer.disconnect()
+    syncFromHash()
+    window.addEventListener('hashchange', syncFromHash)
+    return () => window.removeEventListener('hashchange', syncFromHash)
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
-    <div className="p-4 md:p-8 min-w-0 max-w-full">
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Settings</h1>
-        <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">Manage your account, extension, and connected services.</p>
-      </div>
-
-      {/* Setup Health Summary Bar */}
-      <div className="mb-6 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4 min-w-0 max-w-full">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
-              Setup Health
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <button
-              type="button"
-              onClick={() => jumpToSection('email-accounts')}
-              className={cn(
-                'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors',
-                hasEmailConnected
-                  ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
-                  : 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50'
-              )}
-            >
-              {hasEmailConnected ? (
-                <CheckCircle2 className="w-3.5 h-3.5" />
-              ) : (
-                <Circle className="w-3 h-3" />
-              )}
-              <span>Email Account:</span>
-              <span className="font-semibold">{hasEmailConnected ? 'Connected' : 'Not set'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => jumpToSection('linkedin')}
-              className={cn(
-                'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors',
-                hasLinkedInConnected
-                  ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
-                  : 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50'
-              )}
-            >
-              {hasLinkedInConnected ? (
-                <CheckCircle2 className="w-3.5 h-3.5" />
-              ) : (
-                <Circle className="w-3 h-3" />
-              )}
-              <span>LinkedIn:</span>
-              <span className="font-semibold">{hasLinkedInConnected ? 'Connected' : 'Not set'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => jumpToSection('ai-providers')}
-              className={cn(
-                'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors',
-                hasAiProvider
-                  ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
-                  : 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50'
-              )}
-            >
-              {hasAiProvider ? (
-                <CheckCircle2 className="w-3.5 h-3.5" />
-              ) : (
-                <Circle className="w-3 h-3" />
-              )}
-              <span>AI Provider:</span>
-              <span className="font-semibold">{hasAiProvider ? 'Active' : 'Not set'}</span>
-            </button>
-
-            <Link
-              href="/welcome-extension"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border bg-blue-50 dark:bg-blue-950/60 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 transition-colors"
-            >
-              <Puzzle className="w-3.5 h-3.5" />
-              <span>Chrome Extension</span>
-              <ArrowRight className="w-3 h-3" />
-            </Link>
-          </div>
+    <div className="p-4 sm:p-6 md:p-8 max-w-6xl mx-auto min-w-0">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900 dark:text-white tracking-tight">Settings</h1>
+          <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">
+            Connect your email, LinkedIn, AI engine, and outreach preferences in one place.
+          </p>
         </div>
+        <Link
+          href="/billing"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition-colors"
+        >
+          Plans &amp; Billing <ArrowRight className="w-3.5 h-3.5" />
+        </Link>
       </div>
 
-      {/* Category Filter Tabs (all viewports) */}
-      <div className="mb-4 flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 max-w-full">
-        {['All', ...NAV_GROUPS.map(g => g.label)].map(cat => (
-          <button
-            key={cat}
-            type="button"
-            onClick={() => setActiveCategory(cat)}
-            className={cn(
-              'flex-shrink-0 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors border',
-              activeCategory === cat
-                ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800'
-            )}
-          >
-            {cat}
-          </button>
-        ))}
+      {/* Quick Setup Cards */}
+      <div className="mb-6 grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <button
+          type="button"
+          onClick={() => jumpToSection('email-accounts')}
+          className={cn(
+            'text-left p-3.5 rounded-2xl border transition-all flex items-center justify-between gap-3',
+            activeSection === 'email-accounts'
+              ? 'border-blue-600 ring-1 ring-blue-600 bg-blue-50/40 dark:bg-blue-950/30'
+              : 'bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800 hover:border-gray-300',
+          )}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center flex-shrink-0">
+              <Mail className="w-4 h-4 text-emerald-600" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-gray-900 dark:text-white truncate">1. Email Mailbox</p>
+              <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
+                {hasEmailConnected ? `${emailAccounts.length} connected` : 'Connect Gmail / Outlook'}
+              </p>
+            </div>
+          </div>
+          {hasEmailConnected ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+          ) : (
+            <span className="text-[11px] font-semibold text-blue-600 flex-shrink-0">Connect →</span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => jumpToSection('linkedin')}
+          className={cn(
+            'text-left p-3.5 rounded-2xl border transition-all flex items-center justify-between gap-3',
+            activeSection === 'linkedin'
+              ? 'border-blue-600 ring-1 ring-blue-600 bg-blue-50/40 dark:bg-blue-950/30'
+              : 'bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800 hover:border-gray-300',
+          )}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/60 flex items-center justify-center flex-shrink-0">
+              <span className="text-xs font-black text-blue-600">in</span>
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-gray-900 dark:text-white truncate">2. LinkedIn Account</p>
+              <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
+                {hasLinkedInConnected ? 'Connected & Ready' : 'Link in 10 seconds'}
+              </p>
+            </div>
+          </div>
+          {hasLinkedInConnected ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+          ) : (
+            <span className="text-[11px] font-semibold text-blue-600 flex-shrink-0">Connect →</span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => jumpToSection('ai-providers')}
+          className={cn(
+            'text-left p-3.5 rounded-2xl border transition-all flex items-center justify-between gap-3',
+            activeSection === 'ai-providers'
+              ? 'border-blue-600 ring-1 ring-blue-600 bg-blue-50/40 dark:bg-blue-950/30'
+              : 'bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800 hover:border-gray-300',
+          )}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-purple-50 dark:bg-purple-950/60 flex items-center justify-center flex-shrink-0">
+              <Puzzle className="w-4 h-4 text-purple-600" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-gray-900 dark:text-white truncate">3. AI Personalization</p>
+              <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
+                {hasAiProvider ? 'AI key active' : 'Gemini / OpenAI / Claude'}
+              </p>
+            </div>
+          </div>
+          {hasAiProvider ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+          ) : (
+            <span className="text-[11px] font-semibold text-blue-600 flex-shrink-0">Set up →</span>
+          )}
+        </button>
       </div>
 
-      {/* Mobile/Tablet sticky horizontal section jump bar */}
+      {/* Mobile/Tablet horizontal tab bar */}
       <div className="lg:hidden sticky top-0 z-20 -mx-4 px-4 py-2.5 mb-5 bg-white/95 dark:bg-gray-950/95 backdrop-blur border-y border-gray-200 dark:border-gray-800">
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           {visibleNavItems.map(item => (
@@ -979,9 +1027,9 @@ export default function SettingsPage() {
               type="button"
               onClick={() => jumpToSection(item.id)}
               className={cn(
-                'flex-shrink-0 px-2.5 py-1 rounded-full text-xs font-medium transition-colors',
+                'flex-shrink-0 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors',
                 activeSection === item.id
-                  ? 'bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-200 ring-1 ring-blue-200 dark:ring-blue-800'
+                  ? 'bg-blue-600 text-white shadow-sm'
                   : 'text-gray-600 dark:text-gray-400 bg-gray-100 dark:bg-gray-800/80 hover:text-gray-900 dark:hover:text-gray-200'
               )}
             >
@@ -991,199 +1039,292 @@ export default function SettingsPage() {
         </div>
       </div>
 
-      <div className="flex gap-8 items-start">
-        {/* Sticky sidebar nav */}
-        <aside className="hidden lg:block w-48 flex-shrink-0">
-          <nav className="sticky top-4 space-y-5">
-            {NAV_GROUPS.filter(g => activeCategory === 'All' || g.label === activeCategory).map(group => (
+      <div className="flex gap-6 items-start">
+        {/* Clean Boxed Left Tab Navigation */}
+        <aside className="hidden lg:block w-56 flex-shrink-0">
+          <nav className="sticky top-4 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-3 space-y-4 shadow-sm">
+            {NAV_GROUPS.map(group => (
               <div key={group.label}>
-                <p className="text-[10px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-widest mb-1.5 px-2">{group.label}</p>
+                <p className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-1 px-2.5">
+                  {group.label}
+                </p>
                 <div className="space-y-0.5">
-                  {group.items.map(item => (
-                    <a
-                      key={item.id}
-                      href={`#${item.id}`}
-                      onClick={e => {
-                        e.preventDefault()
-                        jumpToSection(item.id)
-                      }}
-                      className={`block px-2 py-1.5 text-sm rounded-lg transition-colors ${
-                        activeSection === item.id
-                          ? 'bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-200 font-medium'
-                          : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-gray-200'
-                      }`}
-                    >
-                      {item.label}
-                    </a>
-                  ))}
+                  {group.items.map(item => {
+                    const isConnectedDot =
+                      (item.id === 'email-accounts' && hasEmailConnected) ||
+                      (item.id === 'linkedin' && hasLinkedInConnected) ||
+                      (item.id === 'ai-providers' && hasAiProvider)
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => jumpToSection(item.id)}
+                        className={cn(
+                          'w-full flex items-center justify-between px-2.5 py-2 text-xs sm:text-sm rounded-xl transition-colors text-left',
+                          activeSection === item.id
+                            ? 'bg-blue-600 text-white font-semibold shadow-sm'
+                            : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 font-medium',
+                        )}
+                      >
+                        <span className="truncate">{item.label}</span>
+                        {isConnectedDot && (
+                          <span
+                            className={cn(
+                              'w-2 h-2 rounded-full flex-shrink-0',
+                              activeSection === item.id ? 'bg-emerald-300' : 'bg-emerald-500',
+                            )}
+                          />
+                        )}
+                      </button>
+                    )
+                  })}
                 </div>
               </div>
             ))}
           </nav>
         </aside>
 
-        {/* Main content */}
-        <div className="flex-1 min-w-0 max-w-2xl flex flex-col gap-6">
+        {/* Focused Active Settings Panel */}
+        <div className="flex-1 min-w-0 max-w-3xl flex flex-col gap-6">
         {/* Connect Extension */}
-        <div id="chrome-extension" hidden={!isSectionVisible('chrome-extension')} className={cn('bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6', !isSectionVisible('chrome-extension') && 'hidden')}>
+        <div id="chrome-extension" hidden={!isSectionVisible('chrome-extension')} className={cn('bg-white dark:bg-gray-900 rounded-2xl border border-gray-200 dark:border-gray-800 p-6 shadow-sm', !isSectionVisible('chrome-extension') && 'hidden')}>
           <div className="flex items-center gap-3 mb-4">
-            <div className="flex items-center justify-center w-9 h-9 bg-blue-50 dark:bg-blue-950 rounded-lg">
+            <div className="flex items-center justify-center w-10 h-10 bg-blue-50 dark:bg-blue-950 rounded-xl">
               <Puzzle className="w-5 h-5 text-blue-600" />
             </div>
             <div>
-              <h2 className="text-base font-semibold text-gray-900 dark:text-white">Connect Chrome Extension</h2>
+              <h2 className="text-base font-semibold text-gray-900 dark:text-white">Chrome Extension (1-Click Auto-DM)</h2>
               <p className="text-xs text-gray-500 dark:text-gray-400">
-                Sign in to the extension with your OutreachAI account to sync contacts and templates.
+                Add to Chrome once — connects automatically with zero manual login or API keys.
               </p>
             </div>
           </div>
 
-          <div className="mb-4">
+          <div className="flex flex-wrap items-center gap-2.5">
             <Link
-              href="/welcome-extension"
-              className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-colors"
+              href="/download-extension"
+              className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2.5 rounded-xl transition-colors shadow-sm"
             >
               <Puzzle className="w-4 h-4" />
-              Launch one-click Extension Connect →
+              Get Chrome Extension (1-Click) →
+            </Link>
+            <Link
+              href="/welcome-extension"
+              className="inline-flex items-center gap-2 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200 text-sm font-medium px-4 py-2.5 rounded-xl transition-colors"
+            >
+              Sync Account Status
             </Link>
           </div>
-
-          <ol className="space-y-2 text-sm text-gray-600 dark:text-gray-400">
-            <li className="flex items-start gap-2">
-              <span className="flex-shrink-0 w-5 h-5 rounded-full bg-blue-100 dark:bg-blue-900 text-blue-700 dark:text-blue-200 text-xs font-bold flex items-center justify-center mt-0.5">1</span>
-              <span>Click the OutreachAI extension icon in your Chrome toolbar.</span>
-            </li>
-            <li className="flex items-start gap-2">
-              <span className="flex-shrink-0 w-5 h-5 rounded-full bg-blue-100 dark:bg-blue-900 text-blue-700 dark:text-blue-200 text-xs font-bold flex items-center justify-center mt-0.5">2</span>
-              <span>Under <strong className="text-gray-800 dark:text-gray-200">Dashboard Sync</strong>, enter your OutreachAI email and password, then click <strong className="text-gray-800 dark:text-gray-200">Sign In</strong>.</span>
-            </li>
-            <li className="flex items-start gap-2">
-              <span className="flex-shrink-0 w-5 h-5 rounded-full bg-blue-100 dark:bg-blue-900 text-blue-700 dark:text-blue-200 text-xs font-bold flex items-center justify-center mt-0.5">3</span>
-              <span>Done — contacts, templates, and AI personalization will sync automatically.</span>
-            </li>
-          </ol>
         </div>
 
-        {/* LinkedIn Account — OAuth */}
-        <div id="linkedin" hidden={!isSectionVisible('linkedin')} className={cn('bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6', !isSectionVisible('linkedin') && 'hidden')}>
-          <div className="flex items-center justify-between mb-4">
+        {/* LinkedIn Account — Simple 1-Click Connect + Optional Advanced OAuth */}
+        <div id="linkedin" hidden={!isSectionVisible('linkedin')} className={cn('bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6 space-y-5', !isSectionVisible('linkedin') && 'hidden')}>
+          <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              <div className="flex items-center justify-center w-9 h-9 bg-blue-50 dark:bg-blue-950 rounded-lg">
+              <div className="flex items-center justify-center w-9 h-9 bg-blue-50 dark:bg-blue-950 rounded-lg flex-shrink-0">
                 <span className="text-sm font-bold text-blue-600">in</span>
               </div>
               <div>
-                <h2 className="text-base font-semibold text-gray-900 dark:text-white">LinkedIn Account</h2>
-                <p className="text-xs text-gray-500 dark:text-gray-400">Connect LinkedIn to enable auto-posting of your scheduled content.</p>
+                <h2 className="text-base font-semibold text-gray-900 dark:text-white">Connect LinkedIn</h2>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  Link your LinkedIn profile in seconds — no API keys or developer setup needed.
+                </p>
               </div>
             </div>
-            {linkedInStatus?.connected && (
-              <span className="flex items-center gap-1 text-xs font-medium text-emerald-600">
-                <CheckCircle2 className="w-3.5 h-3.5" /> Active
+            {hasLinkedInConnected && (
+              <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-900/30 dark:text-emerald-400 dark:border-emerald-800/50">
+                <CheckCircle2 className="w-3.5 h-3.5" /> Connected
               </span>
             )}
           </div>
 
-          {/* 2-step flow guide — shown when not yet connected */}
-          {linkedInStatus !== null && !linkedInStatus.connected && (
-            <div className="mb-4 flex flex-wrap items-center gap-1.5 text-xs font-medium">
-              <span className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border ${linkedInStatus.configured ? 'bg-emerald-50 dark:bg-emerald-950 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-200' : 'bg-blue-50 dark:bg-blue-950 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-200'}`}>
-                <span className={`w-4 h-4 rounded-full text-[10px] font-bold flex items-center justify-center flex-shrink-0 ${linkedInStatus.configured ? 'bg-emerald-500 text-white' : 'bg-blue-500 text-white'}`}>1</span>
-                Save Client ID &amp; Secret
-              </span>
-              <span className="text-gray-300 dark:text-gray-600 px-0.5">→</span>
-              <span className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border ${linkedInStatus.configured ? 'bg-blue-50 dark:bg-blue-950 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-200' : 'bg-gray-50 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-400 dark:text-gray-500'}`}>
-                <span className={`w-4 h-4 rounded-full text-[10px] font-bold flex items-center justify-center flex-shrink-0 ${linkedInStatus.configured ? 'bg-blue-500 text-white' : 'bg-gray-300 dark:bg-gray-600 text-gray-600 dark:text-gray-400'}`}>2</span>
-                Authorize with LinkedIn
-              </span>
+          {/* Connected Profiles List */}
+          {linkedInProfiles.length > 0 && (
+            <div className="space-y-2">
+              {linkedInProfiles.map((prof) => (
+                <div
+                  key={prof.id}
+                  className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-gray-900 dark:text-white truncate">{prof.name}</p>
+                    {prof.profileUrl && (
+                      <a
+                        href={prof.profileUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-xs text-blue-600 dark:text-blue-400 hover:underline break-all"
+                      >
+                        {prof.profileUrl}
+                      </a>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Link
+                      href="/leads/linkedin-finder"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors"
+                    >
+                      Find &amp; Message Leads <ArrowRight className="w-3.5 h-3.5" />
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => deleteQuickLinkedInProfile(prof.id)}
+                      className="p-1.5 text-gray-400 hover:text-red-600 rounded-lg transition-colors"
+                      title="Disconnect LinkedIn profile"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
             </div>
           )}
 
-          {linkedInStatus === null ? (
-            <div className="text-sm text-gray-400">Loading…</div>
-          ) : linkedInStatus.connected && linkedInStatus.account ? (
-            <div className="space-y-3">
+          {/* Step 1: Simple 2-Field Profile Link (Zero Developer Setup) */}
+          {linkedInProfiles.length === 0 && !linkedInStatus?.connected && (
+            <form onSubmit={saveQuickLinkedInProfile} className="p-4 rounded-xl bg-blue-50/50 dark:bg-blue-950/20 border border-blue-100 dark:border-blue-900/50 space-y-3">
+              <div>
+                <p className="text-sm font-semibold text-gray-900 dark:text-white">
+                  Step 1 — Paste your LinkedIn Profile Link
+                </p>
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                  Just enter your name and LinkedIn URL (or username) to unlock bulk LinkedIn messaging and reply tracking.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">Your Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={quickLiForm.name}
+                    onChange={(e) => setQuickLiForm((f) => ({ ...f, name: e.target.value }))}
+                    placeholder="e.g. Shaurya Mishra"
+                    className="w-full px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">LinkedIn URL or Username</label>
+                  <input
+                    type="text"
+                    required
+                    value={quickLiForm.profileUrl}
+                    onChange={(e) => setQuickLiForm((f) => ({ ...f, profileUrl: e.target.value }))}
+                    placeholder="linkedin.com/in/your-name"
+                    className="w-full px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+              </div>
+              {quickLiError && <p className="text-xs text-red-600 dark:text-red-400">{quickLiError}</p>}
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="submit"
+                  disabled={quickLiSaving || !quickLiForm.profileUrl.trim()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-60"
+                >
+                  {quickLiSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Connect My LinkedIn
+                </button>
+                {linkedInStatus?.configured && (
+                  /* eslint-disable-next-line @next/next/no-html-link-for-pages -- OAuth redirect needs a full page load */
+                  <a
+                    href="/api/auth/linkedin"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950 transition-colors"
+                  >
+                    Or 1-Click Sign In with LinkedIn →
+                  </a>
+                )}
+              </div>
+            </form>
+          )}
+
+          {/* Step 2: Live DM Sending & Reply Sync via Chrome Extension */}
+          <div className="p-4 rounded-xl bg-gray-50 dark:bg-gray-800/60 border border-gray-200 dark:border-gray-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <Puzzle className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <p className="text-sm font-semibold text-gray-900 dark:text-white">
+                  Auto-Send Messages &amp; Sync Replies
+                </p>
+                {extensionSynced && (
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-900/30 dark:text-emerald-400 dark:border-emerald-800/50">
+                    Extension Synced
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                Install &amp; connect the Chrome Extension once — it sends your bulk LinkedIn messages and syncs prospect replies straight into Inbox so you can schedule meetings automatically.
+              </p>
+            </div>
+            <Link
+              href="/welcome-extension"
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border border-blue-200 dark:border-blue-800 bg-white dark:bg-gray-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-gray-800 whitespace-nowrap transition-colors"
+            >
+              {extensionSynced ? 'Extension Settings' : '1-Click Connect Extension →'}
+            </Link>
+          </div>
+
+          {/* Connected OAuth Account (if connected via OAuth) */}
+          {linkedInStatus?.connected && linkedInStatus.account && (
+            <div className="space-y-3 pt-2 border-t border-gray-100 dark:border-gray-800">
               <div className="p-3 bg-gray-50 dark:bg-gray-800 rounded-lg space-y-1">
                 <p className="text-sm font-medium text-gray-900 dark:text-white">
-                  Connected as: {linkedInStatus.account.name}
+                  OAuth Auto-Posting Connected: {linkedInStatus.account.name}
                 </p>
                 {linkedInStatus.account.email && (
                   <p className="text-xs text-gray-500 dark:text-gray-400">{linkedInStatus.account.email}</p>
                 )}
-                {linkedInStatus.account.scope && (
-                  <p className="text-xs text-gray-500 dark:text-gray-400">
-                    Scope: {linkedInStatus.account.scope.includes('w_member_social') ? 'w_member_social (can post)' : linkedInStatus.account.scope}
-                  </p>
-                )}
-                {linkedInStatus.account.tokenExpiry && (
-                  <p className="text-xs text-gray-500 dark:text-gray-400">
-                    Expires: {new Date(linkedInStatus.account.tokenExpiry).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
-                  </p>
-                )}
               </div>
               <button
+                type="button"
                 onClick={disconnectLinkedIn}
                 disabled={disconnecting}
-                className="flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-red-600 border border-red-200 rounded-lg hover:bg-red-50 transition-colors disabled:opacity-60"
+                className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-600 border border-red-200 rounded-lg hover:bg-red-50 transition-colors disabled:opacity-60"
               >
                 {disconnecting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                Disconnect
+                Disconnect OAuth
               </button>
             </div>
-          ) : (
-            <div className="space-y-4">
-              {/* Step 1 — Add your LinkedIn Developer App credentials */}
-              {!linkedInStatus.configured && (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <p className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                      Step 1 — Add your LinkedIn Developer App
-                    </p>
-                    <button onClick={() => setLiShowGuide(g => !g)} className="text-xs text-blue-600 dark:text-blue-400 hover:underline font-medium">
-                      {liShowGuide ? 'Hide guide ↑' : 'How to create one ↓'}
-                    </button>
-                    {linkedInAppSaved?.clientId && (
-                      <span className="text-xs text-emerald-600 font-medium flex items-center gap-1">
-                        <CheckCircle2 className="w-3.5 h-3.5" /> Saved
-                      </span>
-                    )}
-                  </div>
+          )}
 
-                  {linkedInAppSaved?.clientId && !showLinkedInSetup ? (
-                    <div className="flex items-center gap-3">
-                      <div className="text-xs text-gray-500 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-2 flex-1">
-                        Client ID: <span className="font-mono">{linkedInAppSaved.clientId}</span>
-                      </div>
-                      <button
-                        onClick={() => setShowLinkedInSetup(true)}
-                        className="text-xs text-blue-600 hover:underline"
-                      >
-                        Update
-                      </button>
-                      <button
-                        onClick={removeLinkedInApp}
-                        className="text-xs text-red-500 hover:underline"
-                      >
-                        Remove
-                      </button>
-                    </div>
-                  ) : (
+          {/* Optional Advanced Accordion for Custom LinkedIn Developer App (Feed Auto-Posting) */}
+          {!linkedInStatus?.connected && (
+            <div className="pt-2 border-t border-gray-100 dark:border-gray-800">
+              <button
+                type="button"
+                onClick={() => setShowAdvancedLiOAuth((v) => !v)}
+                className="text-xs text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 font-medium"
+              >
+                {showAdvancedLiOAuth
+                  ? 'Hide advanced developer app settings ↑'
+                  : 'Advanced (Optional): Custom LinkedIn Developer App for scheduled feed posts ↓'}
+              </button>
+
+              {showAdvancedLiOAuth && (
+                <div className="mt-3 space-y-3">
+                  {!linkedInStatus?.configured ? (
                     <div className="space-y-3">
-                      {/* Developer Console Instructions — collapsible */}
-                      {liShowGuide && (
-                      <div className="bg-blue-50 dark:bg-blue-950/40 border border-blue-100 dark:border-blue-900 rounded-lg p-4 space-y-2 text-xs text-blue-800 dark:text-blue-200">
-                        <p className="font-semibold text-sm">How to create a LinkedIn Developer App:</p>
-                        <ol className="list-decimal list-inside space-y-1.5">
-                          <li>Go to <a href="https://www.linkedin.com/developers/apps/new" target="_blank" rel="noopener noreferrer" className="underline font-medium">linkedin.com/developers/apps/new</a></li>
-                          <li>Fill in App name (e.g. &quot;My OutreachAI&quot;), choose a LinkedIn Page, upload any logo</li>
-                          <li>Under <strong>Products</strong>, request access to <strong>&quot;Sign In with LinkedIn using OpenID Connect&quot;</strong> and <strong>&quot;Share on LinkedIn&quot;</strong></li>
-                          <li>Go to <strong>Auth</strong> tab → Authorized redirect URLs → add exactly:<br/>
-                            <code className="bg-blue-100 dark:bg-blue-900 px-1.5 py-0.5 rounded font-mono text-xs break-all">
-                              {process.env.NEXT_PUBLIC_APP_URL ?? 'https://outreachai.in'}/api/auth/linkedin/callback
-                            </code>
-                          </li>
-                          <li>Copy <strong>Client ID</strong> and <strong>Client Secret</strong> from the Auth tab</li>
-                        </ol>
+                      <div className="flex items-center justify-between">
+                        <p className="text-xs font-medium text-gray-600 dark:text-gray-400">
+                          Custom OAuth Client ID &amp; Secret (only needed for public feed auto-posting)
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setLiShowGuide((g) => !g)}
+                          className="text-xs text-blue-600 dark:text-blue-400 hover:underline font-medium"
+                        >
+                          {liShowGuide ? 'Hide guide ↑' : 'How to create one ↓'}
+                        </button>
                       </div>
+
+                      {liShowGuide && (
+                        <div className="bg-blue-50 dark:bg-blue-950/40 border border-blue-100 dark:border-blue-900 rounded-lg p-4 space-y-2 text-xs text-blue-800 dark:text-blue-200">
+                          <ol className="list-decimal list-inside space-y-1.5">
+                            <li>Go to <a href="https://www.linkedin.com/developers/apps/new" target="_blank" rel="noopener noreferrer" className="underline font-medium">linkedin.com/developers/apps/new</a></li>
+                            <li>Enable <strong>Sign In with LinkedIn using OpenID Connect</strong> and <strong>Share on LinkedIn</strong></li>
+                            <li>Add redirect URL: <code className="bg-blue-100 dark:bg-blue-900 px-1.5 py-0.5 rounded font-mono text-xs break-all">{process.env.NEXT_PUBLIC_APP_URL ?? 'https://outreachai.in'}/api/auth/linkedin/callback</code></li>
+                          </ol>
+                        </div>
                       )}
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1209,48 +1350,41 @@ export default function SettingsPage() {
                         </div>
                       </div>
 
-                      {linkedInAppError && (
-                        <p className="text-xs text-red-600">{linkedInAppError}</p>
-                      )}
+                      {linkedInAppError && <p className="text-xs text-red-600">{linkedInAppError}</p>}
 
                       <div className="flex items-center gap-2">
                         <button
+                          type="button"
                           onClick={saveLinkedInApp}
                           disabled={linkedInAppSaving || !linkedInAppForm.clientId.trim() || !linkedInAppForm.clientSecret.trim()}
-                          className="flex items-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors disabled:opacity-60"
+                          className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors disabled:opacity-60"
                         >
                           {linkedInAppSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                           Save App Credentials
                         </button>
                         {showLinkedInSetup && (
-                          <button onClick={() => setShowLinkedInSetup(false)} className="text-sm text-gray-500 hover:underline">
+                          <button type="button" onClick={() => setShowLinkedInSetup(false)} className="text-xs text-gray-500 hover:underline">
                             Cancel
                           </button>
                         )}
                       </div>
                     </div>
+                  ) : (
+                    <div className="flex items-center gap-3">
+                      {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- OAuth redirect needs a full page load */}
+                      <a
+                        href="/api/auth/linkedin"
+                        className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors"
+                      >
+                        Authorize LinkedIn Feed Posting →
+                      </a>
+                      {linkedInAppSaved?.clientId && (
+                        <button type="button" onClick={removeLinkedInApp} className="text-xs text-gray-400 hover:text-red-500 hover:underline">
+                          Remove custom app credentials
+                        </button>
+                      )}
+                    </div>
                   )}
-                </div>
-              )}
-
-              {/* Step 2 — Connect */}
-              {linkedInStatus.configured && (
-                <div className="space-y-2">
-                  <p className="text-sm text-gray-500 dark:text-gray-400">
-                    App credentials saved. Authorize OutreachAI to post on your behalf.
-                  </p>
-                  <div className="flex items-center gap-3">
-                    {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- OAuth redirect needs a full page load */}
-                    <a
-                      href="/api/auth/linkedin"
-                      className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors"
-                    >
-                      Connect LinkedIn →
-                    </a>
-                    <button onClick={removeLinkedInApp} className="text-xs text-gray-400 hover:text-red-500 hover:underline">
-                      Remove app credentials
-                    </button>
-                  </div>
                 </div>
               )}
             </div>
@@ -1266,15 +1400,15 @@ export default function SettingsPage() {
               </div>
               <div className="min-w-0">
                 <h2 className="text-base font-semibold text-gray-900 dark:text-white">Email Accounts</h2>
-                <p className="text-xs text-gray-500 dark:text-gray-400">SMTP accounts and Amazon SES for email outreach campaigns.</p>
+                <p className="text-xs text-gray-500 dark:text-gray-400">Connect Gmail, Outlook, Zoho or any mailbox, or send through Amazon SES / SendGrid.</p>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button
-                onClick={() => { setAddingEmail(true); setAddingSES(false) }}
+                onClick={() => { setAddingEmail(true); setAddingSES(false); setAddingSendGrid(false) }}
                 className="flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-emerald-600 border border-emerald-200 rounded-lg hover:bg-emerald-50 transition-colors"
               >
-                <Plus className="w-3.5 h-3.5" /> SMTP
+                <Plus className="w-3.5 h-3.5" /> Connect email
               </button>
               <button
                 onClick={() => { setAddingSES(true); setAddingEmail(false); setAddingSendGrid(false) }}
@@ -1395,11 +1529,12 @@ export default function SettingsPage() {
             </div>
           )}
 
-          {emailAccounts.length === 0 && !addingEmail ? (
-            <div className="text-center py-6 border border-dashed border-gray-200 dark:border-gray-700 rounded-lg">
-              <p className="text-sm text-gray-500 dark:text-gray-400 mb-2">No email accounts connected yet.</p>
-              <button onClick={() => setAddingEmail(true)} className="text-sm text-emerald-600 hover:underline">+ Connect SMTP account</button>
-            </div>
+          {emailAccounts.length === 0 && !addingSES && !addingSendGrid ? (
+            <ConnectEmailForm
+              className="mt-3"
+              onConnected={handleEmailConnected}
+              onCancel={addingEmail ? () => setAddingEmail(false) : undefined}
+            />
           ) : (
             <div className="space-y-2">
               {emailAccounts.map(acc => {
@@ -1421,8 +1556,20 @@ export default function SettingsPage() {
                           }
                           {acc.dailyLimit !== undefined && <> · {acc.dailyLimit}/day</>}
                           {acc.warmupActive && <> · <span className="text-amber-600">warming</span></>}
+                          {acc.provider === 'smtp' && (acc.imapHost
+                            ? <> · <span className="text-emerald-600 dark:text-emerald-400">replies tracked</span></>
+                            : <> · <span className="text-amber-600 dark:text-amber-400">replies not tracked</span></>)}
                         </p>
                       </div>
+                      {acc.provider === 'smtp' && !acc.imapHost && (
+                        <button
+                          onClick={() => turnOnReplySync(acc.id)}
+                          disabled={replySyncingId === acc.id}
+                          className="text-xs text-amber-700 dark:text-amber-400 hover:underline font-medium px-2 disabled:opacity-60"
+                        >
+                          {replySyncingId === acc.id ? 'Turning on…' : 'Track replies'}
+                        </button>
+                      )}
                       {acc.isDefault && <span className="text-xs bg-emerald-50 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-400 px-2 py-0.5 rounded-full font-medium">Default</span>}
                       {testResults[acc.id] && (
                         <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${
@@ -1510,72 +1657,12 @@ export default function SettingsPage() {
             </div>
           )}
 
-          {addingEmail && (
-            <div className="mt-3 border border-emerald-200 dark:border-emerald-900 rounded-xl bg-emerald-50 dark:bg-gray-800 overflow-hidden">
-              <div className="flex items-center justify-between px-4 py-3 border-b border-emerald-100 dark:border-emerald-900/50">
-                <p className="text-sm font-semibold text-gray-800 dark:text-gray-200">Connect SMTP account</p>
-                <button onClick={() => setSmtpShowGuide(g => !g)} className="text-xs text-emerald-600 dark:text-emerald-400 hover:underline font-medium">
-                  {smtpShowGuide ? 'Hide guide ↑' : 'How to set this up ↓'}
-                </button>
-              </div>
-              {smtpShowGuide && (
-                <div className="px-4 py-3 bg-white dark:bg-gray-900 border-b border-emerald-100 dark:border-emerald-900/50 space-y-3">
-                  <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Gmail app password · 3 steps</p>
-                  <div className="flex gap-3">
-                    <div className="w-6 h-6 rounded-full bg-emerald-600 text-white text-xs font-bold flex items-center justify-center flex-shrink-0 mt-0.5">1</div>
-                    <div>
-                      <p className="text-sm font-medium text-gray-800 dark:text-gray-200">Enable 2-Step Verification on your Google account</p>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Google blocks regular passwords for third-party apps. 2FA must be on before you can generate an app password.</p>
-                      <a href="https://myaccount.google.com/security" target="_blank" rel="noopener noreferrer" className="inline-block mt-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:underline">myaccount.google.com/security →</a>
-                    </div>
-                  </div>
-                  <div className="flex gap-3">
-                    <div className="w-6 h-6 rounded-full bg-emerald-600 text-white text-xs font-bold flex items-center justify-center flex-shrink-0 mt-0.5">2</div>
-                    <div>
-                      <p className="text-sm font-medium text-gray-800 dark:text-gray-200">Generate an App Password</p>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Go to <strong>Security → App passwords</strong> (you may need to search for it). Select app: <strong>Mail</strong>, device: <strong>Other</strong>, name it &quot;OutreachAI&quot;. Copy the 16-character password.</p>
-                      <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer" className="inline-block mt-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:underline">myaccount.google.com/apppasswords →</a>
-                    </div>
-                  </div>
-                  <div className="flex gap-3">
-                    <div className="w-6 h-6 rounded-full bg-emerald-600 text-white text-xs font-bold flex items-center justify-center flex-shrink-0 mt-0.5">3</div>
-                    <div>
-                      <p className="text-sm font-medium text-gray-800 dark:text-gray-200">Fill in the form below</p>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">SMTP host: <code className="bg-gray-100 dark:bg-gray-700 px-1 rounded">smtp.gmail.com</code> · Port: <code className="bg-gray-100 dark:bg-gray-700 px-1 rounded">587</code> · Username: your Gmail address · Password: the 16-char app password.</p>
-                    </div>
-                  </div>
-                  <div className="p-3 bg-amber-50 dark:bg-amber-950/30 rounded-lg border border-amber-100 dark:border-amber-900/50">
-                    <p className="text-xs text-amber-700 dark:text-amber-300"><strong>Limit:</strong> Gmail allows ~500 emails/day (free) or ~2,000/day (Google Workspace). For higher volume, use a dedicated sending service like SendGrid.</p>
-                  </div>
-                </div>
-              )}
-              <div className="px-4 py-3 space-y-2">
-              {emailError && <p className="text-xs text-red-500">{emailError}</p>}
-              {[
-                { key: 'name', placeholder: 'Sender name (e.g. Your Name)', type: 'text' },
-                { key: 'email', placeholder: 'From address (e.g. you@yourdomain.com)', type: 'email' },
-                { key: 'smtpHost', placeholder: 'SMTP host (e.g. smtp.gmail.com)', type: 'text' },
-                { key: 'smtpPort', placeholder: 'SMTP port (587 or 465)', type: 'number' },
-                { key: 'smtpUser', placeholder: 'SMTP username (usually your email)', type: 'text' },
-                { key: 'smtpPass', placeholder: 'SMTP password / app password', type: 'password' },
-              ].map(({ key, placeholder, type }) => (
-                <input
-                  key={key}
-                  type={type}
-                  placeholder={placeholder}
-                  value={emailForm[key as keyof typeof emailForm]}
-                  onChange={e => setEmailForm(f => ({ ...f, [key]: e.target.value }))}
-                  className="w-full px-3 py-2 text-sm text-gray-900 dark:text-white bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 placeholder-gray-400 dark:placeholder-gray-500"
-                />
-              ))}
-              <div className="flex gap-2 pt-1">
-                <button onClick={addEmailAccount} disabled={emailSaving} className="px-4 py-2 text-sm bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 font-medium disabled:opacity-60">
-                  {emailSaving ? 'Saving…' : 'Save'}
-                </button>
-                <button onClick={() => { setAddingEmail(false); setEmailError(null); setSmtpShowGuide(false) }} className="px-4 py-2 text-sm text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700">Cancel</button>
-              </div>
-              </div>
-            </div>
+          {addingEmail && emailAccounts.length > 0 && (
+            <ConnectEmailForm
+              className="mt-3"
+              onConnected={handleEmailConnected}
+              onCancel={() => setAddingEmail(false)}
+            />
           )}
 
           {addingSES && (
@@ -1662,13 +1749,7 @@ export default function SettingsPage() {
         </div>
 
         {/* Billing & Credits */}
-        <div hidden={!isSectionVisible('billing')} className={cn(!isSectionVisible('billing') && 'hidden')}>
-          <BillingCreditsSection />
-        </div>
-        <div hidden={!isSectionVisible('account')} className={cn(!isSectionVisible('account') && 'hidden')}>
-          <DeleteAccountSection />
-        </div>
-        <BillingCreditsSection hidden={!isSectionVisible('billing')} />
+        <BillingCreditsSection hidden={!isSectionVisible('billing')} returnPath="/settings" />
         <DeleteAccountSection hidden={!isSectionVisible('danger-zone')} />
 
         {/* Account */}

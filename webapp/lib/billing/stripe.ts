@@ -1,5 +1,6 @@
 import Stripe from 'stripe'
 import { prisma } from '../prisma'
+import { cleanEnvSecret } from '../cleanEnvSecret'
 import { BOOKED_ENTITLEMENTS } from './entitlements'
 
 export const STRIPE_API_VERSION = '2026-05-27.dahlia' as const
@@ -79,7 +80,7 @@ export const PRO_CURRENCY_OPTIONS: Record<string, { unit_amount: number; tax_beh
 }
 
 /**
- * Returns the graduated unit price in USD cents for the (zeroBasedIndex + 1)-th
+ * Returns the graduated unit price in USD cents for the (priorMonthlyCount + 1)-th
  * outcome of `type` within the current monthly billing cycle.
  */
 export function getTierUnitCents(type: OutcomeType, priorMonthlyCount: number): number {
@@ -99,12 +100,17 @@ let cachedTaxActive: boolean | null = null
 let cachedTaxCheckedKey: string | undefined
 
 export function isStripeConfigured(): boolean {
-  const key = process.env.STRIPE_SECRET_KEY?.trim()
+  const key = cleanEnvSecret(process.env.STRIPE_SECRET_KEY)
   return Boolean(key && key !== 'sk_disabled')
 }
 
+export function isStripeTestMode(): boolean {
+  const key = cleanEnvSecret(process.env.STRIPE_SECRET_KEY)
+  return key.startsWith('sk_test_')
+}
+
 export function getStripe(): Stripe {
-  const key = process.env.STRIPE_SECRET_KEY?.trim()
+  const key = cleanEnvSecret(process.env.STRIPE_SECRET_KEY)
   if (!key || key === 'sk_disabled') {
     throw new Error('Stripe is not configured (set STRIPE_SECRET_KEY)')
   }
@@ -124,7 +130,7 @@ export async function isAutomaticTaxActive(stripe: Stripe = getStripe()): Promis
   if (process.env.STRIPE_AUTOMATIC_TAX === 'false') return false
   if (process.env.STRIPE_AUTOMATIC_TAX === 'true') return true
 
-  const key = process.env.STRIPE_SECRET_KEY?.trim()
+  const key = cleanEnvSecret(process.env.STRIPE_SECRET_KEY)
   if (cachedTaxActive !== null && cachedTaxCheckedKey === key) {
     return cachedTaxActive
   }
@@ -149,7 +155,6 @@ export async function isAutomaticTaxActive(stripe: Stripe = getStripe()): Promis
  * 1. "Booked" Product + 3 Billing Meters + 3 Graduated Tiered Metered Prices
  * 2. Stripe Entitlements Features + "Booked Pro" Product + Multi-Currency Recurring Price
  * 3. Default Stripe Billing Alerts (usage thresholds)
- * 4. Stripe Customer Portal Configuration (payment method recovery, invoices, Pro plan switch)
  */
 export async function ensureBookedStripeCatalog(stripe: Stripe = getStripe()) {
   const products = await stripe.products.list({ active: true, limit: 100 })
@@ -241,7 +246,6 @@ export async function ensureBookedStripeCatalog(stripe: Stripe = getStripe()) {
     prices[outcomeType] = price
   }
 
-  // Provision Stripe Entitlements + Booked Pro product & multi-currency price (if SDK resource present)
   let proProduct: Stripe.Product | null = null
   let proPrice: Stripe.Price | null = null
   const entitlementFeatures: Record<string, Stripe.Entitlements.Feature> = {}
@@ -303,7 +307,6 @@ export async function ensureBookedStripeCatalog(stripe: Stripe = getStripe()) {
       }))
   }
 
-  // Provision baseline Billing Alerts if none exist yet
   const alerts: Stripe.Billing.Alert[] = []
   if (stripe.billing?.alerts) {
     const existingAlerts = await stripe.billing.alerts.list({ limit: 50 })
@@ -352,7 +355,7 @@ export async function ensureBookedStripeCatalog(stripe: Stripe = getStripe()) {
  * Resolves the Booked Pro monthly recurring price ID (from env override or Stripe lookup_key).
  */
 export async function resolveProPriceId(stripe: Stripe = getStripe()): Promise<string | null> {
-  const envPrice = process.env.STRIPE_PRO_PRICE_ID?.trim()
+  const envPrice = cleanEnvSecret(process.env.STRIPE_PRO_PRICE_ID)
   if (envPrice && envPrice !== 'price_disabled') {
     return envPrice
   }

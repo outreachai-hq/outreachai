@@ -4,6 +4,7 @@ import { NextRequest } from 'next/server'
 const stripeMocks = vi.hoisted(() => ({
   constructEvent: vi.fn(),
   checkoutCreate: vi.fn(),
+  checkoutRetrieve: vi.fn(),
   customersCreate: vi.fn(),
   pricesList: vi.fn(),
   pricesCreate: vi.fn(),
@@ -30,7 +31,12 @@ const stripeMocks = vi.hoisted(() => ({
 vi.mock('stripe', () => ({
   default: class MockStripe {
     webhooks = { constructEvent: stripeMocks.constructEvent }
-    checkout = { sessions: { create: stripeMocks.checkoutCreate } }
+    checkout = {
+      sessions: {
+        create: stripeMocks.checkoutCreate,
+        retrieve: stripeMocks.checkoutRetrieve,
+      },
+    }
     customers = { create: stripeMocks.customersCreate }
     prices = { list: stripeMocks.pricesList, create: stripeMocks.pricesCreate }
     subscriptions = { create: stripeMocks.subscriptionsCreate }
@@ -81,6 +87,7 @@ import {
 } from '@/lib/billing'
 import { POST as postCheckout } from '@/app/api/stripe/checkout/route'
 import { POST as postPortal } from '@/app/api/stripe/portal/route'
+import { POST as postVerifySession } from '@/app/api/stripe/verify-session/route'
 import { POST as postWebhook } from '@/app/api/stripe/webhook/route'
 import { GET as getBalance } from '@/app/api/billing/balance/route'
 import { POST as postRefund } from '@/app/api/billing/refund/route'
@@ -145,7 +152,7 @@ describe('lib/billing/credits & graduated tiered pricing', () => {
         },
         outcome: {
           findUnique: vi.fn().mockResolvedValue(null),
-          count: vi.fn().mockResolvedValue(1000), // 1,001st lead this month -> 4 cents
+          count: vi.fn().mockResolvedValue(1000),
           create: outcomeCreate,
         },
         creditLedger: { create: ledgerCreate },
@@ -225,7 +232,6 @@ describe('lib/billing/credits & graduated tiered pricing', () => {
   })
 
   it('uses MeterEventAdjustment for synced refunds under 24h and promotional CreditGrant after 24h', async () => {
-    // Under 24h
     vi.mocked(prisma.$transaction).mockImplementationOnce(async (cb: unknown) => {
       const tx = {
         outcome: {
@@ -253,7 +259,6 @@ describe('lib/billing/credits & graduated tiered pricing', () => {
       cancel: { identifier: 'out_1' },
     })
 
-    // Over 24h
     vi.mocked(prisma.user.findUniqueOrThrow).mockResolvedValue({
       id: 'u1',
       email: 'a@b.com',
@@ -328,7 +333,12 @@ describe('Stripe & billing API routes + Control Plane webhooks', () => {
     } as never)
     stripeMocks.checkoutCreate.mockResolvedValueOnce({ id: 'cs_1', url: 'https://checkout.stripe.com/c/pay/cs_1' })
 
-    const r200 = await postCheckout(new NextRequest('http://localhost/api/stripe/checkout', { method: 'POST', body: '{"packCents":10000}' }))
+    const r200 = await postCheckout(
+      new NextRequest('http://localhost/api/stripe/checkout', {
+        method: 'POST',
+        body: JSON.stringify({ packCents: 10000, returnPath: '/billing' }),
+      }),
+    )
     expect(r200.status).toBe(200)
     expect(await r200.json()).toEqual({ url: 'https://checkout.stripe.com/c/pay/cs_1', sessionId: 'cs_1' })
     expect(stripeMocks.checkoutCreate).toHaveBeenCalledWith(
@@ -337,16 +347,16 @@ describe('Stripe & billing API routes + Control Plane webhooks', () => {
         adaptive_pricing: { enabled: true },
         tax_id_collection: { enabled: true },
         billing_address_collection: 'required',
+        success_url: 'http://localhost:3000/billing?billing=success&session_id={CHECKOUT_SESSION_ID}',
       }),
     )
 
-    // Pro subscription checkout with multi-currency selection
     process.env.STRIPE_PRO_PRICE_ID = 'price_pro_mock'
     stripeMocks.checkoutCreate.mockResolvedValueOnce({ id: 'cs_pro', url: 'https://checkout.stripe.com/c/pay/cs_pro' })
     const rPro = await postCheckout(
       new NextRequest('http://localhost/api/stripe/checkout', {
         method: 'POST',
-        body: JSON.stringify({ kind: 'pro_subscription', currency: 'sgd' }),
+        body: JSON.stringify({ kind: 'pro_subscription', currency: 'sgd', returnPath: '/billing' }),
       }),
     )
     expect(rPro.status).toBe(200)
@@ -359,7 +369,53 @@ describe('Stripe & billing API routes + Control Plane webhooks', () => {
     )
   })
 
-  it('grants exact USD packCents even when Adaptive Pricing settles checkout in INR', async () => {
+  it('verify-session credits wallet immediately on redirect and safely handles INR Adaptive Pricing', async () => {
+    vi.mocked(prisma.user.findUniqueOrThrow).mockResolvedValue({
+      id: 'user_test_123',
+      email: 'test@example.com',
+      stripeCustomerId: 'cus_123',
+      stripeSubscriptionId: 'sub_123',
+    } as never)
+    stripeMocks.checkoutRetrieve.mockResolvedValueOnce({
+      id: 'cs_test_demo_100',
+      payment_status: 'paid',
+      currency: 'inr',
+      amount_total: 870000, // ₹8,700.00 in paise for $100 pack
+      customer: 'cus_123',
+      metadata: { userId: 'user_test_123', kind: 'booked_credit_topup', packCents: '10000' },
+    })
+    stripeMocks.creditGrantsCreate.mockResolvedValueOnce({ id: 'cg_100' })
+    vi.mocked(prisma.$transaction).mockImplementationOnce(async (cb: unknown) => {
+      const tx = {
+        user: { update: vi.fn().mockResolvedValue({ creditBalanceCents: 10000 }) },
+        creditLedger: { create: vi.fn().mockResolvedValue({ id: 'led_1' }) },
+        bookedAgent: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      }
+      return (cb as (t: typeof tx) => unknown)(tx)
+    })
+    vi.mocked(prisma.user.update).mockResolvedValueOnce({} as never)
+
+    const res = await postVerifySession(
+      new NextRequest('http://localhost/api/stripe/verify-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: 'cs_test_demo_100' }),
+      }),
+    )
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({
+      verified: true,
+      duplicate: false,
+      amountCents: 10000,
+      plan: 'growth',
+    })
+    expect(prisma.user.update).toHaveBeenCalledWith({
+      where: { id: 'user_test_123' },
+      data: { plan: 'growth', bookedEnabled: true },
+    })
+  })
+
+  it('grants exact USD packCents even when Adaptive Pricing settles checkout in INR via webhook', async () => {
     vi.mocked(prisma.stripeEvent.create).mockResolvedValueOnce({} as never)
     vi.mocked(prisma.user.findUniqueOrThrow).mockResolvedValue({
       id: 'u1',
@@ -368,6 +424,7 @@ describe('Stripe & billing API routes + Control Plane webhooks', () => {
       stripeCustomerId: 'cus_in',
       stripeSubscriptionId: 'sub_metered_1',
     } as never)
+    vi.mocked(prisma.user.update).mockResolvedValueOnce({} as never)
     stripeMocks.creditGrantsCreate.mockResolvedValueOnce({ id: 'cg_inr_50' })
     vi.mocked(prisma.$transaction).mockImplementationOnce(async (cb: unknown) => {
       const tx = {
@@ -387,7 +444,7 @@ describe('Stripe & billing API routes + Control Plane webhooks', () => {
           payment_status: 'paid',
           customer: 'cus_in',
           currency: 'inr',
-          amount_total: 435000, // ₹4,350.00 in paise — must NOT grant $4,350 USD!
+          amount_total: 435000,
           metadata: {
             userId: 'u1',
             kind: 'booked_credit_topup',
@@ -414,7 +471,6 @@ describe('Stripe & billing API routes + Control Plane webhooks', () => {
   })
 
   it('pauses agents on invoice.payment_failed and resumes them on invoice.paid or Portal credit_grant.created', async () => {
-    // 1. invoice.payment_failed -> pauses running agents with PAYMENT_FAILED_PAUSE_REASON
     vi.mocked(prisma.stripeEvent.create).mockResolvedValueOnce({} as never)
     vi.mocked(prisma.user.findFirst).mockResolvedValueOnce({ id: 'u1' } as never)
     stripeMocks.constructEvent.mockReturnValueOnce({
@@ -435,7 +491,6 @@ describe('Stripe & billing API routes + Control Plane webhooks', () => {
       data: { status: 'paused', pausedReason: PAYMENT_FAILED_PAUSE_REASON },
     })
 
-    // 2. invoice.paid -> resumes agents paused due to payment failure
     vi.mocked(prisma.stripeEvent.create).mockResolvedValueOnce({} as never)
     vi.mocked(prisma.user.findFirst).mockResolvedValueOnce({ id: 'u1' } as never)
     vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({ creditBalanceCents: 2500 } as never)
@@ -463,7 +518,6 @@ describe('Stripe & billing API routes + Control Plane webhooks', () => {
       data: { status: 'running', pausedReason: null },
     })
 
-    // 3. billing.credit_grant.created (Portal / Dashboard top-up) -> credits wallet & resumes agents
     vi.mocked(prisma.stripeEvent.create).mockResolvedValueOnce({} as never)
     vi.mocked(prisma.user.findFirst).mockResolvedValueOnce({ id: 'u1' } as never)
     const resumeAgents = vi.fn()
@@ -543,7 +597,6 @@ describe('Stripe & billing API routes + Control Plane webhooks', () => {
       ),
     ).toBe(true)
 
-    // [CAP] Billing Alert pauses active agents
     vi.mocked(prisma.stripeEvent.create).mockResolvedValueOnce({} as never)
     vi.mocked(prisma.user.findFirst).mockResolvedValueOnce({ id: 'u_pro' } as never)
     stripeMocks.constructEvent.mockReturnValueOnce({
@@ -570,7 +623,7 @@ describe('Stripe & billing API routes + Control Plane webhooks', () => {
     })
   })
 
-  it('portal route creates session with payment_method_update deep link when requested', async () => {
+  it('portal route creates session with payment_method_update deep link and returnPath support', async () => {
     vi.mocked(prisma.user.findUniqueOrThrow).mockResolvedValue({
       id: 'user_test_123',
       email: 'test@example.com',
@@ -582,7 +635,7 @@ describe('Stripe & billing API routes + Control Plane webhooks', () => {
     const res = await postPortal(
       new NextRequest('http://localhost/api/stripe/portal', {
         method: 'POST',
-        body: JSON.stringify({ flow: 'payment_method_update' }),
+        body: JSON.stringify({ flow: 'payment_method_update', returnPath: '/billing' }),
       }),
     )
     expect(res.status).toBe(200)
@@ -591,6 +644,7 @@ describe('Stripe & billing API routes + Control Plane webhooks', () => {
         customer: 'cus_123',
         configuration: 'bpc_1',
         flow_data: { type: 'payment_method_update' },
+        return_url: 'http://localhost:3000/billing',
       }),
     )
   })

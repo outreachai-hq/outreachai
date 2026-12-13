@@ -19,14 +19,15 @@ export async function POST(req: NextRequest) {
 
   if (!isStripeConfigured()) {
     return NextResponse.json(
-      { error: 'Stripe is not configured yet (set STRIPE_SECRET_KEY).' },
+      { error: 'Stripe is not configured yet — add STRIPE_SECRET_KEY (sk_test_...) in .env or Vercel.' },
       { status: 503 },
     )
   }
 
   const body = await req.json().catch(() => ({}))
   const kind = body?.kind === 'pro_subscription' ? 'pro_subscription' : 'booked_credit_topup'
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || req.nextUrl.origin
+  const returnToBillingPage = body?.returnPath === '/billing'
+  const appUrl = (process.env.NEXT_PUBLIC_APP_URL || req.nextUrl.origin).replace(/\/$/, '')
 
   if (kind === 'booked_credit_topup') {
     const packCents = Number(body?.packCents ?? 5000)
@@ -38,6 +39,12 @@ export async function POST(req: NextRequest) {
     }
 
     const pack = TOPUP_PACKS.find((p) => p.amountCents === packCents)!
+    const successUrl = returnToBillingPage
+      ? `${appUrl}/billing?billing=success&session_id={CHECKOUT_SESSION_ID}`
+      : `${appUrl}/settings?billing=success&session_id={CHECKOUT_SESSION_ID}#billing`
+    const cancelUrl = returnToBillingPage
+      ? `${appUrl}/billing?billing=canceled`
+      : `${appUrl}/settings?billing=canceled#billing`
 
     try {
       const stripe = getStripe()
@@ -59,9 +66,9 @@ export async function POST(req: NextRequest) {
               unit_amount: pack.amountCents,
               tax_behavior: 'exclusive',
               product_data: {
-                name: `Booked Agent Credits — ${pack.label}`,
+                name: `OutReachAI Credits — ${pack.title}`,
                 description:
-                  'Prepaid outcome credits (tiered: $0.05/lead, $2/positive reply, $25/verified meeting)',
+                  'Prepaid AI Sales & LinkedIn Outreach Credits (tiered: $0.05/lead, $2/reply, $25/verified meeting)',
               },
             },
             quantity: 1,
@@ -72,8 +79,8 @@ export async function POST(req: NextRequest) {
           kind: 'booked_credit_topup',
           packCents: String(pack.amountCents),
         },
-        success_url: `${appUrl}/settings?billing=success#billing`,
-        cancel_url: `${appUrl}/settings?billing=canceled#billing`,
+        success_url: successUrl,
+        cancel_url: cancelUrl,
       })
 
       return NextResponse.json({ url: checkoutSession.url, sessionId: checkoutSession.id })
@@ -81,7 +88,7 @@ export async function POST(req: NextRequest) {
       console.error('[stripe/checkout] topup error:', err)
       Sentry.captureException(err)
       return NextResponse.json(
-        { error: 'Could not create Stripe checkout session. Check Stripe keys and catalog setup.' },
+        { error: 'Could not create Stripe checkout session. Verify your STRIPE_SECRET_KEY.' },
         { status: 500 },
       )
     }
@@ -106,6 +113,13 @@ export async function POST(req: NextRequest) {
         ? body.currency.toLowerCase()
         : undefined
 
+    const successUrl = returnToBillingPage
+      ? `${appUrl}/billing?billing=pro_activated&session_id={CHECKOUT_SESSION_ID}`
+      : `${appUrl}/settings?billing=pro_activated&session_id={CHECKOUT_SESSION_ID}#billing`
+    const cancelUrl = returnToBillingPage
+      ? `${appUrl}/billing?billing=canceled`
+      : `${appUrl}/settings?billing=canceled#billing`
+
     const checkoutSession = await stripe.checkout.sessions.create({
       mode: 'subscription',
       customer: customerId,
@@ -119,8 +133,8 @@ export async function POST(req: NextRequest) {
         userId: session.user.id,
         kind: 'booked_pro_subscription',
       },
-      success_url: `${appUrl}/settings?billing=pro_activated#billing`,
-      cancel_url: `${appUrl}/settings?billing=canceled#billing`,
+      success_url: successUrl,
+      cancel_url: cancelUrl,
     })
 
     return NextResponse.json({ url: checkoutSession.url, sessionId: checkoutSession.id })

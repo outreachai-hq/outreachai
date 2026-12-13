@@ -7,10 +7,13 @@ export async function GET(req: NextRequest) {
   const userId = await getUserId(req)
   if (!userId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
+  const rawLimit = Number((req.nextUrl ?? new URL(req.url)).searchParams.get('limit') ?? '50')
+  const take = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, Math.floor(rawLimit))) : 50
+
   const actions = await prisma.linkedInAction.findMany({
     where: { userId, status: 'pending' },
     orderBy: { createdAt: 'asc' },
-    take: 10,
+    take,
     select: {
       id: true,
       actionType: true,

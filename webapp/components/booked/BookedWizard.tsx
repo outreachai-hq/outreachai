@@ -78,7 +78,7 @@ export function BookedWizard({
   const [meetingPageId, setMeetingPageId] = useState(
     initialAgent?.meetingPageId || meetingPages[0]?.id || '',
   )
-  const [mode, setMode] = useState<'approve' | 'autopilot'>(initialAgent?.mode || 'approve')
+  const [mode, setMode] = useState<'approve' | 'autopilot'>(initialAgent?.mode || 'autopilot')
   const [dailyNewLeads, setDailyNewLeads] = useState<number>(initialAgent?.dailyNewLeads ?? 20)
   const [monthlyBudgetDollars, setMonthlyBudgetDollars] = useState<string>(
     initialAgent?.monthlyBudgetCents ? String(initialAgent.monthlyBudgetCents / 100) : '',
@@ -552,7 +552,7 @@ export function BookedWizard({
             ${(balanceCents / 100).toFixed(2)}
           </strong>{' '}
           {balanceCents < 50 && (
-            <Link href="/settings#billing" className="text-blue-600 hover:underline ml-1">
+            <Link href="/billing" className="text-blue-600 hover:underline ml-1">
               Top up credits
             </Link>
           )}

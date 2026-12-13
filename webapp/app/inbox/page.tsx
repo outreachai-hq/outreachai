@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-react'
 import { useAiConfigured } from '@/components/NoAiProviderGate'
+import { triggerExtensionAutopilot } from '@/lib/linkedinAutopilotClient'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -297,20 +298,39 @@ export default function InboxPage() {
     }
   }, [selectedIds, selected, toast])
 
-  const handleInsertBookingLink = useCallback(() => {
-    if (!meetingSlug) {
+  const handleInsertBookingLink = useCallback(async () => {
+    let slug = meetingSlug
+    let resolvedUrl = slug ? `${typeof window !== 'undefined' ? window.location.origin : 'https://outreachai.in'}/meet/${slug}` : ''
+
+    if (!slug) {
+      try {
+        const res = await fetch('/api/meetings/ensure', { method: 'POST' })
+        if (res.ok) {
+          const data = await res.json()
+          if (data?.slug) {
+            slug = data.slug
+            setMeetingSlug(data.slug)
+            resolvedUrl = data.url || `${window.location.origin}/meet/${data.slug}`
+          }
+        }
+      } catch {
+        // fallback toast below
+      }
+    }
+
+    if (!resolvedUrl) {
       toast({
         title: 'No booking link configured',
-        description: 'Set up your personal booking page in Settings → Meeting link.',
+        description: 'Set up your personal booking page in Bookings.',
         variant: 'info',
         action: {
-          label: 'Open Settings',
-          onClick: () => router.push('/settings'),
+          label: 'Open Bookings',
+          onClick: () => router.push('/bookings'),
         },
       })
       return
     }
-    const url = `https://outreachai.in/meet/${meetingSlug}`
+    const url = resolvedUrl
     const el = replyRef.current
     if (el && typeof el.selectionStart === 'number') {
       const start = el.selectionStart
@@ -338,6 +358,17 @@ export default function InboxPage() {
     if (aiConfigured === 'missing') { router.push('/settings#ai-providers'); return }
     setAiLoading(true)
     try {
+      let bookingUrl = meetingSlug
+        ? `${typeof window !== 'undefined' ? window.location.origin : 'https://outreachai.in'}/meet/${meetingSlug}`
+        : ''
+      if (!bookingUrl) {
+        const ens = await fetch('/api/meetings/ensure', { method: 'POST' }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+        if (ens?.slug) {
+          setMeetingSlug(ens.slug)
+          bookingUrl = ens.url || `${window.location.origin}/meet/${ens.slug}`
+        }
+      }
+
       const lastMessage = selected.messages?.[selected.messages.length - 1]?.body ?? ''
       const res = await fetch('/api/ai/suggest-reply', {
         method: 'POST',
@@ -347,6 +378,9 @@ export default function InboxPage() {
           leadName: selected.participantName,
           lastMessage,
           lastSenderIsMe: selected.lastSenderIsMe,
+          context: bookingUrl
+            ? `Reply warmly and naturally to continue the conversation, and if appropriate invite them to schedule a quick call here: ${bookingUrl}`
+            : undefined,
           threadMessages: (selected.messages ?? []).slice(-6).map((m) => ({
             sender: m.direction === 'out' ? 'You' : selected.participantName,
             text: m.body,
@@ -360,7 +394,7 @@ export default function InboxPage() {
       }
     } catch { /* ignore */ }
     setAiLoading(false)
-  }, [selected, aiConfigured, router])
+  }, [selected, aiConfigured, meetingSlug, router])
 
   const handleSend = useCallback(async () => {
     if (!replyText.trim() || !selected) return
@@ -378,12 +412,38 @@ export default function InboxPage() {
         setSendError(errMsg)
         toast({ title: 'Reply failed', description: errMsg, variant: 'error' })
       } else {
+        const data = await res.json().catch(() => ({}))
+        const bodySent = replyText.trim()
         setReplyText('')
+
+        let autoDelivering = false
+        if (selected.channel === 'linkedin' && selected.linkedinProfileId && data?.message?.externalId) {
+          const handoff = await triggerExtensionAutopilot([
+            {
+              actionId: data.message.externalId,
+              leadId: selected.leadId || '',
+              name: selected.participantName,
+              company: null,
+              profileId: selected.linkedinProfileId,
+              linkedinUrl: selected.participantUrl || `https://www.linkedin.com/in/${selected.linkedinProfileId}`,
+              message: bodySent,
+              actionType: 'chat_message',
+            },
+          ])
+          autoDelivering = handoff.extensionStarted
+        }
+
         toast({
-          title: selected.channel === 'linkedin' ? 'Reply queued' : 'Reply sent',
+          title: selected.channel === 'linkedin'
+            ? autoDelivering
+              ? 'Sending reply on LinkedIn…'
+              : 'Reply queued'
+            : 'Reply sent',
           description:
             selected.channel === 'linkedin'
-              ? `Queued for the Chrome extension to deliver to ${selected.participantName}.`
+              ? autoDelivering
+                ? `Auto-delivering your reply to ${selected.participantName} on LinkedIn now.`
+                : `Queued for Chrome Extension v1.6 to deliver to ${selected.participantName}.`
               : `Sent to ${selected.participantName}.`,
           variant: 'success',
         })

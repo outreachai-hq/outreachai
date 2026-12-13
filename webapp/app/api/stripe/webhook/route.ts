@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import type Stripe from 'stripe'
 import * as Sentry from '@sentry/nextjs'
 import { prisma } from '@/lib/prisma'
+import { cleanEnvSecret } from '@/lib/cleanEnvSecret'
 import {
   BILLING_ALERT_CAP_REASON,
   PAYMENT_FAILED_PAUSE_REASON,
@@ -43,7 +44,8 @@ async function pauseUserAgents(userId: string, reason: string) {
 }
 
 export async function POST(req: NextRequest) {
-  if (!isStripeConfigured() || !process.env.STRIPE_WEBHOOK_SECRET) {
+  const webhookSecret = cleanEnvSecret(process.env.STRIPE_WEBHOOK_SECRET)
+  if (!isStripeConfigured() || !webhookSecret) {
     return NextResponse.json({ error: 'Stripe webhook is not configured' }, { status: 503 })
   }
 
@@ -57,7 +59,7 @@ export async function POST(req: NextRequest) {
 
   let event: Stripe.Event
   try {
-    event = stripe.webhooks.constructEvent(rawBody, sig, process.env.STRIPE_WEBHOOK_SECRET)
+    event = stripe.webhooks.constructEvent(rawBody, sig, webhookSecret)
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Invalid signature'
     return NextResponse.json(
@@ -96,6 +98,7 @@ export async function POST(req: NextRequest) {
             where: { id: meta.userId },
             data: {
               plan: 'pro',
+              bookedEnabled: true,
               ...(subId ? { stripeProSubscriptionId: subId } : {}),
             },
           })
@@ -121,23 +124,37 @@ export async function POST(req: NextRequest) {
 
         const customerId =
           extractCustomerId(session.customer) ?? (await ensureCustomer(meta.userId))
-        await ensureMeteredSubscription(meta.userId)
 
-        const grant = await grantTopUpCredits({
-          customerId,
-          sessionId: session.id,
-          amountCents,
-          userId: meta.userId,
-        })
+        let grantId: string | null = null
+        try {
+          await ensureMeteredSubscription(meta.userId)
+          const grant = await grantTopUpCredits({
+            customerId,
+            sessionId: session.id,
+            amountCents,
+            userId: meta.userId,
+          })
+          grantId = grant?.id ?? null
+        } catch (grantErr) {
+          console.warn('[stripe/webhook] non-fatal credit grant sync:', grantErr)
+        }
 
         await recordTopUpFromCheckout({
           userId: meta.userId,
           sessionId: session.id,
           amountCents,
-          creditGrantId: grant.id,
+          creditGrantId: grantId,
           presentmentCurrency: session.currency,
           presentmentAmountTotal: session.amount_total,
         })
+
+        const nextPlan = amountCents >= 25000 ? 'scale' : amountCents >= 10000 ? 'growth' : 'pro'
+        await prisma.user
+          .update({
+            where: { id: meta.userId },
+            data: { plan: nextPlan, bookedEnabled: true },
+          })
+          .catch(() => {})
         break
       }
 
@@ -165,8 +182,6 @@ export async function POST(req: NextRequest) {
 
       case 'billing.credit_grant.created': {
         const grant = event.data.object as Stripe.Billing.CreditGrant
-        // Grants created by our Checkout top-up or Outcome refund already write to CreditLedger;
-        // handle direct Customer Portal / Dashboard credit grants cleanly & idempotently.
         if (grant.metadata?.checkoutSessionId || grant.metadata?.outcomeId) break
         if (grant.amount?.type !== 'monetary' || !grant.amount.monetary) break
         if (grant.amount.monetary.currency.toLowerCase() !== 'usd') break

@@ -18,6 +18,7 @@ import {
   Puzzle,
 } from 'lucide-react'
 import { useToast } from '@/components/ToastProvider'
+import { ConnectEmailForm } from '@/components/ConnectEmailForm'
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -28,45 +29,6 @@ const GOALS = [
   { id: 'lead_database', label: 'Find leads in the Lead Database', icon: '🎯' },
   { id: 'enrich_leads', label: 'Enrich leads with AI', icon: '🤖' },
   { id: 'unknown', label: "I don't know yet", icon: '🤔' },
-]
-
-interface SmtpPreset {
-  id: 'gmail' | 'outlook' | 'zoho' | 'custom'
-  label: string
-  host: string
-  port: string
-  hint: string
-}
-
-const SMTP_PRESETS: SmtpPreset[] = [
-  {
-    id: 'gmail',
-    label: 'Gmail',
-    host: 'smtp.gmail.com',
-    port: '587',
-    hint: 'Use a 16-character Google App Password (Google Account → Security → 2-Step Verification → App passwords), not your regular Gmail password.',
-  },
-  {
-    id: 'outlook',
-    label: 'Outlook / 365',
-    host: 'smtp.office365.com',
-    port: '587',
-    hint: 'Ensure Authenticated SMTP is enabled in Microsoft 365, and use an App Password if multi-factor authentication is enabled.',
-  },
-  {
-    id: 'zoho',
-    label: 'Zoho',
-    host: 'smtp.zoho.com',
-    port: '587',
-    hint: 'Generate an App-Specific Password in Zoho Accounts → Security → App Passwords (use smtp.zoho.eu for EU accounts).',
-  },
-  {
-    id: 'custom',
-    label: 'Custom SMTP',
-    host: '',
-    port: '587',
-    hint: 'Enter your mail server’s SMTP host, port (587 for STARTTLS or 465 for SSL), and credentials.',
-  },
 ]
 
 type AiProviderId = 'anthropic' | 'openai' | 'gemini'
@@ -382,11 +344,6 @@ function Step2Connect({
 }) {
   const { toast } = useToast()
 
-  const wantsEmail =
-    goals.includes('email_campaigns') ||
-    goals.includes('multi_channel') ||
-    goals.length === 0 ||
-    goals.includes('unknown')
   const wantsLinkedin =
     goals.includes('linkedin_outreach') || goals.includes('multi_channel')
   const isLinkedinOnly =
@@ -401,74 +358,11 @@ function Step2Connect({
 
   const [activeTab, setActiveTab] = useState<'email' | 'ai'>(isAiOnly ? 'ai' : 'email')
 
-  // Email SMTP state
-  const [selectedPreset, setSelectedPreset] = useState<SmtpPreset['id']>('gmail')
-  const [name, setName] = useState('')
-  const [email, setEmail] = useState('')
-  const [smtpHost, setSmtpHost] = useState('smtp.gmail.com')
-  const [smtpPort, setSmtpPort] = useState('587')
-  const [smtpUser, setSmtpUser] = useState('')
-  const [smtpUserEdited, setSmtpUserEdited] = useState(false)
-  const [smtpPass, setSmtpPass] = useState('')
-  const [emailLoading, setEmailLoading] = useState(false)
-  const [emailError, setEmailError] = useState<string | null>(null)
-
   // AI BYOK state
   const [aiProvider, setAiProvider] = useState<AiProviderId>('anthropic')
   const [aiApiKey, setAiApiKey] = useState('')
   const [aiLoading, setAiLoading] = useState(false)
   const [aiError, setAiError] = useState<string | null>(null)
-
-  function applyPreset(preset: SmtpPreset) {
-    setSelectedPreset(preset.id)
-    setSmtpHost(preset.host)
-    setSmtpPort(preset.port)
-    setEmailError(null)
-  }
-
-  function handleEmailChange(val: string) {
-    setEmail(val)
-    if (!smtpUserEdited) {
-      setSmtpUser(val)
-    }
-  }
-
-  async function handleConnectEmail(e: React.FormEvent) {
-    e.preventDefault()
-    setEmailError(null)
-    setEmailLoading(true)
-    try {
-      const res = await fetch('/api/email-accounts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          provider: 'smtp',
-          name: name.trim() || email.trim(),
-          email: email.trim(),
-          smtpHost: smtpHost.trim(),
-          smtpPort: Number(smtpPort),
-          smtpUser: smtpUser.trim(),
-          smtpPass,
-        }),
-      })
-      const data = await res.json()
-      if (!res.ok) {
-        setEmailError(data.error ?? 'Failed to connect email')
-        setEmailLoading(false)
-        return
-      }
-      onEmailConnected()
-      toast({
-        title: 'Email account connected',
-        description: `${email.trim()} is ready to send campaigns.`,
-        variant: 'success',
-      })
-      setEmailLoading(false)
-    } catch {
-      setEmailError('Network error — please try again')
-      setEmailLoading(false)
-    }
-  }
 
   async function handleSaveAiKey(e: React.FormEvent) {
     e.preventDefault()
@@ -501,7 +395,6 @@ function Step2Connect({
     }
   }
 
-  const activePresetObj = SMTP_PRESETS.find((p) => p.id === selectedPreset) ?? SMTP_PRESETS[0]
   const activeAiObj = AI_PROVIDERS.find((p) => p.id === aiProvider) ?? AI_PROVIDERS[0]
   const anythingConnected = emailConnected || aiKeyConfigured
 
@@ -620,149 +513,16 @@ function Step2Connect({
               )}
             </div>
           ) : (
-            <form onSubmit={handleConnectEmail} className="space-y-4">
-              {/* 1-click SMTP Provider Presets */}
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="block text-xs font-medium text-gray-700 dark:text-gray-300">
-                    Choose your email provider
-                  </label>
-                  {wantsEmail && !isLinkedinOnly && (
-                    <span className="text-[11px] font-medium text-blue-600 dark:text-blue-400">
-                      1-click SMTP setup
-                    </span>
-                  )}
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {SMTP_PRESETS.map((preset) => {
-                    const isActive = selectedPreset === preset.id
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => applyPreset(preset)}
-                        className={`px-3 py-2 rounded-lg border text-xs font-semibold transition-colors ${
-                          isActive
-                            ? 'border-blue-500 dark:border-blue-400 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
-                            : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:border-gray-300 dark:hover:border-gray-600'
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    )
-                  })}
-                </div>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-2 leading-relaxed">
-                  {activePresetObj.hint}
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">
-                    Display name
-                  </label>
-                  <input
-                    type="text"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Jane from Acme"
-                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 rounded-lg text-sm text-gray-900 dark:text-white bg-white dark:bg-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">
-                    Email address
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => handleEmailChange(e.target.value)}
-                    placeholder="you@example.com"
-                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 rounded-lg text-sm text-gray-900 dark:text-white bg-white dark:bg-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">
-                    SMTP host
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={smtpHost}
-                    onChange={(e) => setSmtpHost(e.target.value)}
-                    placeholder="smtp.gmail.com"
-                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 rounded-lg text-sm text-gray-900 dark:text-white bg-white dark:bg-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">
-                    Port
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    value={smtpPort}
-                    onChange={(e) => setSmtpPort(e.target.value)}
-                    placeholder="587"
-                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 rounded-lg text-sm text-gray-900 dark:text-white bg-white dark:bg-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">
-                    SMTP username
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={smtpUser}
-                    onChange={(e) => {
-                      setSmtpUserEdited(true)
-                      setSmtpUser(e.target.value)
-                    }}
-                    placeholder="you@example.com"
-                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 rounded-lg text-sm text-gray-900 dark:text-white bg-white dark:bg-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">
-                    App / SMTP password
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    value={smtpPass}
-                    onChange={(e) => setSmtpPass(e.target.value)}
-                    placeholder="App password or SMTP password"
-                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 rounded-lg text-sm text-gray-900 dark:text-white bg-white dark:bg-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent"
-                  />
-                </div>
-              </div>
-
-              {emailError && (
-                <div className="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-sm px-4 py-3 rounded-lg">
-                  {emailError}
-                </div>
-              )}
-
-              <div className="flex justify-end">
-                <button
-                  type="submit"
-                  disabled={emailLoading}
-                  className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-semibold px-5 py-2.5 rounded-lg transition-colors"
-                >
-                  {emailLoading && <Loader2 className="w-4 h-4 animate-spin" />}
-                  {emailLoading ? 'Connecting…' : 'Connect email'}
-                </button>
-              </div>
-            </form>
+            <ConnectEmailForm
+              onConnected={(account, warning) => {
+                onEmailConnected()
+                toast({
+                  title: 'Email account connected',
+                  description: warning ?? `${account.email} is ready to send campaigns.`,
+                  variant: warning ? 'info' : 'success',
+                })
+              }}
+            />
           )}
         </div>
       )}

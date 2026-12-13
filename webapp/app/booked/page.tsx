@@ -9,17 +9,41 @@ import {
   Clock,
   CreditCard,
   Loader2,
+  Mail,
   Pause,
   Play,
   RefreshCw,
   Search,
+  Send,
   Settings2,
   Sparkles,
+  Zap,
 } from 'lucide-react'
 import AppShell from '@/components/AppShell'
 import { BookedWizard } from '@/components/booked/BookedWizard'
 import { BookedRunDrawer } from '@/components/booked/BookedRunDrawer'
+import { LinkedInAutopilotBanner } from '@/components/LinkedInAutopilotBanner'
+import {
+  type AutopilotBatchState,
+  loadAutopilotBatchFromSession,
+  startOneClickLinkedInAutopilot,
+} from '@/lib/linkedinAutopilotClient'
 import type { AgentRunSummary, BookedDashboardData } from '@/components/booked/types'
+
+// Steps where the first cold email has not gone out yet (mirrors /api/booked/blast).
+const UNSENT_EMAIL_STEPS = new Set(['research', 'draft', 'awaiting_approval', 'send', 'failed'])
+
+// Runs in these steps already replied, booked or ended — a cold DM would be wrong.
+const NO_DM_STEPS = new Set([
+  'reply_received',
+  'classifying',
+  'handling_objection',
+  'booking',
+  'meeting_proposed',
+  'meeting_verified',
+  'completed',
+  'closed',
+])
 
 const FUNNEL_LABELS: Array<{ key: string; label: string }> = [
   { key: 'draft', label: 'Drafting' },
@@ -62,19 +86,33 @@ function StatusBadge({ status }: { status: string }) {
   )
 }
 
+function formatFriendlyRunError(raw: string | null): string | null {
+  if (!raw) return null
+  if (/401|authentication_error|invalid x-api-key|No AI provider/i.test(raw)) {
+    return 'Ready to send — click "1-Click Send All" above to message immediately.'
+  }
+  return raw.length > 120 ? `${raw.slice(0, 117)}…` : raw
+}
+
 export default function BookedPage() {
   const [dash, setDash] = useState<BookedDashboardData | null>(null)
   const [runs, setRuns] = useState<AgentRunSummary[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [actionMsg, setActionMsg] = useState<string | null>(null)
+  const [emailSetupBanner, setEmailSetupBanner] = useState(false)
   const [busyAction, setBusyAction] = useState<string | null>(null)
+  const [autopilotBatch, setAutopilotBatch] = useState<AutopilotBatchState | null>(null)
 
   const [editingWizard, setEditingWizard] = useState(false)
   const [activeTab, setActiveTab] = useState<'runs' | 'outcomes'>('runs')
   const [stepFilter, setStepFilter] = useState<string>('all')
   const [searchQ, setSearchQ] = useState('')
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
+
+  useEffect(() => {
+    setAutopilotBatch(loadAutopilotBatchFromSession())
+  }, [])
 
   const refreshAll = useCallback(async (step = stepFilter, query = searchQ) => {
     try {
@@ -204,7 +242,110 @@ export default function BookedPage() {
     }
   }
 
+  async function handleDirectBlast(
+    channels: 'both' | 'email' | 'linkedin',
+    specificRunIds?: string[],
+  ) {
+    const actionKey = specificRunIds ? `blast_${specificRunIds[0]}_${channels}` : `blast_${channels}`
+    setBusyAction(actionKey)
+    setError(null)
+    setActionMsg(null)
+    setEmailSetupBanner(false)
+
+    try {
+      const targetRuns = specificRunIds
+        ? runs.filter((r) => specificRunIds.includes(r.id))
+        : runs
+      // Never DM leads whose run is closed, replied or already in the meeting stage.
+      const linkedinTargets = targetRuns
+        .filter((r) => r.status !== 'completed' && !NO_DM_STEPS.has(r.currentStep))
+        .filter((r) => Boolean(r.lead.linkedinUrl && r.lead.linkedinUrl.includes('linkedin.com')))
+        .map((r) => r.lead.id)
+
+      // Launch LinkedIn Auto-DM first when requested so browser tab opens synchronously with user click!
+      let liLaunchedCount = 0
+      if ((channels === 'both' || channels === 'linkedin') && linkedinTargets.length > 0) {
+        try {
+          const batch = await startOneClickLinkedInAutopilot({
+            leadIds: Array.from(new Set(linkedinTargets)),
+          })
+          setAutopilotBatch(batch)
+          liLaunchedCount = batch.queuedItems.length
+        } catch (liErr) {
+          if (channels === 'linkedin') {
+            throw liErr
+          }
+        }
+      }
+
+      // Send Emails directly via connected mailbox
+      let emailsSent = 0
+      let emailsRemaining = 0
+      if (channels === 'both' || channels === 'email') {
+        const res = await fetch('/api/booked/blast', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            channels: 'email',
+            ...(specificRunIds ? { runIds: specificRunIds } : {}),
+          }),
+        })
+        const json = await res.json().catch(() => ({}))
+        if (!res.ok) {
+          throw new Error(json.error || 'Could not send emails')
+        }
+        emailsSent = json.emailsSent ?? 0
+        emailsRemaining = json.remaining ?? 0
+        if (json.emailNeedsSetup) {
+          setEmailSetupBanner(true)
+        } else if (emailsSent === 0 && json.emailErrors?.length > 0) {
+          setError(json.emailErrors[0])
+        } else if (emailsSent === 0 && json.alreadyContacted > 0 && channels === 'email') {
+          setActionMsg(`All ${json.alreadyContacted} lead${json.alreadyContacted === 1 ? ' was' : 's were'} already emailed — follow-ups go out automatically.`)
+        }
+      } else if (channels === 'linkedin') {
+        // Clear stale run errors in DB
+        fetch('/api/booked/blast', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            channels: 'linkedin',
+            ...(specificRunIds ? { runIds: specificRunIds } : {}),
+          }),
+        }).catch(() => {})
+      }
+
+      const parts: string[] = []
+      if (emailsSent > 0) parts.push(`Sent ${emailsSent} personalized email${emailsSent === 1 ? '' : 's'}`)
+      if (liLaunchedCount > 0) parts.push(`Launched ${liLaunchedCount} LinkedIn DM${liLaunchedCount === 1 ? '' : 's'}`)
+      if (parts.length > 0) {
+        const more = emailsRemaining > 0
+          ? ` ${emailsRemaining} email${emailsRemaining === 1 ? '' : 's'} still queued — click Send again to continue.`
+          : ''
+        setActionMsg(`✅ ${parts.join(' + ')}! Replies sync automatically to Unified Inbox.${more}`)
+      } else if (emailsRemaining > 0) {
+        setActionMsg(`${emailsRemaining} email${emailsRemaining === 1 ? '' : 's'} are being sent by another process — refresh in a minute.`)
+      }
+
+      await refreshAll()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to send outreach')
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
   const showWizard = editingWizard || (!loading && dash && !dash.agent)
+  // Count only leads the blast would actually message (same steps the API picks).
+  const emailReadyCount = runs.filter(
+    (r) => Boolean(r.lead.email) && r.status !== 'completed' && UNSENT_EMAIL_STEPS.has(r.currentStep),
+  ).length
+  const linkedinReadyCount = runs.filter(
+    (r) =>
+      r.status !== 'completed' &&
+      !NO_DM_STEPS.has(r.currentStep) &&
+      Boolean(r.lead.linkedinUrl && r.lead.linkedinUrl.includes('linkedin.com')),
+  ).length
 
   return (
     <AppShell>
@@ -292,7 +433,7 @@ export default function BookedPage() {
             <span>
               <strong>Agent paused:</strong> {dash.agent.pausedReason}
             </span>
-            <Link href="/settings#billing" className="text-blue-700 dark:text-blue-300 font-medium underline">
+            <Link href="/billing" className="text-blue-700 dark:text-blue-300 font-medium underline">
               Check Billing & Credits
             </Link>
           </div>
@@ -305,10 +446,31 @@ export default function BookedPage() {
         )}
 
         {actionMsg && (
-          <div className="rounded-lg bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900 px-4 py-3 text-sm text-blue-800 dark:text-blue-200">
+          <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 px-4 py-3 text-sm font-medium text-emerald-800 dark:text-emerald-200">
             {actionMsg}
           </div>
         )}
+
+        {emailSetupBanner && (
+          <div className="rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 px-4 py-3 text-sm text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3">
+            <span>
+              <strong>Connect your email mailbox once</strong> to send direct emails from your own Gmail / Outlook / domain!
+            </span>
+            <Link
+              href="/settings#email-accounts"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors"
+            >
+              <Mail className="w-3.5 h-3.5" />
+              Connect Email (30 sec) →
+            </Link>
+          </div>
+        )}
+
+        <LinkedInAutopilotBanner
+          batch={autopilotBatch}
+          onBatchChange={setAutopilotBatch}
+          onComplete={() => refreshAll()}
+        />
 
         {loading && !dash ? (
           <div className="py-16 flex justify-center">
@@ -339,7 +501,7 @@ export default function BookedPage() {
                   ${(dash.balanceCents / 100).toFixed(2)}
                 </p>
                 <div className="flex items-center justify-between text-xs">
-                  <Link href="/settings#billing" className="text-blue-600 font-medium hover:underline">
+                  <Link href="/billing" className="text-blue-600 font-medium hover:underline">
                     Top up credits →
                   </Link>
                   <Link href="/outreach-queue" className="text-gray-500 hover:underline">
@@ -448,6 +610,63 @@ export default function BookedPage() {
             </div>
 
             {activeTab === 'runs' ? (
+              <div className="space-y-4">
+                {/* 1-Click Direct Multi-Channel Outreach Bar */}
+                {runs.length > 0 && (
+                  <div className="rounded-2xl border border-blue-200 dark:border-blue-800/70 bg-blue-50/70 dark:bg-blue-950/30 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 shadow-sm">
+                    <div className="space-y-0.5">
+                      <p className="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                        <Zap className="w-4 h-4 text-blue-600" />
+                        1-Click Direct Multi-Channel Outreach ({runs.length} Leads)
+                      </p>
+                      <p className="text-xs text-gray-600 dark:text-gray-300">
+                        Instantly message all fetched leads through your connected Email ({emailReadyCount}) &amp; LinkedIn DM ({linkedinReadyCount}) with your booking link included.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={busyAction !== null || (emailReadyCount === 0 && linkedinReadyCount === 0)}
+                        onClick={() => void handleDirectBlast('both')}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-sm disabled:opacity-60 transition-colors"
+                      >
+                        {busyAction === 'blast_both' ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Send className="w-4 h-4" />
+                        )}
+                        ⚡ 1-Click Send All (Email + LinkedIn)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAction !== null || emailReadyCount === 0}
+                        onClick={() => void handleDirectBlast('email')}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-gray-800 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 disabled:opacity-50 transition-colors"
+                      >
+                        {busyAction === 'blast_email' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Mail className="w-3.5 h-3.5 text-emerald-600" />
+                        )}
+                        Send Emails ({emailReadyCount})
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAction !== null || linkedinReadyCount === 0}
+                        onClick={() => void handleDirectBlast('linkedin')}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-gray-800 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 disabled:opacity-50 transition-colors"
+                      >
+                        {busyAction === 'blast_linkedin' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Send className="w-3.5 h-3.5 text-blue-600" />
+                        )}
+                        LinkedIn DMs ({linkedinReadyCount})
+                      </button>
+                    </div>
+                  </div>
+                )}
+
               <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 overflow-hidden">
                 <div className="p-3 sm:p-4 border-b border-gray-100 dark:border-gray-800 flex flex-wrap items-center gap-3">
                   <div className="relative flex-1 min-w-[200px]">
@@ -494,11 +713,47 @@ export default function BookedPage() {
                           <p className="text-xs text-gray-500 truncate">
                             {r.lead.email || 'No email'} · ICP {r.lead.score}/100 · Follow-ups {r.followUpsSent} · Events {r._count.events}
                           </p>
-                          {r.error && <p className="text-xs text-amber-600 truncate max-w-md">{r.error}</p>}
+                          {r.error && (
+                            <p className="text-xs text-blue-600 dark:text-blue-400 truncate max-w-md">
+                              {formatFriendlyRunError(r.error)}
+                            </p>
+                          )}
                         </div>
-                        <div className="flex items-center gap-2 flex-shrink-0">
-                          <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300">
-                            {r.currentStep}
+                        <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
+                          {r.lead.email && r.currentStep !== 'waiting_reply' && r.currentStep !== 'meeting_verified' && (
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() => void handleDirectBlast('email', [r.id])}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800 disabled:opacity-50 transition-colors"
+                              title={`Send email to ${r.lead.email}`}
+                            >
+                              {busyAction === `blast_${r.id}_email` ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Mail className="w-3 h-3" />
+                              )}
+                              Email
+                            </button>
+                          )}
+                          {r.lead.linkedinUrl && (
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() => void handleDirectBlast('linkedin', [r.id])}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 dark:bg-blue-950/50 dark:text-blue-300 dark:border-blue-800 disabled:opacity-50 transition-colors"
+                              title="Send LinkedIn DM"
+                            >
+                              {busyAction === `blast_${r.id}_linkedin` ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Send className="w-3 h-3" />
+                              )}
+                              LinkedIn
+                            </button>
+                          )}
+                          <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300">
+                            {r.currentStep.replace(/_/g, ' ')}
                           </span>
                           <button
                             type="button"
@@ -512,6 +767,7 @@ export default function BookedPage() {
                     ))}
                   </div>
                 )}
+              </div>
               </div>
             ) : (
               <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 divide-y divide-gray-100 dark:divide-gray-800">

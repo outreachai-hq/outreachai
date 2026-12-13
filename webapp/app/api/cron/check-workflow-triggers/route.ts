@@ -8,8 +8,8 @@ export async function GET(req: NextRequest) {
   const authHeader = req.headers.get('authorization')
   const cronSecret = process.env.CRON_SECRET
 
-  // Allow Vercel cron (no secret header) or explicit CRON_SECRET bearer
-  if (cronSecret && authHeader !== `Bearer ${cronSecret}`) {
+  // Vercel cron sends the CRON_SECRET bearer itself; with no secret set the route stays closed.
+  if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 

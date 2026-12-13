@@ -33,6 +33,7 @@ export async function GET(req: NextRequest) {
           firstName: true,
           lastName: true,
           email: true,
+          linkedinUrl: true,
           company: true,
           headline: true,
           score: true,

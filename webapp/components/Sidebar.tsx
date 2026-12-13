@@ -12,7 +12,7 @@ import {
   BarChart2, Shield, Flame, Activity,
   Settings, LogOut, Download, UserSearch, Bug, Newspaper, ShieldCheck,
   TrendingUp, Zap, Building2, GitBranch, Phone, ListChecks,
-  FileText, Mail, CalendarClock, Sparkles,
+  FileText, Mail, CalendarClock, Sparkles, CreditCard,
 } from 'lucide-react'
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -32,6 +32,7 @@ const NAV_TOP: NavItemDef[] = [
   { href: '/dashboard', label: 'Home', icon: Home },
   { href: '/booked', label: 'Booked Agent', icon: CalendarDays, badge: { kind: 'live' } },
   { href: '/agent', label: 'OutReach Agent', icon: Bot, badge: { kind: 'beta' } },
+  { href: '/billing', label: 'Billing & Plans', icon: CreditCard, badge: { kind: 'live' } },
 ]
 
 const NAV_FIND: NavItemDef[] = [
@@ -421,6 +422,7 @@ export default function Sidebar({
             collapsed={collapsed}
           />
           <NavItem href="/settings/team" label="Team" icon={Users} collapsed={collapsed} />
+          <NavItem href="/billing" label="Billing & Plans" icon={CreditCard} collapsed={collapsed} />
           <NavItem href="/settings" label="Settings" icon={Settings} exact collapsed={collapsed} />
           {session?.user?.isAdmin && (
             <NavItem href="/admin/users" label="Admin · Users" icon={ShieldCheck} collapsed={collapsed} />
@@ -439,10 +441,21 @@ export default function Sidebar({
       {/* ── Footer ── */}
       <div className="px-3 py-3 border-t border-gray-100 dark:border-gray-800 space-y-2">
         {!collapsed && (
-          <div className="flex items-center gap-2 px-1">
-            <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/50 capitalize">
+          <div className="flex items-center justify-between gap-2 px-1">
+            <Link
+              href="/billing"
+              className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/50 capitalize hover:opacity-85 transition-opacity"
+            >
               {plan} plan
-            </span>
+            </Link>
+            {plan === 'free' && (
+              <Link
+                href="/billing"
+                className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+              >
+                Upgrade →
+              </Link>
+            )}
           </div>
         )}
 

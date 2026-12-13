@@ -6,10 +6,17 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import {
   Search, Loader2, UserSearch, Flame, ThermometerSun, Snowflake,
-  ArrowLeft, ExternalLink, ChevronDown, Zap, Mail, Phone, CheckCircle2, Trash2, Globe,
+  ArrowLeft, ExternalLink, ChevronDown, Zap, Mail, Phone, CheckCircle2, Trash2, Globe, Send, Pencil,
 } from 'lucide-react'
 import { useConfirm } from '@/components/ConfirmDialogProvider'
 import { useToast } from '@/components/ToastProvider'
+import { BulkLinkedInModal } from '@/components/BulkLinkedInModal'
+import { LinkedInAutopilotBanner } from '@/components/LinkedInAutopilotBanner'
+import {
+  type AutopilotBatchState,
+  loadAutopilotBatchFromSession,
+  startOneClickLinkedInAutopilot,
+} from '@/lib/linkedinAutopilotClient'
 import { buildQueryShards } from '@/lib/prospectShards'
 import { cn } from '@/lib/cn'
 
@@ -24,6 +31,7 @@ interface FoundLead {
   company: string | null
   location: string | null
   about: string | null
+  linkedinUrl?: string | null
   email?: string | null
   phone?: string | null
   websiteUrl?: string | null
@@ -131,7 +139,15 @@ export default function LinkedInFinderPage() {
   const [error, setError] = useState<string | null>(null)
   const [enrichingAll, setEnrichingAll] = useState(false)
   const [progress, setProgress] = useState<SearchProgress | null>(null)
+  const [selectedLeadIds, setSelectedLeadIds] = useState<Set<string>>(new Set())
+  const [bulkModalOpen, setBulkModalOpen] = useState(false)
+  const [oneClickSending, setOneClickSending] = useState(false)
+  const [autopilotBatch, setAutopilotBatch] = useState<AutopilotBatchState | null>(null)
   const stopRef = useRef(false)
+
+  useEffect(() => {
+    setAutopilotBatch(loadAutopilotBatchFromSession())
+  }, [])
 
   // Restore saved Auto-Prospect leads when returning to this page
   useEffect(() => {
@@ -347,6 +363,39 @@ export default function LinkedInFinderPage() {
     }
   }
 
+  async function handleOneClickAutoSend() {
+    if (!results || oneClickSending) return
+    const targets = selectedLeadIds.size > 0
+      ? results.leads.filter((l) => selectedLeadIds.has(l.id))
+      : results.leads
+    if (targets.length === 0) return
+
+    setOneClickSending(true)
+    try {
+      const batch = await startOneClickLinkedInAutopilot({
+        leadIds: targets.map((l) => l.id),
+      })
+      setAutopilotBatch(batch)
+      toast({
+        title: batch.extensionStarted
+          ? `Sending DMs to ${batch.queuedItems.length} leads automatically!`
+          : `Opened ${batch.queuedItems[0]?.name || 'Lead #1'} on LinkedIn!`,
+        description: batch.extensionStarted
+          ? 'Your LinkedIn tab is now auto-delivering each message hands-free.'
+          : 'Personalized message copied — press Ctrl+V on LinkedIn or click Next Lead in the bar below.',
+        variant: 'success',
+      })
+    } catch (err) {
+      toast({
+        title: 'Could not start LinkedIn Auto-Send',
+        description: err instanceof Error ? err.message : 'Please try again.',
+        variant: 'error',
+      })
+    } finally {
+      setOneClickSending(false)
+    }
+  }
+
   return (
     <div className="p-4 md:p-8 w-full max-w-full">
       {/* Header */}
@@ -525,12 +574,47 @@ export default function LinkedInFinderPage() {
             </div>
           </div>
 
+          {/* Live 1-Click Autopilot Progress Banner */}
+          <LinkedInAutopilotBanner
+            batch={autopilotBatch}
+            onBatchChange={setAutopilotBatch}
+          />
+
           {/* Action Bar */}
           <div className="bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/50 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
             <span className="text-xs sm:text-sm font-medium text-emerald-800 dark:text-emerald-300">
               ✅ {results.message}
             </span>
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleOneClickAutoSend}
+                disabled={oneClickSending || results.leads.length === 0}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white px-4 py-2 rounded-lg transition-colors shadow-sm"
+              >
+                {oneClickSending ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Launching Auto-DM…
+                  </>
+                ) : (
+                  <>
+                    <Send className="w-3.5 h-3.5" />
+                    {selectedLeadIds.size > 0
+                      ? `⚡ 1-Click Auto-Send DMs (${selectedLeadIds.size})`
+                      : `⚡ 1-Click Auto-Send DMs (${results.leads.length})`}
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setBulkModalOpen(true)}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold bg-white dark:bg-gray-900 hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-800 dark:text-gray-200 border border-gray-300 dark:border-gray-700 px-3 py-2 rounded-lg transition-colors"
+                title="Edit message template before sending"
+              >
+                <Pencil className="w-3 h-3" />
+                Customize Msg
+              </button>
               <button
                 onClick={handleEnrichAll}
                 disabled={enrichingAll}
@@ -565,7 +649,19 @@ export default function LinkedInFinderPage() {
                   <thead className="bg-gray-50 dark:bg-gray-800/60 border-b border-gray-200 dark:border-gray-800 sticky top-0">
                     <tr>
                       <th className="px-4 py-3 text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider w-10">
-                        #
+                        <input
+                          type="checkbox"
+                          checked={results.leads.length > 0 && results.leads.every((l) => selectedLeadIds.has(l.id))}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedLeadIds(new Set(results.leads.map((l) => l.id)))
+                            } else {
+                              setSelectedLeadIds(new Set())
+                            }
+                          }}
+                          className="rounded border-gray-300 text-blue-600 focus:ring-blue-600"
+                          aria-label="Select all leads"
+                        />
                       </th>
                       <th className="px-4 py-3 text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider min-w-[240px]">
                         Lead & Role
@@ -585,11 +681,24 @@ export default function LinkedInFinderPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100 dark:divide-gray-800/70">
-                    {results.leads.map((lead, idx) => (
+                    {results.leads.map((lead) => (
                       <tr key={lead.id} className="hover:bg-gray-50/70 dark:hover:bg-gray-800/40 transition-colors">
-                        {/* Index */}
+                        {/* Select checkbox */}
                         <td className="px-4 py-3 text-xs text-gray-400 font-mono">
-                          {idx + 1}
+                          <input
+                            type="checkbox"
+                            checked={selectedLeadIds.has(lead.id)}
+                            onChange={(e) => {
+                              setSelectedLeadIds((prev) => {
+                                const next = new Set(prev)
+                                if (e.target.checked) next.add(lead.id)
+                                else next.delete(lead.id)
+                                return next
+                              })
+                            }}
+                            className="rounded border-gray-300 text-blue-600 focus:ring-blue-600"
+                            aria-label={`Select ${lead.name}`}
+                          />
                         </td>
 
                         {/* Name + Headline + Company */}
@@ -597,9 +706,22 @@ export default function LinkedInFinderPage() {
                           <div className="flex items-start gap-2.5">
                             <LeadAvatar name={lead.name} />
                             <div className="min-w-0">
-                              <p className="font-semibold text-gray-900 dark:text-white leading-tight">
-                                {lead.name}
-                              </p>
+                              <div className="flex items-center gap-1.5">
+                                <p className="font-semibold text-gray-900 dark:text-white leading-tight">
+                                  {lead.name}
+                                </p>
+                                {lead.linkedinUrl && (
+                                  <a
+                                    href={lead.linkedinUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title="Open LinkedIn Profile"
+                                    className="text-blue-600 hover:text-blue-700 dark:text-blue-400"
+                                  >
+                                    <ExternalLink className="w-3 h-3" />
+                                  </a>
+                                )}
+                              </div>
                               {lead.headline && (
                                 <p className="text-xs text-gray-600 dark:text-gray-300 mt-0.5 line-clamp-1" title={lead.headline}>
                                   {lead.headline}
@@ -776,6 +898,26 @@ export default function LinkedInFinderPage() {
           <p className="text-xs text-gray-400 mt-1">Leads will be scored against your ICP and saved to your &ldquo;Auto-Prospect Leads&rdquo; list.</p>
         </div>
       )}
+
+      <BulkLinkedInModal
+        open={bulkModalOpen}
+        onClose={() => setBulkModalOpen(false)}
+        leads={
+          results
+            ? selectedLeadIds.size > 0
+              ? results.leads.filter((l) => selectedLeadIds.has(l.id))
+              : results.leads
+            : []
+        }
+        onAutopilotStarted={(batch) => setAutopilotBatch(batch)}
+        onQueued={() => {
+          toast({
+            title: 'LinkedIn outreach started!',
+            description: 'Replies will sync into Inbox with AI meeting follow-ups.',
+            variant: 'success',
+          })
+        }}
+      />
     </div>
   )
 }

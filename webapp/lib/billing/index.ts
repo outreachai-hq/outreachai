@@ -9,6 +9,7 @@ export {
   type PriceTierSpec,
   getTierUnitCents,
   isStripeConfigured,
+  isStripeTestMode,
   isAutomaticTaxActive,
   getStripe,
   ensureBookedStripeCatalog,

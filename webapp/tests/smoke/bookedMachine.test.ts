@@ -62,6 +62,18 @@ function makeBaseRun(overrides?: Partial<MachineRunState>): MachineRunState {
 describe('Booked state machine (pure transitions)', () => {
   const now = new Date('2026-12-07T10:00:00.000Z') // Monday
 
+  it('a deferred follow-up stays a follow-up instead of re-sending the original email', () => {
+    const retryAt = new Date(now.getTime() + 3_600_000)
+    const waiting = { ...makeBaseRun(), currentStep: 'waiting_reply' as const, followUpsSent: 1 }
+    const deferredFollowUp = transition(waiting, { type: 'WAIT_WINDOW', retryAt })
+    expect(deferredFollowUp.next.currentStep).toBe('waiting_reply')
+    expect(deferredFollowUp.next.followUpsSent).toBe(1)
+    expect(deferredFollowUp.next.nextActionAt).toEqual(retryAt)
+
+    const deferredFirstSend = transition({ ...makeBaseRun(), currentStep: 'send' }, { type: 'WAIT_WINDOW', retryAt })
+    expect(deferredFirstSend.next.currentStep).toBe('send')
+  })
+
   it('adds working days skipping Saturday and Sunday', () => {
     const friday = new Date('2026-12-04T10:00:00.000Z') // Friday
     const plus1 = addWorkingDays(friday, 1)

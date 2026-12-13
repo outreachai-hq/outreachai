@@ -4,12 +4,14 @@ import { NextRequest } from 'next/server'
 const tickAgentMock = vi.fn()
 const pollImapMock = vi.fn()
 const checkHealthMock = vi.fn()
+const sendAgentEmailMock = vi.fn()
 
 vi.mock('@/lib/booked/runner', async (importActual) => {
   const actual = await importActual<typeof import('@/lib/booked/runner')>()
   return {
     ...actual,
     tickAgent: (...args: unknown[]) => tickAgentMock(...args),
+    sendAgentEmailForRun: (...args: unknown[]) => sendAgentEmailMock(...args),
   }
 })
 
@@ -28,6 +30,7 @@ import { POST as previewIcp } from '@/app/api/booked/preview-icp/route'
 import { POST as postHealth } from '@/app/api/booked/health-check/route'
 import { GET as listRuns } from '@/app/api/booked/runs/route'
 import { GET as getRunDetail, POST as postRunAction } from '@/app/api/booked/runs/[id]/route'
+import { POST as postBookedBlast } from '@/app/api/booked/blast/route'
 
 describe('Phase 4 /api/booked/* API routes', () => {
   beforeEach(() => {
@@ -268,5 +271,119 @@ describe('Phase 4 /api/booked/* API routes', () => {
       { params: Promise.resolve({ id: 'r-done' }) },
     )
     expect(retryDone.status).toBe(400)
+  })
+
+  it('POST /api/booked/blast sends direct emails + returns LinkedIn lead IDs in 1 click even when AI key is missing', async () => {
+    vi.mocked(prisma.agentRun.findMany).mockResolvedValueOnce([
+      {
+        id: 'run_sridar',
+        status: 'active',
+        currentStep: 'draft',
+        emailSubject: null,
+        emailBody: null,
+        error: '401 invalid x-api-key',
+        agent: {
+          id: 'ag-1',
+          userId: 'user-1',
+          emailAccountId: 'ea-1',
+          timezone: 'Asia/Kolkata',
+          companyAddress: 'Bengaluru',
+          offerBrief: 'Automated fintech outreach',
+          user: { id: 'user-1', name: 'Shaurya' },
+        },
+        lead: {
+          id: 'lead_sridar',
+          firstName: 'Sridar',
+          lastName: 'Kannan',
+          email: 'sridar.kannan@boharr.com',
+          company: 'Boharr Fintech',
+          headline: 'Founder',
+          linkedinUrl: 'https://www.linkedin.com/in/sridar-kannan',
+          linkedinAbout: null,
+        },
+      },
+    ] as never)
+    vi.mocked(prisma.meetingPage.findUnique).mockResolvedValueOnce({
+      id: 'mp-1',
+      slug: 'shaurya-call',
+      active: true,
+    } as never)
+    vi.mocked(prisma.emailAccount.count).mockResolvedValueOnce(1 as never)
+    vi.mocked(prisma.emailMessage.findMany).mockResolvedValueOnce([] as never)
+    vi.mocked(prisma.agentRun.updateMany).mockResolvedValueOnce({ count: 1 } as never)
+    sendAgentEmailMock.mockResolvedValueOnce({ sent: true, messageId: '<msg1@demo.com>', dbMessageId: 'em_1' })
+    vi.mocked(prisma.agentRun.update).mockResolvedValue({} as never)
+    vi.mocked(prisma.draftMessage.updateMany).mockResolvedValue({ count: 0 } as never)
+    vi.mocked(prisma.agentEvent.create).mockResolvedValue({} as never)
+    vi.mocked(prisma.conversation.upsert).mockResolvedValue({ id: 'conv_email_1' } as never)
+    vi.mocked(prisma.message.create).mockResolvedValue({} as never)
+
+    const res = await postBookedBlast(
+      new NextRequest('https://outreachai.in/api/booked/blast', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channels: 'both' }),
+      }),
+    )
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json).toMatchObject({
+      ok: true,
+      emailsSent: 1,
+      emailsFailed: 0,
+      linkedinLeadIds: ['lead_sridar'],
+    })
+    expect(sendAgentEmailMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: 'sridar.kannan@boharr.com',
+        ignoreSendWindow: true,
+      }),
+    )
+    // Goes through EMAIL_SENT: waiting_reply with the first follow-up days away, lock released.
+    const stepUpdate = vi
+      .mocked(prisma.agentRun.update)
+      .mock.calls.map((c) => c[0] as { data: Record<string, unknown> })
+      .find((c) => c.data.currentStep === 'waiting_reply')
+    expect(stepUpdate?.data.lastMessageId).toBe('<msg1@demo.com>')
+    expect(stepUpdate?.data.lockedUntil).toBeNull()
+    expect((stepUpdate?.data.nextActionAt as Date).getTime()).toBeGreaterThan(Date.now() + 2 * 86_400_000)
+  })
+
+  it('POST /api/booked/blast never re-sends to a run that already emailed, and skips runs another process holds', async () => {
+    const baseRun = (id: string, email: string) => ({
+      id,
+      status: 'failed',
+      currentStep: 'failed',
+      emailSubject: 'Hi',
+      emailBody: 'Body text that is long enough',
+      lastMessageId: null,
+      error: null,
+      agent: {
+        id: 'ag-1', userId: 'user-1', emailAccountId: 'ea-1', timezone: 'Asia/Kolkata',
+        companyAddress: null, offerBrief: 'x', user: { id: 'user-1', name: 'S' },
+      },
+      lead: { id: `lead_${id}`, firstName: 'A', lastName: null, email, company: null, headline: null, linkedinUrl: null },
+    })
+    vi.mocked(prisma.agentRun.findMany).mockResolvedValueOnce([
+      baseRun('run_emailed', 'a@x.com'),
+      baseRun('run_locked', 'b@x.com'),
+    ] as never)
+    vi.mocked(prisma.meetingPage.findUnique).mockResolvedValueOnce({ id: 'mp', slug: 's', active: true } as never)
+    vi.mocked(prisma.emailAccount.count).mockResolvedValueOnce(1 as never)
+    vi.mocked(prisma.emailMessage.findMany).mockResolvedValueOnce([{ agentRunId: 'run_emailed' }] as never)
+    vi.mocked(prisma.agentRun.updateMany).mockResolvedValueOnce({ count: 0 } as never) // claim lost
+
+    const res = await postBookedBlast(
+      new NextRequest('https://outreachai.in/api/booked/blast', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channels: 'email' }),
+      }),
+    )
+    const json = await res.json()
+    expect(json).toMatchObject({ emailsSent: 0, alreadyContacted: 1, remaining: 1 })
+    expect(sendAgentEmailMock).not.toHaveBeenCalled()
+    const where = vi.mocked(prisma.agentRun.findMany).mock.calls[0][0]?.where as Record<string, unknown>
+    expect(where.status).toEqual({ in: ['active', 'failed'] })
   })
 })

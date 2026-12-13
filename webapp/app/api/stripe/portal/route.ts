@@ -16,19 +16,32 @@ export async function POST(req: NextRequest) {
   }
 
   const body = await req.json().catch(() => ({}))
-  const stripe = getStripe()
-  const customerId = await ensureCustomer(session.user.id)
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || req.nextUrl.origin
-  const configuration = await ensurePortalConfiguration(stripe).catch(() => undefined)
+  const returnToBillingPage = body?.returnPath === '/billing'
+  const appUrl = (process.env.NEXT_PUBLIC_APP_URL || req.nextUrl.origin).replace(/\/$/, '')
 
-  const portalSession = await stripe.billingPortal.sessions.create({
-    customer: customerId,
-    ...(configuration ? { configuration } : {}),
-    ...(body?.flow === 'payment_method_update'
-      ? { flow_data: { type: 'payment_method_update' } }
-      : {}),
-    return_url: `${appUrl}/settings#billing`,
-  })
+  try {
+    const stripe = getStripe()
+    const customerId = await ensureCustomer(session.user.id)
+    const configuration = await ensurePortalConfiguration(stripe).catch(() => undefined)
 
-  return NextResponse.json({ url: portalSession.url })
+    const portalSession = await stripe.billingPortal.sessions.create({
+      customer: customerId,
+      ...(configuration ? { configuration } : {}),
+      ...(body?.flow === 'payment_method_update'
+        ? { flow_data: { type: 'payment_method_update' } }
+        : {}),
+      return_url: returnToBillingPage ? `${appUrl}/billing` : `${appUrl}/settings#billing`,
+    })
+
+    return NextResponse.json({ url: portalSession.url })
+  } catch (err) {
+    console.error('[stripe/portal] error:', err)
+    return NextResponse.json(
+      {
+        error:
+          'Enable Customer Portal once in Stripe Dashboard → Settings → Billing → Customer portal → Save.',
+      },
+      { status: 500 },
+    )
+  }
 }
