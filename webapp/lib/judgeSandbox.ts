@@ -403,14 +403,19 @@ export async function ensureDemoUserProvisioned() {
  * `sk_live_...` Stripe key is ever configured, or during unit tests.
  */
 export async function getPublicJudgeSandboxSession(): Promise<Session | null> {
-  if (process.env.VITEST || process.env.NODE_ENV === 'test') {
+  if (
+    process.env.VITEST ||
+    process.env.NODE_ENV === 'test' ||
+    process.env.NEXT_PHASE === 'phase-production-build' ||
+    !cleanEnvSecret(process.env.DATABASE_URL)
+  ) {
     return null
   }
   if (isLiveStripeKeyActive()) {
     return null
   }
 
-  const user = await ensureDemoUserProvisioned()
+  const user = await ensureDemoUserProvisioned().catch(() => null)
   if (!user) return null
 
   return {

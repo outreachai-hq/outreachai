@@ -169,7 +169,15 @@ export async function auth() {
   try {
     const session = await nextAuth()
     if (session?.user?.id) return session
-  } catch {
+  } catch (err) {
+    if (
+      err &&
+      typeof err === 'object' &&
+      'digest' in err &&
+      (err as { digest?: string }).digest === 'DYNAMIC_SERVER_USAGE'
+    ) {
+      throw err
+    }
     // Fall back to demo sandbox session when no NextAuth request cookie/store is present
   }
   return getPublicJudgeSandboxSession()
