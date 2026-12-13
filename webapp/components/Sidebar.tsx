@@ -8,11 +8,11 @@ import {
   ChevronLeft, ChevronRight, ChevronDown, X,
   Moon, Sun,
   Home, Bot, Users, User,
-  Megaphone, CheckSquare, Inbox, Calendar,
+  Megaphone, CheckSquare, Inbox, Calendar, CalendarDays,
   BarChart2, Shield, Flame, Activity,
   Settings, LogOut, Download, UserSearch, Bug, Newspaper, ShieldCheck,
   TrendingUp, Zap, Building2, GitBranch, Phone, ListChecks,
-  FileText, Mail, CalendarClock, CalendarDays, Sparkles, CreditCard,
+  FileText, Mail, CalendarClock, Sparkles, CreditCard,
 } from 'lucide-react'
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -33,6 +33,7 @@ const NAV_TOP: NavItemDef[] = [
   { href: '/booked', label: 'Booked Agent', icon: CalendarDays, badge: { kind: 'live' } },
   { href: '/agent', label: 'OutReach Agent', icon: Bot, badge: { kind: 'beta' } },
   { href: '/billing', label: 'Billing & Plans', icon: CreditCard, badge: { kind: 'live' } },
+  { href: '/stripe-demo', label: 'Stripe Live Demo', icon: Sparkles, badge: { kind: 'live' } },
 ]
 
 const NAV_FIND: NavItemDef[] = [

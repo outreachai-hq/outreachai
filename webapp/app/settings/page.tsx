@@ -1749,7 +1749,7 @@ export default function SettingsPage() {
         </div>
 
         {/* Billing & Credits */}
-        <BillingCreditsSection hidden={!isSectionVisible('billing')} />
+        <BillingCreditsSection hidden={!isSectionVisible('billing')} returnPath="/settings" />
         <DeleteAccountSection hidden={!isSectionVisible('danger-zone')} />
 
         {/* Account */}

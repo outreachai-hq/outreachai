@@ -35,6 +35,7 @@
     "test:pg:loop": "ts-node -r ./scripts/alias-shim.js --compiler-options \"{\\\"module\\\":\\\"CommonJS\\\"}\" scripts/test-phase3-loop-pg.ts",
     "test:pg": "npm run test:pg:billing && npm run test:pg:engine && npm run test:pg:loop",
     "stripe:setup": "ts-node -r ./scripts/alias-shim.js --compiler-options \"{\\\"module\\\":\\\"CommonJS\\\"}\" scripts/stripe-setup.ts",
+    "stripe:simulate-month": "ts-node -r ./scripts/alias-shim.js --compiler-options \"{\\\"module\\\":\\\"CommonJS\\\"}\" scripts/simulate-booked-month.ts",
     "db:migrate:prod": "ts-node --compiler-options '{\"module\":\"CommonJS\"}' scripts/migrate-prod.ts"
   },
   "prisma": {

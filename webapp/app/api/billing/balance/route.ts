@@ -1,7 +1,13 @@
 import { NextResponse } from 'next/server'
 import { auth } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
-import { isStripeConfigured, isStripeTestMode } from '@/lib/billing'
+import {
+  BOOKED_ENTITLEMENTS,
+  METER_SPECS,
+  getStripePublishableKey,
+  isStripeConfigured,
+  isStripeTestMode,
+} from '@/lib/billing'
 
 export async function GET() {
   const session = await auth()
@@ -14,11 +20,13 @@ export async function GET() {
       where: { id: session.user.id },
       select: {
         plan: true,
+        activeEntitlements: true,
         creditBalanceCents: true,
         lowBalanceWarnedAt: true,
         bookedEnabled: true,
         stripeCustomerId: true,
         stripeSubscriptionId: true,
+        stripeProSubscriptionId: true,
       },
     }),
     prisma.creditLedger.findMany({
@@ -53,13 +61,18 @@ export async function GET() {
 
   return NextResponse.json({
     plan: user?.plan ?? 'free',
+    activeEntitlements: user?.activeEntitlements ?? [],
+    availableEntitlements: Object.values(BOOKED_ENTITLEMENTS),
+    tierSchedule: METER_SPECS,
     creditBalanceCents: user?.creditBalanceCents ?? 0,
     lowBalanceWarnedAt: user?.lowBalanceWarnedAt ?? null,
     bookedEnabled: user?.bookedEnabled ?? false,
     hasStripeCustomer: Boolean(user?.stripeCustomerId),
     hasMeteredSubscription: Boolean(user?.stripeSubscriptionId),
+    hasProSubscription: Boolean(user?.stripeProSubscriptionId),
     stripeConfigured: isStripeConfigured(),
     stripeTestMode: isStripeTestMode(),
+    stripePublishableKey: getStripePublishableKey(),
     ledger,
     outcomes,
   })

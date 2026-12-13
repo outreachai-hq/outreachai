@@ -4,10 +4,11 @@ import { auth } from '@/lib/auth'
 import {
   TOPUP_PACKS,
   ensureCustomer,
-  ensureMeteredSubscription,
   getStripe,
+  isAutomaticTaxActive,
   isStripeConfigured,
   isValidTopupPack,
+  resolveProPriceId,
 } from '@/lib/billing'
 
 export async function POST(req: NextRequest) {
@@ -24,66 +25,135 @@ export async function POST(req: NextRequest) {
   }
 
   const body = await req.json().catch(() => ({}))
-  const packCents = Number(body?.packCents ?? 5000)
-  if (!isValidTopupPack(packCents)) {
-    return NextResponse.json(
-      { error: 'packCents must be 5000 ($50), 10000 ($100), or 25000 ($250).' },
-      { status: 400 },
-    )
-  }
-
-  const returnToSettings = body?.returnPath === '/settings'
-  const pack = TOPUP_PACKS.find((p) => p.amountCents === packCents)!
+  const kind = body?.kind === 'pro_subscription' ? 'pro_subscription' : 'booked_credit_topup'
+  const embedded = Boolean(body?.embedded)
+  const returnToBillingPage = body?.returnPath === '/billing'
   const appUrl = (process.env.NEXT_PUBLIC_APP_URL || req.nextUrl.origin).replace(/\/$/, '')
 
-  try {
-    const customerId = await ensureCustomer(session.user.id)
-    // Best-effort metered subscription attach — never block 1-click Stripe Checkout if meters aren't seeded yet
-    try {
-      await ensureMeteredSubscription(session.user.id)
-    } catch (meterErr) {
-      console.warn('[stripe/checkout] non-fatal metered subscription init:', meterErr)
+  if (kind === 'booked_credit_topup') {
+    const packCents = Number(body?.packCents ?? 5000)
+    if (!isValidTopupPack(packCents)) {
+      return NextResponse.json(
+        { error: 'packCents must be 5000 ($50), 10000 ($100), or 25000 ($250).' },
+        { status: 400 },
+      )
     }
 
-    const successUrl = returnToSettings
-      ? `${appUrl}/settings?billing=success&session_id={CHECKOUT_SESSION_ID}#billing`
-      : `${appUrl}/billing?billing=success&session_id={CHECKOUT_SESSION_ID}`
-    const cancelUrl = returnToSettings
-      ? `${appUrl}/settings?billing=canceled#billing`
-      : `${appUrl}/billing?billing=canceled`
+    const pack = TOPUP_PACKS.find((p) => p.amountCents === packCents)!
+    const successUrl = returnToBillingPage
+      ? `${appUrl}/billing?billing=success&session_id={CHECKOUT_SESSION_ID}`
+      : `${appUrl}/settings?billing=success&session_id={CHECKOUT_SESSION_ID}#billing`
+    const cancelUrl = returnToBillingPage
+      ? `${appUrl}/billing?billing=canceled`
+      : `${appUrl}/settings?billing=canceled#billing`
 
-    const stripe = getStripe()
-    const checkoutSession = await stripe.checkout.sessions.create({
-      mode: 'payment',
-      customer: customerId,
-      line_items: [
-        {
-          price_data: {
-            currency: 'usd',
-            unit_amount: pack.amountCents,
-            product_data: {
-              name: `OutReachAI Credits — ${pack.title}`,
-              description: 'Prepaid AI Sales & LinkedIn Outreach Credits ($0.05/lead, $2/reply, $25/booked meeting)',
+    try {
+      const stripe = getStripe()
+      const customerId = await ensureCustomer(session.user.id)
+      const taxActive = await isAutomaticTaxActive(stripe)
+
+      const checkoutSession = await stripe.checkout.sessions.create({
+        mode: 'payment',
+        customer: customerId,
+        adaptive_pricing: { enabled: true },
+        tax_id_collection: { enabled: true },
+        billing_address_collection: 'required',
+        customer_update: { address: 'auto', name: 'auto' },
+        ...(taxActive ? { automatic_tax: { enabled: true } } : {}),
+        line_items: [
+          {
+            price_data: {
+              currency: 'usd',
+              unit_amount: pack.amountCents,
+              tax_behavior: 'exclusive',
+              product_data: {
+                name: `OutReachAI Credits — ${pack.title}`,
+                description:
+                  'Prepaid AI Sales & LinkedIn Outreach Credits (tiered: $0.05/lead, $2/reply, $25/verified meeting)',
+              },
             },
+            quantity: 1,
           },
-          quantity: 1,
+        ],
+        metadata: {
+          userId: session.user.id,
+          kind: 'booked_credit_topup',
+          packCents: String(pack.amountCents),
         },
-      ],
+        ...(embedded
+          ? { ui_mode: 'embedded_page' as const, return_url: successUrl }
+          : { success_url: successUrl, cancel_url: cancelUrl }),
+      })
+
+      return NextResponse.json({
+        url: checkoutSession.url,
+        clientSecret: checkoutSession.client_secret,
+        sessionId: checkoutSession.id,
+      })
+    } catch (err) {
+      console.error('[stripe/checkout] topup error:', err)
+      Sentry.captureException(err)
+      return NextResponse.json(
+        { error: 'Could not create Stripe checkout session. Verify your STRIPE_SECRET_KEY.' },
+        { status: 500 },
+      )
+    }
+  }
+
+  // Booked Pro subscription checkout (unlocks Stripe Entitlements + multi-currency pricing)
+  try {
+    const stripe = getStripe()
+    const customerId = await ensureCustomer(session.user.id)
+    const proPriceId = await resolveProPriceId(stripe)
+    if (!proPriceId) {
+      return NextResponse.json(
+        { error: 'Booked Pro price is not provisioned yet. Run npm run stripe:setup first.' },
+        { status: 503 },
+      )
+    }
+
+    const taxActive = await isAutomaticTaxActive(stripe)
+    const preferredCurrency =
+      typeof body?.currency === 'string' &&
+      ['usd', 'eur', 'gbp', 'sgd', 'inr'].includes(body.currency.toLowerCase())
+        ? body.currency.toLowerCase()
+        : undefined
+
+    const successUrl = returnToBillingPage
+      ? `${appUrl}/billing?billing=pro_activated&session_id={CHECKOUT_SESSION_ID}`
+      : `${appUrl}/settings?billing=pro_activated&session_id={CHECKOUT_SESSION_ID}#billing`
+    const cancelUrl = returnToBillingPage
+      ? `${appUrl}/billing?billing=canceled`
+      : `${appUrl}/settings?billing=canceled#billing`
+
+    const checkoutSession = await stripe.checkout.sessions.create({
+      mode: 'subscription',
+      customer: customerId,
+      ...(preferredCurrency ? { currency: preferredCurrency } : {}),
+      tax_id_collection: { enabled: true },
+      billing_address_collection: 'required',
+      customer_update: { address: 'auto', name: 'auto' },
+      ...(taxActive ? { automatic_tax: { enabled: true } } : {}),
+      line_items: [{ price: proPriceId, quantity: 1 }],
       metadata: {
         userId: session.user.id,
-        kind: 'booked_credit_topup',
-        packCents: String(pack.amountCents),
+        kind: 'booked_pro_subscription',
       },
-      success_url: successUrl,
-      cancel_url: cancelUrl,
+      ...(embedded
+        ? { ui_mode: 'embedded_page' as const, return_url: successUrl }
+        : { success_url: successUrl, cancel_url: cancelUrl }),
     })
 
-    return NextResponse.json({ url: checkoutSession.url, sessionId: checkoutSession.id })
+    return NextResponse.json({
+      url: checkoutSession.url,
+      clientSecret: checkoutSession.client_secret,
+      sessionId: checkoutSession.id,
+    })
   } catch (err) {
-    console.error('[stripe/checkout] error:', err)
+    console.error('[stripe/checkout] pro subscription error:', err)
     Sentry.captureException(err)
     return NextResponse.json(
-      { error: 'Could not create Stripe checkout session. Verify your STRIPE_SECRET_KEY.' },
+      { error: 'Could not create Booked Pro subscription session.' },
       { status: 500 },
     )
   }

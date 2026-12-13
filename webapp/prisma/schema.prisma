@@ -13,10 +13,12 @@ model User {
   email         String    @unique
   password      String?   // null for OAuth (Google) users
   name          String?
-  stripeCustomerId    String?
-  stripeSubscriptionId String?
-  plan               String    @default("free") // free | pro
-  creditBalanceCents Int       @default(0)
+  stripeCustomerId        String?
+  stripeSubscriptionId    String?
+  stripeProSubscriptionId String?
+  plan                    String    @default("free") // free | pro
+  activeEntitlements      String[]  @default([])
+  creditBalanceCents      Int       @default(0)
   lowBalanceWarnedAt DateTime?
   bookedEnabled      Boolean   @default(false) // rollout allowlist
   extensionConnected   Boolean   @default(false)
@@ -1327,7 +1329,7 @@ model CreditLedger {
   description             String?
   outcomeId               String?  @unique
   stripeCheckoutSessionId String?  @unique
-  stripeCreditGrantId     String?
+  stripeCreditGrantId     String?  @unique
   balanceAfterCents       Int
   createdAt               DateTime @default(now())
 

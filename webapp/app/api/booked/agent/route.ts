@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getUserId } from '@/lib/getUserId'
 import { prisma } from '@/lib/prisma'
-import { PRICE_CENTS } from '@/lib/billing'
+import {
+  BOOKED_ENTITLEMENTS,
+  PRICE_CENTS,
+  ensureCustomerBudgetAlerts,
+  getMaxDailyLeadsForUser,
+  hasEntitlement,
+} from '@/lib/billing'
 import { checkEmailAccountHealth } from '@/lib/booked/healthCheck'
 import { pollAllConfiguredImapAccounts } from '@/lib/booked/replyPoller'
 import { isBookedEnabled, tickAgent } from '@/lib/booked/runner'
@@ -29,7 +35,12 @@ export async function GET(req: NextRequest) {
     await Promise.all([
       prisma.user.findUnique({
         where: { id: userId },
-        select: { creditBalanceCents: true, bookedEnabled: true },
+        select: {
+          creditBalanceCents: true,
+          bookedEnabled: true,
+          plan: true,
+          activeEntitlements: true,
+        },
       }),
       prisma.bookedAgent.findFirst({
         where: { userId },
@@ -100,6 +111,9 @@ export async function GET(req: NextRequest) {
     killed: !isBookedEnabled(),
     balanceCents: user?.creditBalanceCents ?? 0,
     bookedEnabled: user?.bookedEnabled ?? false,
+    plan: user?.plan ?? 'free',
+    activeEntitlements: user?.activeEntitlements ?? [],
+    maxDailyLeads: getMaxDailyLeadsForUser(user),
     agent,
     emailAccounts,
     meetingPages,
@@ -134,13 +148,49 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  const mode = body.mode === 'autopilot' ? 'autopilot' : 'approve'
-  const minScore = Math.min(100, Math.max(0, Number(body.minScore) || 55))
-  const dailyNewLeads = Math.min(50, Math.max(1, Number(body.dailyNewLeads) || 20))
+  const launch = Boolean(body.launch)
+  const requestedDailyLeads = Math.max(1, Number(body.dailyNewLeads) || 20)
   const monthlyBudgetCents =
     body.monthlyBudgetCents === null || body.monthlyBudgetCents === '' || body.monthlyBudgetCents === undefined
       ? null
       : Math.max(100, Number(body.monthlyBudgetCents))
+
+  let userEntitlementState: {
+    creditBalanceCents: number
+    plan?: string | null
+    activeEntitlements?: string[] | null
+    stripeCustomerId?: string | null
+  } | null = null
+
+  if (requestedDailyLeads > 50 || launch || monthlyBudgetCents !== null) {
+    userEntitlementState = await prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        creditBalanceCents: true,
+        plan: true,
+        activeEntitlements: true,
+        stripeCustomerId: true,
+      },
+    })
+  }
+
+  if (
+    requestedDailyLeads > 50 &&
+    !hasEntitlement(userEntitlementState, BOOKED_ENTITLEMENTS.scale_volume.lookupKey)
+  ) {
+    return NextResponse.json(
+      {
+        error:
+          'Daily lead volume above 50/day requires Booked Pro (booked_pro_scale_volume entitlement).',
+      },
+      { status: 403 },
+    )
+  }
+
+  const maxLeads = getMaxDailyLeadsForUser(userEntitlementState)
+  const mode = body.mode === 'autopilot' ? 'autopilot' : 'approve'
+  const minScore = Math.min(100, Math.max(0, Number(body.minScore) || 55))
+  const dailyNewLeads = Math.min(maxLeads, requestedDailyLeads)
   const emailAccountId = typeof body.emailAccountId === 'string' && body.emailAccountId ? body.emailAccountId : null
   const meetingPageId = typeof body.meetingPageId === 'string' && body.meetingPageId ? body.meetingPageId : null
   const offerBrief = typeof body.offerBrief === 'string' ? body.offerBrief.trim().slice(0, 3000) : ''
@@ -148,7 +198,6 @@ export async function POST(req: NextRequest) {
   const timezone = typeof body.timezone === 'string' && body.timezone.trim() ? body.timezone.trim() : 'Asia/Kolkata'
   const autoWinDeal = Boolean(body.autoWinDeal)
   const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : 'Sales Agent'
-  const launch = Boolean(body.launch)
 
   let deliverabilityWarnings: string[] = []
   if (launch) {
@@ -164,11 +213,7 @@ export async function POST(req: NextRequest) {
         { status: 400 },
       )
     }
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { creditBalanceCents: true },
-    })
-    if ((user?.creditBalanceCents ?? 0) < PRICE_CENTS.lead_researched) {
+    if ((userEntitlementState?.creditBalanceCents ?? 0) < PRICE_CENTS.lead_researched) {
       return NextResponse.json(
         { error: 'Add credits in Billing & Credits before launching your Booked Agent' },
         { status: 402 },
@@ -222,6 +267,15 @@ export async function POST(req: NextRequest) {
   const agent = existing
     ? await prisma.bookedAgent.update({ where: { id: existing.id }, data })
     : await prisma.bookedAgent.create({ data: { userId, status: launch ? 'running' : 'idle', ...data } })
+
+  if (monthlyBudgetCents && userEntitlementState?.stripeCustomerId) {
+    ensureCustomerBudgetAlerts({
+      customerId: userEntitlementState.stripeCustomerId,
+      monthlyBudgetCents,
+    }).catch((err) => {
+      console.warn('[booked/agent] Could not sync Stripe budget alerts:', err)
+    })
+  }
 
   return NextResponse.json({ agent, deliverabilityWarnings })
 }

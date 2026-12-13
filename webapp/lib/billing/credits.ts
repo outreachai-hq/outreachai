@@ -5,6 +5,7 @@ import {
   type OutcomeType,
   ensureCustomer,
   getStripe,
+  getTierUnitCents,
   grantPromotionalRefundCredits,
   isStripeConfigured,
 } from './stripe'
@@ -27,9 +28,13 @@ function isUniqueConstraintError(err: unknown): boolean {
   return (err as { code?: string } | null)?.code === 'P2002'
 }
 
+export const PAYMENT_FAILED_PAUSE_REASON = 'stripe_payment_failed'
+export const BILLING_ALERT_CAP_REASON = 'Stripe Billing Alert budget cap reached'
+
 /**
- * Atomically checks balance, debits integer cents, inserts Outcome, and appends
- * CreditLedger inside a single DB transaction. Safe under concurrent ticks:
+ * Atomically checks balance, applies graduated volume tier pricing, debits integer cents,
+ * inserts Outcome, and appends CreditLedger inside a single DB transaction.
+ * Safe under concurrent ticks:
  * - Conditional decrement prevents balance < 0
  * - Unique `(agentRunId, type)` rolls back duplicate outcome charges via P2002
  */
@@ -38,7 +43,6 @@ export async function chargeOutcome(
   agentRunId: string,
   type: OutcomeType,
 ) {
-  const cents = PRICE_CENTS[type]
   try {
     return await prisma.$transaction(async (tx) => {
       // Idempotency must not depend on the balance: an outcome that is already
@@ -50,6 +54,24 @@ export async function chargeOutcome(
       if (existing) {
         return { ok: true, duplicate: true } as const
       }
+
+      // Compute graduated volume tier unit price for the current UTC month when available.
+      let priorMonthlyCount = 0
+      if (typeof (tx.outcome as { count?: unknown }).count === 'function') {
+        const monthStart = new Date()
+        monthStart.setUTCDate(1)
+        monthStart.setUTCHours(0, 0, 0, 0)
+        priorMonthlyCount = await tx.outcome.count({
+          where: {
+            userId,
+            type,
+            status: 'charged',
+            createdAt: { gte: monthStart },
+          },
+        })
+      }
+
+      const cents = getTierUnitCents(type, priorMonthlyCount)
 
       const debited = await tx.user.updateMany({
         where: { id: userId, creditBalanceCents: { gte: cents } },
@@ -86,7 +108,12 @@ export async function chargeOutcome(
         },
       })
 
-      return { ok: true, outcomeId: outcome.id, balanceAfterCents: creditBalanceCents } as const
+      return {
+        ok: true,
+        outcomeId: outcome.id,
+        chargedCents: cents,
+        balanceAfterCents: creditBalanceCents,
+      } as const
     })
   } catch (err) {
     if (isUniqueConstraintError(err)) {
@@ -97,8 +124,62 @@ export async function chargeOutcome(
 }
 
 /**
+ * Unblocks agents paused due to exhausted credits or a failed Stripe invoice payment.
+ * User-paused agents (`pausedReason === 'Paused by user'`) remain untouched.
+ */
+async function resumeBillingBlockedAgents(
+  tx: { bookedAgent: { updateMany: typeof prisma.bookedAgent.updateMany } },
+  userId: string,
+) {
+  await tx.bookedAgent.updateMany({
+    where: {
+      userId,
+      OR: [
+        { status: 'out_of_credits' },
+        { status: 'paused', pausedReason: PAYMENT_FAILED_PAUSE_REASON },
+      ],
+    },
+    data: { status: 'running', pausedReason: null },
+  })
+}
+
+/**
+ * Resumes agents paused by a failed Stripe payment once an invoice is paid in the Customer Portal
+ * (provided the user still has enough prepaid credits or a settled invoice).
+ */
+export async function resumeAgentsAfterPaymentRecovery(userId: string) {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { creditBalanceCents: true },
+  })
+  if (!user) return { resumed: 0 }
+
+  // Always clear payment-failure lock; if credits are empty, transition cleanly to out_of_credits
+  // otherwise resume running immediately.
+  if (user.creditBalanceCents >= PRICE_CENTS.lead_researched) {
+    const res = await prisma.bookedAgent.updateMany({
+      where: {
+        userId,
+        OR: [
+          { status: 'out_of_credits' },
+          { status: 'paused', pausedReason: PAYMENT_FAILED_PAUSE_REASON },
+        ],
+      },
+      data: { status: 'running', pausedReason: null },
+    })
+    return { resumed: res.count }
+  }
+
+  await prisma.bookedAgent.updateMany({
+    where: { userId, status: 'paused', pausedReason: PAYMENT_FAILED_PAUSE_REASON },
+    data: { status: 'out_of_credits', pausedReason: 'Awaiting credit top-up' },
+  })
+  return { resumed: 0 }
+}
+
+/**
  * Records a paid Stripe Checkout top-up in PostgreSQL atomically and resumes
- * agents that were paused because of insufficient credits.
+ * agents that were paused because of insufficient credits or failed payment.
  * Idempotent on `stripeCheckoutSessionId`.
  */
 export async function recordTopUpFromCheckout(opts: {
@@ -106,10 +187,19 @@ export async function recordTopUpFromCheckout(opts: {
   sessionId: string
   amountCents: number
   creditGrantId?: string | null
+  presentmentCurrency?: string | null
+  presentmentAmountTotal?: number | null
 }) {
   if (!Number.isInteger(opts.amountCents) || opts.amountCents <= 0) {
     throw new Error('Top-up amountCents must be a positive integer')
   }
+
+  const fxSuffix =
+    opts.presentmentCurrency &&
+    opts.presentmentCurrency.toLowerCase() !== 'usd' &&
+    typeof opts.presentmentAmountTotal === 'number'
+      ? ` [paid ${(opts.presentmentAmountTotal / 100).toFixed(2)} ${opts.presentmentCurrency.toUpperCase()} via Adaptive Pricing]`
+      : ''
 
   try {
     return await prisma.$transaction(async (tx) => {
@@ -127,18 +217,78 @@ export async function recordTopUpFromCheckout(opts: {
           userId: opts.userId,
           amountCents: opts.amountCents,
           kind: 'topup',
-          description: `Credit top-up ($${(opts.amountCents / 100).toFixed(2)})`,
+          description: `Credit top-up ($${(opts.amountCents / 100).toFixed(2)})${fxSuffix}`,
           stripeCheckoutSessionId: opts.sessionId,
           stripeCreditGrantId: opts.creditGrantId ?? null,
           balanceAfterCents: updatedUser.creditBalanceCents,
         },
       })
 
-      // Unblock agents paused due to empty credits when customer tops up.
-      await tx.bookedAgent.updateMany({
-        where: { userId: opts.userId, status: 'out_of_credits' },
-        data: { status: 'running' },
+      await resumeBillingBlockedAgents(tx, opts.userId)
+
+      return {
+        ok: true,
+        duplicate: false,
+        ledgerId: ledger.id,
+        balanceAfterCents: updatedUser.creditBalanceCents,
+      } as const
+    })
+  } catch (err) {
+    if (isUniqueConstraintError(err)) {
+      return { ok: true, duplicate: true } as const
+    }
+    throw err
+  }
+}
+
+/**
+ * Records a Stripe Credit Grant issued directly via Customer Portal or Stripe Dashboard
+ * (not already linked to a Checkout session or outcome refund) and resumes paused agents.
+ * Idempotent on `stripeCreditGrantId`.
+ */
+export async function recordCreditGrantFromWebhook(opts: {
+  userId: string
+  creditGrantId: string
+  amountCents: number
+  name?: string | null
+}) {
+  if (!Number.isInteger(opts.amountCents) || opts.amountCents <= 0) {
+    return { ok: false, reason: 'invalid_amount' } as const
+  }
+
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const existing = await tx.creditLedger.findFirst({
+        where: { stripeCreditGrantId: opts.creditGrantId },
+        select: { id: true },
       })
+      if (existing) {
+        return { ok: true, duplicate: true } as const
+      }
+
+      const updatedUser = await tx.user.update({
+        where: { id: opts.userId },
+        data: {
+          creditBalanceCents: { increment: opts.amountCents },
+          lowBalanceWarnedAt: null,
+        },
+        select: { creditBalanceCents: true },
+      })
+
+      const ledger = await tx.creditLedger.create({
+        data: {
+          userId: opts.userId,
+          amountCents: opts.amountCents,
+          kind: 'topup',
+          description:
+            opts.name?.trim() ||
+            `Portal credit grant ($${(opts.amountCents / 100).toFixed(2)})`,
+          stripeCreditGrantId: opts.creditGrantId,
+          balanceAfterCents: updatedUser.creditBalanceCents,
+        },
+      })
+
+      await resumeBillingBlockedAgents(tx, opts.userId)
 
       return {
         ok: true,
@@ -172,8 +322,6 @@ export async function refundOutcome(opts: {
   reason?: string
 }) {
   const refunded = await prisma.$transaction(async (tx) => {
-    // Claim + window check in one atomic statement: a charged outcome older
-    // than REFUND_WINDOW_MS is simply not claimable.
     const claimed = await tx.outcome.updateMany({
       where: {
         id: opts.outcomeId,

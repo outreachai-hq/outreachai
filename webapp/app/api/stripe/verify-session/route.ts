@@ -3,10 +3,13 @@ import { auth } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 import {
   ensureCustomer,
+  ensureMeteredSubscription,
   getStripe,
   grantTopUpCredits,
   isStripeConfigured,
+  isValidTopupPack,
   recordTopUpFromCheckout,
+  syncCustomerEntitlementsFromStripe,
 } from '@/lib/billing'
 
 function planForPackCents(cents: number): string {
@@ -18,7 +21,7 @@ function planForPackCents(cents: number): string {
 /**
  * POST /api/stripe/verify-session
  * Verifies a completed Stripe Checkout session immediately on redirect back (`?session_id=cs_...`)
- * so credits & plan appear in <0.5s during live demos even before/without Stripe Webhooks!
+ * so credits, Entitlements & plan appear in <0.5s during live demos even before/without Stripe Webhooks!
  * 100% idempotent with `/api/stripe/webhook` via unique `stripeCheckoutSessionId`.
  */
 export async function POST(req: NextRequest) {
@@ -46,6 +49,47 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Session belongs to another user' }, { status: 403 })
     }
 
+    const customerId =
+      typeof checkoutSession.customer === 'string'
+        ? checkoutSession.customer
+        : checkoutSession.customer?.id ?? (await ensureCustomer(session.user.id))
+
+    if (checkoutSession.metadata?.kind === 'booked_pro_subscription') {
+      if (checkoutSession.payment_status !== 'paid' && checkoutSession.status !== 'complete') {
+        return NextResponse.json(
+          { verified: false, paymentStatus: checkoutSession.payment_status },
+          { status: 200 },
+        )
+      }
+      const subId =
+        typeof checkoutSession.subscription === 'string'
+          ? checkoutSession.subscription
+          : checkoutSession.subscription?.id ?? null
+
+      await prisma.user
+        .update({
+          where: { id: session.user.id },
+          data: {
+            plan: 'pro',
+            bookedEnabled: true,
+            ...(subId ? { stripeProSubscriptionId: subId } : {}),
+          },
+        })
+        .catch(() => {})
+
+      const activeEntitlements = await syncCustomerEntitlementsFromStripe(
+        session.user.id,
+        customerId,
+      ).catch(() => [])
+
+      return NextResponse.json({
+        verified: true,
+        kind: 'booked_pro_subscription',
+        plan: 'pro',
+        activeEntitlements,
+      })
+    }
+
     if (checkoutSession.payment_status !== 'paid') {
       return NextResponse.json(
         { verified: false, paymentStatus: checkoutSession.payment_status },
@@ -53,10 +97,17 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    const amountCents =
-      typeof checkoutSession.amount_total === 'number' && checkoutSession.amount_total > 0
+    // Canonical USD credit amount comes from validated `packCents` when Adaptive Pricing converts currency
+    const metaPackCents = Number(checkoutSession.metadata?.packCents || 0)
+    const sessionIsUsd =
+      !checkoutSession.currency || checkoutSession.currency.toLowerCase() === 'usd'
+    const amountCents = isValidTopupPack(metaPackCents)
+      ? metaPackCents
+      : sessionIsUsd &&
+          typeof checkoutSession.amount_total === 'number' &&
+          checkoutSession.amount_total > 0
         ? checkoutSession.amount_total
-        : Number(checkoutSession.metadata?.packCents || 0)
+        : metaPackCents
 
     if (!Number.isInteger(amountCents) || amountCents <= 0) {
       return NextResponse.json({ error: 'Invalid session amount' }, { status: 400 })
@@ -64,10 +115,7 @@ export async function POST(req: NextRequest) {
 
     let creditGrantId: string | null = null
     try {
-      const customerId =
-        typeof checkoutSession.customer === 'string'
-          ? checkoutSession.customer
-          : checkoutSession.customer?.id ?? (await ensureCustomer(session.user.id))
+      await ensureMeteredSubscription(session.user.id).catch(() => null)
       const grant = await grantTopUpCredits({
         customerId,
         sessionId: checkoutSession.id,
@@ -84,6 +132,8 @@ export async function POST(req: NextRequest) {
       sessionId: checkoutSession.id,
       amountCents,
       creditGrantId,
+      presentmentCurrency: checkoutSession.currency,
+      presentmentAmountTotal: checkoutSession.amount_total,
     })
 
     const nextPlan = planForPackCents(amountCents)

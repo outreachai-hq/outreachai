@@ -2,13 +2,22 @@ import { NextRequest, NextResponse } from 'next/server'
 import type Stripe from 'stripe'
 import * as Sentry from '@sentry/nextjs'
 import { prisma } from '@/lib/prisma'
+import { cleanEnvSecret } from '@/lib/cleanEnvSecret'
 import {
+  BILLING_ALERT_CAP_REASON,
+  PAYMENT_FAILED_PAUSE_REASON,
   ensureCustomer,
   ensureMeteredSubscription,
   getStripe,
   grantTopUpCredits,
   isStripeConfigured,
+  isValidTopupPack,
+  markDealWonFromStripePayment,
+  recordCreditGrantFromWebhook,
   recordTopUpFromCheckout,
+  resumeAgentsAfterPaymentRecovery,
+  syncCustomerEntitlementsFromStripe,
+  triggerAutoRechargeIfConfigured,
 } from '@/lib/billing'
 
 function extractCustomerId(
@@ -21,19 +30,24 @@ function extractCustomerId(
 async function findUserByStripeCustomer(customerId: string) {
   return prisma.user.findFirst({
     where: { stripeCustomerId: customerId },
-    select: { id: true },
+    select: {
+      id: true,
+      stripeSubscriptionId: true,
+      stripeProSubscriptionId: true,
+    },
   })
 }
 
-async function pauseUserAgents(userId: string) {
+async function pauseUserAgents(userId: string, reason: string) {
   await prisma.bookedAgent.updateMany({
     where: { userId, status: { in: ['running', 'idle'] } },
-    data: { status: 'paused' },
+    data: { status: 'paused', pausedReason: reason },
   })
 }
 
 export async function POST(req: NextRequest) {
-  if (!isStripeConfigured() || !process.env.STRIPE_WEBHOOK_SECRET) {
+  const webhookSecret = cleanEnvSecret(process.env.STRIPE_WEBHOOK_SECRET)
+  if (!isStripeConfigured() || !webhookSecret) {
     return NextResponse.json({ error: 'Stripe webhook is not configured' }, { status: 503 })
   }
 
@@ -47,10 +61,13 @@ export async function POST(req: NextRequest) {
 
   let event: Stripe.Event
   try {
-    event = stripe.webhooks.constructEvent(rawBody, sig, process.env.STRIPE_WEBHOOK_SECRET)
+    event = stripe.webhooks.constructEvent(rawBody, sig, webhookSecret)
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Invalid signature'
-    return NextResponse.json({ error: `Webhook signature verification failed: ${msg}` }, { status: 400 })
+    return NextResponse.json(
+      { error: `Webhook signature verification failed: ${msg}` },
+      { status: 400 },
+    )
   }
 
   // Deduplicate webhook deliveries via StripeEvent primary key.
@@ -69,15 +86,55 @@ export async function POST(req: NextRequest) {
     switch (event.type) {
       case 'checkout.session.completed': {
         const session = event.data.object as Stripe.Checkout.Session
-        if (session.payment_status !== 'paid') break
-
         const meta = session.metadata ?? {}
+
+        if (meta.kind === 'booked_deal_payment' && meta.userId && meta.dealId) {
+          if (session.payment_status === 'paid') {
+            await markDealWonFromStripePayment({
+              userId: meta.userId,
+              dealId: meta.dealId,
+              agentRunId: meta.agentRunId ?? null,
+              amountTotalCents: session.amount_total,
+              currency: session.currency,
+              sessionId: session.id,
+            })
+          }
+          break
+        }
+
+        if (meta.kind === 'booked_pro_subscription' && meta.userId) {
+          const customerId =
+            extractCustomerId(session.customer) ?? (await ensureCustomer(meta.userId))
+          const subId =
+            typeof session.subscription === 'string'
+              ? session.subscription
+              : session.subscription?.id ?? null
+
+          await prisma.user.update({
+            where: { id: meta.userId },
+            data: {
+              plan: 'pro',
+              bookedEnabled: true,
+              ...(subId ? { stripeProSubscriptionId: subId } : {}),
+            },
+          })
+
+          await syncCustomerEntitlementsFromStripe(meta.userId, customerId).catch(() => {})
+          break
+        }
+
+        if (session.payment_status !== 'paid') break
         if (meta.kind !== 'booked_credit_topup' || !meta.userId) break
 
-        const amountCents =
-          typeof session.amount_total === 'number' && session.amount_total > 0
+        // Canonical USD credit amount MUST come from validated `meta.packCents` when
+        // Adaptive Pricing presents in INR/EUR/SGD (`session.amount_total` is in presentment minor units).
+        const metaPackCents = Number(meta.packCents || 0)
+        const sessionIsUsd = !session.currency || session.currency.toLowerCase() === 'usd'
+        const amountCents = isValidTopupPack(metaPackCents)
+          ? metaPackCents
+          : sessionIsUsd && typeof session.amount_total === 'number' && session.amount_total > 0
             ? session.amount_total
-            : Number(meta.packCents || 0)
+            : metaPackCents
 
         if (!Number.isInteger(amountCents) || amountCents <= 0) break
 
@@ -103,6 +160,8 @@ export async function POST(req: NextRequest) {
           sessionId: session.id,
           amountCents,
           creditGrantId: grantId,
+          presentmentCurrency: session.currency,
+          presentmentAmountTotal: session.amount_total,
         })
 
         const nextPlan = amountCents >= 25000 ? 'scale' : amountCents >= 10000 ? 'growth' : 'pro'
@@ -120,7 +179,40 @@ export async function POST(req: NextRequest) {
         const customerId = extractCustomerId(invoice.customer)
         if (!customerId) break
         const user = await findUserByStripeCustomer(customerId)
-        if (user) await pauseUserAgents(user.id)
+        if (user) {
+          await pauseUserAgents(user.id, PAYMENT_FAILED_PAUSE_REASON)
+        }
+        break
+      }
+
+      case 'invoice.paid': {
+        const invoice = event.data.object as Stripe.Invoice
+        const customerId = extractCustomerId(invoice.customer)
+        if (!customerId) break
+        const user = await findUserByStripeCustomer(customerId)
+        if (user) {
+          await resumeAgentsAfterPaymentRecovery(user.id)
+        }
+        break
+      }
+
+      case 'billing.credit_grant.created': {
+        const grant = event.data.object as Stripe.Billing.CreditGrant
+        if (grant.metadata?.checkoutSessionId || grant.metadata?.outcomeId) break
+        if (grant.amount?.type !== 'monetary' || !grant.amount.monetary) break
+        if (grant.amount.monetary.currency.toLowerCase() !== 'usd') break
+
+        const customerId = extractCustomerId(grant.customer)
+        if (!customerId) break
+        const user = await findUserByStripeCustomer(customerId)
+        if (!user) break
+
+        await recordCreditGrantFromWebhook({
+          userId: user.id,
+          creditGrantId: grant.id,
+          amountCents: grant.amount.monetary.value,
+          name: grant.name,
+        })
         break
       }
 
@@ -129,27 +221,65 @@ export async function POST(req: NextRequest) {
         const customerId = extractCustomerId(sub.customer)
         if (!customerId) break
         const user = await findUserByStripeCustomer(customerId)
-        if (user) {
+        if (!user) break
+
+        if (user.stripeProSubscriptionId === sub.id || sub.metadata?.app === 'outreachai-booked-pro') {
+          await prisma.user.update({
+            where: { id: user.id },
+            data: { stripeProSubscriptionId: null, plan: 'free', activeEntitlements: [] },
+          })
+          await syncCustomerEntitlementsFromStripe(user.id, customerId).catch(() => {})
+        } else {
           await prisma.user.update({
             where: { id: user.id },
             data: { stripeSubscriptionId: null },
           })
-          await pauseUserAgents(user.id)
+          await pauseUserAgents(user.id, 'Metered billing subscription canceled')
         }
         break
       }
 
       case 'billing.alert.triggered': {
-        const alertObj = event.data.object as unknown as { customer?: string }
-        const customerId = alertObj?.customer
+        const alertTriggered = event.data.object as Stripe.Billing.AlertTriggered
+        const customerId = alertTriggered?.customer
         if (customerId) {
           const user = await findUserByStripeCustomer(customerId)
           if (user) {
+            const title = alertTriggered.alert?.title ?? ''
             await prisma.user.update({
               where: { id: user.id },
               data: { lowBalanceWarnedAt: new Date() },
             })
+            if (title.includes('[CAP]')) {
+              await pauseUserAgents(user.id, BILLING_ALERT_CAP_REASON)
+            } else {
+              await triggerAutoRechargeIfConfigured({
+                userId: user.id,
+                customerId,
+                alertId: alertTriggered.alert?.id ?? event.id,
+              }).catch((err) => {
+                console.warn('[stripe/webhook] auto-recharge skipped:', err)
+              })
+            }
           }
+        }
+        break
+      }
+
+      case 'entitlements.active_entitlement_summary.updated': {
+        const summary = event.data.object as Stripe.Entitlements.ActiveEntitlementSummary
+        const customerId = summary?.customer
+        if (!customerId) break
+        const user = await findUserByStripeCustomer(customerId)
+        if (user) {
+          const keys = (summary.entitlements?.data ?? []).map((item) => item.lookup_key)
+          await prisma.user.update({
+            where: { id: user.id },
+            data: {
+              activeEntitlements: keys,
+              plan: keys.length > 0 ? 'pro' : 'free',
+            },
+          })
         }
         break
       }

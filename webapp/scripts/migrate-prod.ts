@@ -21,9 +21,22 @@ import { PrismaClient } from '@prisma/client'
 // Prefer direct (non-pooled) Neon URL for schema DDL when configured;
 // fall back to DATABASE_URL for local/single-connection setups.
 const migrationUrl = process.env.DIRECT_URL || process.env.DATABASE_URL
-const prisma = migrationUrl
-  ? new PrismaClient({ datasources: { db: { url: migrationUrl } } })
-  : new PrismaClient()
+const isPreviewSkip =
+  process.env.VERCEL_ENV === 'preview' && process.env.RUN_PREVIEW_MIGRATIONS !== 'true'
+
+if (!migrationUrl || isPreviewSkip) {
+  console.log(
+    `[migrate-prod] skipping DB migrations (${
+      !migrationUrl ? 'no DATABASE_URL/DIRECT_URL configured' : 'VERCEL_ENV=preview'
+    })`,
+  )
+  process.exit(0)
+}
+
+if (!process.env.DATABASE_URL) process.env.DATABASE_URL = migrationUrl
+if (!process.env.DIRECT_URL) process.env.DIRECT_URL = migrationUrl
+
+const prisma = new PrismaClient({ datasources: { db: { url: migrationUrl } } })
 
 // PG error codes that mean "this object already exists — skip it"
 const ALREADY_EXISTS_CODES = new Set([
