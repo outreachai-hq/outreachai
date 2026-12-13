@@ -83,9 +83,9 @@ const ARCHITECTURE_PILLARS = [
   },
   {
     step: '02',
-    title: 'Graduated Outcome Billing Meters (v1 & v2)',
+    title: 'Graduated Outcome Meters & Contact PII Escrow',
     apis: 'billing.meters · billing.meterEvents · v2.billing.meterEventSession · prices (graduated)',
-    desc: 'Every verified outcome emits an idempotent Stripe Meter Event — Lead Researched ($0.05→$0.03), Positive Reply ($2.00→$1.50), Verified Meeting ($25→$20) — with automatic volume tier discounts.',
+    desc: 'Every verified outcome emits an idempotent Stripe Meter Event — Lead Researched ($0.05→$0.03), Contact Escrow Unlock ($1.50→$1.00), Positive Reply ($2.00→$1.50), Verified Meeting ($25→$20) — keeping raw prospect PII escrowed until a verified reply/meeting or 1-click metered buyout.',
   },
   {
     step: '03',

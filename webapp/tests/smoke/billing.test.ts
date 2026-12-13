@@ -118,6 +118,8 @@ import { POST as postVerifySession } from '@/app/api/stripe/verify-session/route
 import { GET as getPreview } from '@/app/api/stripe/preview/route'
 import { POST as postDealLink } from '@/app/api/stripe/deal-link/route'
 import { GET as getDemo, POST as postDemo } from '@/app/api/stripe/demo/route'
+import { POST as postUnlockContact } from '@/app/api/booked/runs/[id]/unlock-contact/route'
+import { applyContactEscrowToLead, getRunUnlockReason } from '@/lib/booked/contactEscrow'
 import { POST as postWebhook } from '@/app/api/stripe/webhook/route'
 import { GET as getBalance } from '@/app/api/billing/balance/route'
 import { POST as postRefund } from '@/app/api/billing/refund/route'
@@ -168,6 +170,10 @@ describe('lib/billing/credits & graduated tiered pricing', () => {
     expect(getTierUnitCents('meeting_verified', 0)).toBe(2500)
     expect(getTierUnitCents('meeting_verified', 10)).toBe(2200)
     expect(getTierUnitCents('meeting_verified', 50)).toBe(2000)
+
+    expect(getTierUnitCents('contact_unlocked', 0)).toBe(150)
+    expect(getTierUnitCents('contact_unlocked', 100)).toBe(125)
+    expect(getTierUnitCents('contact_unlocked', 500)).toBe(100)
   })
 
   it('debits discounted tier-2 unit amount when monthly outcome count crosses bracket', async () => {
@@ -954,7 +960,7 @@ describe('Stripe & billing API routes + Control Plane webhooks', () => {
       .mockResolvedValueOnce({ id: 'judge_sandbox_1' } as never)
       .mockResolvedValueOnce({
         id: 'judge_sandbox_1',
-        email: 'public-hackathon-judge@outreachai.demo',
+        email: 'demo@booked.agent',
         name: 'Stripe Hackathon Judge (Public Sandbox)',
         plan: 'pro',
         activeEntitlements: [],
@@ -984,5 +990,87 @@ describe('Stripe & billing API routes + Control Plane webhooks', () => {
       new NextRequest('http://localhost/api/stripe/demo?publicDemo=1'),
     )
     expect(blockedRes.status).toBe(401)
+  })
+
+  it('enforces Contact PII Escrow until reply/meeting or $1.50 Stripe-metered buyout', async () => {
+    const rawLead = {
+      id: 'lead_esc_1',
+      firstName: 'Priya',
+      lastName: 'Nair',
+      email: 'priya.nair@apextreasury.io',
+      company: 'Apex Treasury US',
+      headline: 'VP Finance',
+      score: 86,
+      linkedinUrl: 'https://linkedin.com/in/priyanair',
+    }
+
+    // 1. Escrowed at $0.05 waiting_reply step
+    expect(getRunUnlockReason({ currentStep: 'waiting_reply', outcomes: [{ type: 'lead_researched', status: 'charged' }] })).toBeNull()
+    const masked = applyContactEscrowToLead(rawLead, false)
+    expect(masked.lastName).toBe('N.')
+    expect(masked.email).toBe('p••••@a••••••.io')
+    expect(masked.company).toBe('A••• Tr•••••• US')
+    expect(masked.linkedinUrl).toBeNull()
+
+    // 2. Automatically unlocked once positive_reply or meeting_verified is reached
+    expect(getRunUnlockReason({ currentStep: 'booking', replyClass: 'interested' })).toBe('positive_reply')
+    expect(getRunUnlockReason({ currentStep: 'meeting_verified', meetingVerified: true })).toBe('verified_meeting')
+
+    // 3. 1-Click Paid Unlock ($1.50 = 150 cents) debits wallet & reveals full PII
+    vi.mocked(prisma.agentRun.findUnique).mockResolvedValueOnce({
+      id: 'run_esc_1',
+      currentStep: 'waiting_reply',
+      replyClass: null,
+      meetingVerified: false,
+      agent: { id: 'ag_1', userId: 'user_test_123' },
+      lead: rawLead,
+      outcomes: [{ type: 'lead_researched', status: 'charged' }],
+    } as never)
+
+    vi.mocked(prisma.$transaction).mockImplementationOnce(async (fn) =>
+      fn({
+        outcome: {
+          findUnique: vi.fn().mockResolvedValue(null),
+          count: vi.fn().mockResolvedValue(0),
+          create: vi.fn().mockResolvedValue({ id: 'out_unlock_1', amountCents: 150 }),
+        },
+        user: {
+          updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+          findUniqueOrThrow: vi.fn().mockResolvedValue({ creditBalanceCents: 4850 }),
+        },
+        creditLedger: { create: vi.fn().mockResolvedValue({ id: 'led_unlock_1' }) },
+      } as never),
+    )
+    vi.mocked(prisma.outcome.findMany).mockResolvedValueOnce([
+      {
+        id: 'out_unlock_1',
+        userId: 'user_test_123',
+        type: 'contact_unlocked',
+        createdAt: new Date(),
+        user: { stripeCustomerId: 'cus_esc_1', stripeSubscriptionId: 'sub_esc_1' },
+      },
+    ] as never)
+    vi.mocked(prisma.user.findUniqueOrThrow).mockResolvedValue({
+      id: 'user_test_123',
+      email: 'test@example.com',
+      name: 'Test User',
+      stripeCustomerId: 'cus_esc_1',
+      stripeSubscriptionId: 'sub_esc_1',
+    } as never)
+    stripeMocks.meterEventsCreate.mockResolvedValueOnce({ identifier: 'outcome_out_unlock_1' })
+
+    const unlockRes = await postUnlockContact(
+      new NextRequest('http://localhost/api/booked/runs/run_esc_1/unlock-contact', { method: 'POST' }),
+      { params: Promise.resolve({ id: 'run_esc_1' }) },
+    )
+    expect(unlockRes.status).toBe(200)
+    const unlockJson = await unlockRes.json()
+    expect(unlockJson.ok).toBe(true)
+    expect(unlockJson.chargedCents).toBe(150)
+    expect(unlockJson.lead.email).toBe('priya.nair@apextreasury.io')
+    expect(unlockJson.lead.linkedinUrl).toBe('https://linkedin.com/in/priyanair')
+    expect(stripeMocks.meterEventsCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ event_name: 'booked_contact_unlocked' }),
+    )
   })
 })

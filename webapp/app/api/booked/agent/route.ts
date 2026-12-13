@@ -11,6 +11,7 @@ import {
 import { checkEmailAccountHealth } from '@/lib/booked/healthCheck'
 import { pollAllConfiguredImapAccounts } from '@/lib/booked/replyPoller'
 import { isBookedEnabled, tickAgent } from '@/lib/booked/runner'
+import { applyContactEscrowToLead, isRunContactUnlocked } from '@/lib/booked/contactEscrow'
 
 const FUNNEL_STEPS = [
   'research',
@@ -68,9 +69,11 @@ export async function GET(req: NextRequest) {
             select: {
               id: true,
               currentStep: true,
+              replyClass: true,
               bookingId: true,
               meetingVerified: true,
               meetingTime: true,
+              outcomes: { select: { type: true, status: true } },
               lead: { select: { firstName: true, lastName: true, company: true, email: true } },
             },
           },
@@ -94,6 +97,7 @@ export async function GET(req: NextRequest) {
 
   const spendByType = {
     lead_researched: 0,
+    contact_unlocked: 0,
     positive_reply: 0,
     meeting_verified: 0,
   }
@@ -102,6 +106,20 @@ export async function GET(req: NextRequest) {
       spendByType[out.type as keyof typeof spendByType] += out.amountCents
     }
   }
+
+  const safeOutcomes = outcomes.map((out) => {
+    if (!out.agentRun?.lead) return out
+    const unlocked = isRunContactUnlocked(out.agentRun)
+    const { outcomes: _runOutcomes, ...restRun } = out.agentRun
+    void _runOutcomes
+    return {
+      ...out,
+      agentRun: {
+        ...restRun,
+        lead: applyContactEscrowToLead(out.agentRun.lead, unlocked),
+      },
+    }
+  })
 
   const lastTickAgeMs = agent?.lastTickAt ? Date.now() - agent.lastTickAt.getTime() : null
   const staleHeartbeat =
@@ -120,7 +138,7 @@ export async function GET(req: NextRequest) {
     pendingDraftsCount,
     funnel: stepCounts,
     spendByType,
-    outcomes,
+    outcomes: safeOutcomes,
     heartbeat: {
       lastTickAt: agent?.lastTickAt?.toISOString() ?? null,
       stale: staleHeartbeat,

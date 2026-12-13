@@ -369,6 +369,7 @@ export async function POST(req: NextRequest) {
 
       const stepMap: Record<OutcomeType, string> = {
         lead_researched: 'draft',
+        contact_unlocked: 'waiting_reply',
         positive_reply: 'booking',
         meeting_verified: 'meeting_verified',
       }

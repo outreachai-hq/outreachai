@@ -6,8 +6,10 @@ import {
   Calendar,
   ExternalLink,
   Loader2,
+  Lock,
   Mail,
   RefreshCw,
+  Unlock,
   X,
   XCircle,
 } from 'lucide-react'
@@ -36,6 +38,9 @@ interface RunDetailResponse {
     meetingVerified: boolean
     error: string | null
     createdAt: string
+    contactEscrowed?: boolean
+    unlockReason?: string | null
+    unlockPriceCents?: number
     lead: {
       firstName: string
       lastName: string | null
@@ -148,6 +153,31 @@ export function BookedRunDrawer({ runId, onClose, onChanged }: Props) {
     }
   }
 
+  async function unlockContactInDrawer() {
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await fetch(`/api/booked/runs/${runId}/unlock-contact`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        setError(json.error || 'Failed to unlock contact PII')
+        return
+      }
+      const reloadRes = await fetch(`/api/booked/runs/${runId}`)
+      if (reloadRes.ok) {
+        setData(await reloadRes.json())
+      }
+      await onChanged()
+    } catch {
+      setError('Network error unlocking contact PII')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-[1px]">
       <div className="w-full max-w-lg bg-white dark:bg-gray-900 h-full overflow-y-auto shadow-2xl border-l border-gray-200 dark:border-gray-800 p-5 space-y-5">
@@ -187,6 +217,29 @@ export function BookedRunDrawer({ runId, onClose, onChanged }: Props) {
 
         {data && (
           <>
+            {data.run.contactEscrowed && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50/80 dark:bg-amber-950/30 dark:border-amber-800 p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-900 dark:text-amber-200">
+                    <Lock className="w-3.5 h-3.5 text-amber-600" />
+                    Contact Escrow Active (Anti-Leakage Protection)
+                  </span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void unlockContactInDrawer()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-amber-500 hover:bg-amber-600 text-white disabled:opacity-50 cursor-pointer"
+                  >
+                    <Unlock className="w-3 h-3" />
+                    Unlock (${((data.run.unlockPriceCents ?? 150) / 100).toFixed(2)})
+                  </button>
+                </div>
+                <p className="text-[11px] text-amber-800 dark:text-amber-300/90 leading-relaxed">
+                  Full surname, email domain, and LinkedIn URL unlock automatically when the prospect replies positively ($2) or attends a verified meeting ($25) — or unlock immediately via Stripe Billing.
+                </p>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 font-semibold">
                 Step: {data.run.currentStep}

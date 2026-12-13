@@ -102,6 +102,7 @@ export async function getLiveStripeControlPlaneInspector(
 
   const emptyMeters: Record<OutcomeType, number> = {
     lead_researched: 0,
+    contact_unlocked: 0,
     positive_reply: 0,
     meeting_verified: 0,
   }

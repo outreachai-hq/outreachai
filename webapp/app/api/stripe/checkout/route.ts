@@ -138,13 +138,11 @@ export async function POST(req: NextRequest) {
         ? `${appUrl}/billing?billing=canceled`
         : `${appUrl}/settings?billing=canceled#billing`
 
-    const checkoutSession = await stripe.checkout.sessions.create({
-      mode: 'subscription',
-      customer: customerId,
-      ...(preferredCurrency ? { currency: preferredCurrency } : {}),
+    const baseSessionParams = {
+      mode: 'subscription' as const,
       tax_id_collection: { enabled: true },
-      billing_address_collection: 'required',
-      customer_update: { address: 'auto', name: 'auto' },
+      billing_address_collection: 'required' as const,
+      customer_update: { address: 'auto' as const, name: 'auto' as const },
       ...(taxActive ? { automatic_tax: { enabled: true } } : {}),
       line_items: [{ price: proPriceId, quantity: 1 }],
       metadata: {
@@ -154,7 +152,43 @@ export async function POST(req: NextRequest) {
       ...(embedded
         ? { ui_mode: 'embedded_page' as const, return_url: successUrl }
         : { success_url: successUrl, cancel_url: cancelUrl }),
-    })
+    }
+
+    let checkoutSession
+    try {
+      checkoutSession = await stripe.checkout.sessions.create({
+        ...baseSessionParams,
+        customer: customerId,
+        ...(preferredCurrency ? { currency: preferredCurrency } : {}),
+      })
+    } catch (currencyErr) {
+      // Stripe forbids combining non-USD subscription currency on a customer that already
+      // holds a USD metered outcome subscription: create a regional billing profile so the
+      // Embedded Checkout still renders native EUR/GBP/SGD/INR pricing cleanly, or fall back to USD.
+      if (preferredCurrency && preferredCurrency !== 'usd') {
+        try {
+          const regionalCustomer = await stripe.customers.create({
+            metadata: {
+              userId,
+              primaryCustomerId: customerId,
+              regionalCurrency: preferredCurrency,
+            },
+          })
+          checkoutSession = await stripe.checkout.sessions.create({
+            ...baseSessionParams,
+            customer: regionalCustomer.id,
+            currency: preferredCurrency,
+          })
+        } catch {
+          checkoutSession = await stripe.checkout.sessions.create({
+            ...baseSessionParams,
+            customer: customerId,
+          })
+        }
+      } else {
+        throw currencyErr
+      }
+    }
 
     return NextResponse.json({
       url: checkoutSession.url,
