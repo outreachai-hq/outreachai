@@ -213,7 +213,9 @@ export function transition(run: MachineRunState, event: MachineEvent): Transitio
         next: {
           ...base,
           status: 'active',
-          currentStep: 'send',
+          // A deferred follow-up must stay a follow-up: moving it to 'send'
+          // would re-send the original cold email as a fresh, unthreaded message.
+          currentStep: base.currentStep === 'waiting_reply' ? 'waiting_reply' : 'send',
           nextActionAt: event.retryAt,
         },
         effects: [

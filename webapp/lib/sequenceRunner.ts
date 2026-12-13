@@ -44,6 +44,21 @@ type SequenceStep = {
   ifFalseStepId?: string
 }
 
+async function leadEmail(leadId: string): Promise<string | null> {
+  const lead = await prisma.lead.findUnique({ where: { id: leadId }, select: { email: true } })
+  return lead?.email?.trim() || null
+}
+
+/**
+ * Stable A/B bucket for a lead. Hashes the whole id: cuid ids all start with
+ * "c", so using only the first character put every lead in the same variant.
+ */
+export function abVariantIndex(leadId: string, variantCount: number): number {
+  let h = 0
+  for (let i = 0; i < leadId.length; i++) h = (Math.imul(h, 31) + leadId.charCodeAt(i)) | 0
+  return Math.abs(h) % variantCount
+}
+
 // Plan 6 — evaluate a condition step against the lead's recent history.
 async function evaluateCondition(
   step: SequenceStep,
@@ -68,15 +83,21 @@ async function evaluateCondition(
       })
       return !!lead?.lastClickedAt && lead.lastClickedAt >= since
     }
+    // Scoped to this lead's address: counting every message of the user made
+    // one reply anywhere send ALL leads down the "replied" branch.
     case 'replied': {
+      const email = await leadEmail(cl.leadId)
+      if (!email) return false
       const replies = await prisma.emailMessage.count({
-        where: { userId, status: 'replied', repliedAt: { gte: since } },
+        where: { userId, to: { equals: email, mode: 'insensitive' }, status: 'replied', repliedAt: { gte: since } },
       })
       return replies > 0
     }
     case 'bounced': {
+      const email = await leadEmail(cl.leadId)
+      if (!email) return false
       const bounces = await prisma.emailMessage.count({
-        where: { userId, status: 'bounced', sentAt: { gte: since } },
+        where: { userId, to: { equals: email, mode: 'insensitive' }, status: 'bounced', sentAt: { gte: since } },
       })
       return bounces > 0
     }
@@ -105,6 +126,9 @@ export type RunResult = {
 }
 
 const LINKEDIN_STEPS = new Set(['visit_profile', 'connection_request', 'chat_message'])
+
+// How long a lead stays claimed by one runner while its step executes.
+const LEASE_MS = 10 * 60_000
 
 // Maximum SMTP attempts per lead per step before we give up and mark `failed`.
 export const MAX_ATTEMPTS = 5
@@ -349,7 +373,15 @@ export async function runStepForCampaignLead(
           const [winStart, winEnd] = parseSendWindow(cl.campaign.sendWindow)
           return isWithinSendWindow(cl.campaign.timezone, winStart, winEnd)
         })()
-    if (!within) return { skipped: 1 }
+    if (!within) {
+      // Push it back so out-of-window leads don't fill the oldest-first batch
+      // and starve campaigns that are inside their window right now.
+      await prisma.campaignLead.update({
+        where: { id: cl.id },
+        data: { nextActionAt: new Date(Date.now() + 30 * 60_000) },
+      })
+      return { skipped: 1 }
+    }
 
     const vars = {
       firstName: cl.lead.firstName,
@@ -365,7 +397,7 @@ export async function runStepForCampaignLead(
     let bodyText = applyVars(step.message ?? '', vars)
 
     if (step.abEnabled && Array.isArray(step.variants) && step.variants.length >= 2) {
-      const idx = cl.leadId.charCodeAt(0) % step.variants.length
+      const idx = abVariantIndex(cl.leadId, step.variants.length)
       const variant = step.variants[idx]
       subject = applyVars(variant.subject ?? step.subject ?? '(no subject)', vars)
       bodyText = applyVars(variant.message ?? step.message ?? '', vars)
@@ -393,7 +425,13 @@ export async function runStepForCampaignLead(
     }
 
     if (!cl.lead.email) {
-      return { errors: [`Lead ${cl.id}: no email address`] }
+      // Retrying can't fix a missing address: move on to the next step (e.g. a
+      // LinkedIn step) instead of blocking the queue with this lead forever.
+      await prisma.campaignLead.update({
+        where: { id: cl.id },
+        data: { ...advanceData, lastError: 'Email step skipped: lead has no email address' },
+      })
+      return { skipped: 1, errors: [`Lead ${cl.id}: no email address, email step skipped`] }
     }
 
     // Check global unsubscribe list
@@ -418,6 +456,10 @@ export async function runStepForCampaignLead(
       stepEmailAccountId: step.emailAccountId,
     })
     if (!account) {
+      await prisma.campaignLead.update({
+        where: { id: cl.id },
+        data: { nextActionAt: new Date(Date.now() + 60 * 60_000) },
+      })
       return { skipped: 1, errors: [`Lead ${cl.id}: no eligible sender (over daily limit?)`] }
     }
 
@@ -513,7 +555,13 @@ export async function runStepForCampaignLead(
 
   // ── LINKEDIN STEPS ──────────────────────────────────────────────────────────
   if (LINKEDIN_STEPS.has(step.type)) {
-    if (!cl.lead.linkedinUrl) return { skipped: 1 }
+    if (!cl.lead.linkedinUrl) {
+      await prisma.campaignLead.update({
+        where: { id: cl.id },
+        data: { ...advanceData, lastError: 'LinkedIn step skipped: lead has no LinkedIn URL' },
+      })
+      return { skipped: 1 }
+    }
 
     const profileId = cl.lead.linkedinUrl.replace(/\/$/, '').split('/').pop() ?? cl.leadId
 
@@ -678,6 +726,14 @@ export async function runPendingStepsForUser(
     }
     const cl = toProcess[i]
     try {
+      // Lease the lead before acting: two overlapping runs (Vercel cron, the
+      // GitHub tick, an MCP batch) would otherwise both send the same step.
+      // The step itself overwrites nextActionAt when it advances or reschedules.
+      const lease = await prisma.campaignLead.updateMany({
+        where: { id: cl.id, status: 'pending', nextActionAt: cl.nextActionAt },
+        data: { nextActionAt: new Date(Date.now() + LEASE_MS) },
+      })
+      if (lease.count === 0) continue
       const delta = await runStepForCampaignLead(cl)
       merge(result, delta)
     } catch (err) {

@@ -106,6 +106,7 @@ vi.mock('@/lib/prisma', () => ({
     },
     campaignLead: {
       findMany: vi.fn(),
+      findUnique: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn(),

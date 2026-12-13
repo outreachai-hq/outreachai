@@ -26,7 +26,7 @@ import {
   presetForDomain,
   presetForSmtpHost,
 } from '@/lib/mailSettings'
-import { PATCH, POST } from '@/app/api/email-accounts/route'
+import { DELETE, PATCH, POST } from '@/app/api/email-accounts/route'
 
 const post = (body: unknown) =>
   POST(new NextRequest('http://localhost/api/email-accounts', { method: 'POST', body: JSON.stringify(body) }))
@@ -183,5 +183,24 @@ describe('PATCH /api/email-accounts enableReplySync', () => {
   it('returns 404 for another user\'s mailbox', async () => {
     vi.mocked(prisma.emailAccount.findFirst).mockResolvedValue(null)
     expect((await patch({ id: 'other', enableReplySync: true })).status).toBe(404)
+  })
+})
+
+describe('DELETE /api/email-accounts', () => {
+  const del = (id: string) =>
+    DELETE(new NextRequest('http://localhost/api/email-accounts', { method: 'DELETE', body: JSON.stringify({ id }) }))
+
+  it('promotes the oldest remaining mailbox when the default one is deleted', async () => {
+    vi.mocked(prisma.emailAccount.count).mockResolvedValueOnce(0)
+    vi.mocked(prisma.emailAccount.findFirst).mockResolvedValueOnce({ id: 'ea_next' } as never)
+    expect((await del('ea_default')).status).toBe(200)
+    expect(prisma.emailAccount.update).toHaveBeenCalledWith({ where: { id: 'ea_next' }, data: { isDefault: true } })
+  })
+
+  it('leaves the default alone when another default still exists', async () => {
+    vi.mocked(prisma.emailAccount.count).mockResolvedValueOnce(1)
+    vi.mocked(prisma.emailAccount.update).mockClear()
+    await del('ea_other')
+    expect(prisma.emailAccount.update).not.toHaveBeenCalled()
   })
 })

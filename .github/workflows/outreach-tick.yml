@@ -1,0 +1,37 @@
+name: Outreach Cron Tick
+
+# Vercel Hobby runs crons once a day, so sequence emails only went out at
+# 05:00 UTC — outside the send window of US/UK campaigns, which then never sent.
+# This drives the send-side crons every 15 minutes; the routes are idempotent
+# (sequence leads advance only when due, drafts are claimed before sending).
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      CRON_SECRET: ${{ secrets.CRON_SECRET }}
+      APP_URL: ${{ vars.APP_URL || 'https://outreachai.in' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        route:
+          - run-sequence-steps
+          - send-scheduled-drafts
+          - process-ses-events
+    steps:
+      - name: Trigger ${{ matrix.route }}
+        # `secrets` is not available in a job-level `if`, so the check lives here.
+        run: |
+          if [ -z "$CRON_SECRET" ]; then
+            echo "CRON_SECRET repository secret is not set; skipping."
+            exit 0
+          fi
+          curl -sfS -m 65 \
+            -H "Authorization: Bearer $CRON_SECRET" \
+            "${APP_URL%/}/api/cron/${{ matrix.route }}"
