@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
 import * as Sentry from '@sentry/nextjs'
-import { auth } from '@/lib/auth'
 import {
   TOPUP_PACKS,
   ensureCustomer,
@@ -9,11 +8,13 @@ import {
   isStripeConfigured,
   isValidTopupPack,
   resolveProPriceId,
+  resolveSessionOrPublicDemoUserId,
 } from '@/lib/billing'
 
 export async function POST(req: NextRequest) {
-  const session = await auth()
-  if (!session?.user?.id) {
+  const body = await req.json().catch(() => ({}))
+  const userId = await resolveSessionOrPublicDemoUserId(req, Boolean(body?.publicDemo))
+  if (!userId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
@@ -24,14 +25,17 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  const body = await req.json().catch(() => ({}))
-  const kind = body?.kind === 'pro_subscription' ? 'pro_subscription' : 'booked_credit_topup'
+  const kind =
+    body?.kind === 'pro_subscription' || body?.mode === 'subscription'
+      ? 'pro_subscription'
+      : 'booked_credit_topup'
   const embedded = Boolean(body?.embedded)
+  const returnToDemo = body?.returnPath === '/stripe-demo'
   const returnToBillingPage = body?.returnPath === '/billing'
   const appUrl = (process.env.NEXT_PUBLIC_APP_URL || req.nextUrl.origin).replace(/\/$/, '')
 
   if (kind === 'booked_credit_topup') {
-    const packCents = Number(body?.packCents ?? 5000)
+    const packCents = Number(body?.packCents ?? body?.amountCents ?? 5000)
     if (!isValidTopupPack(packCents)) {
       return NextResponse.json(
         { error: 'packCents must be 5000 ($50), 10000 ($100), or 25000 ($250).' },
@@ -40,16 +44,20 @@ export async function POST(req: NextRequest) {
     }
 
     const pack = TOPUP_PACKS.find((p) => p.amountCents === packCents)!
-    const successUrl = returnToBillingPage
-      ? `${appUrl}/billing?billing=success&session_id={CHECKOUT_SESSION_ID}`
-      : `${appUrl}/settings?billing=success&session_id={CHECKOUT_SESSION_ID}#billing`
-    const cancelUrl = returnToBillingPage
-      ? `${appUrl}/billing?billing=canceled`
-      : `${appUrl}/settings?billing=canceled#billing`
+    const successUrl = returnToDemo
+      ? `${appUrl}/stripe-demo?billing=success&session_id={CHECKOUT_SESSION_ID}`
+      : returnToBillingPage
+        ? `${appUrl}/billing?billing=success&session_id={CHECKOUT_SESSION_ID}`
+        : `${appUrl}/settings?billing=success&session_id={CHECKOUT_SESSION_ID}#billing`
+    const cancelUrl = returnToDemo
+      ? `${appUrl}/stripe-demo?billing=canceled`
+      : returnToBillingPage
+        ? `${appUrl}/billing?billing=canceled`
+        : `${appUrl}/settings?billing=canceled#billing`
 
     try {
       const stripe = getStripe()
-      const customerId = await ensureCustomer(session.user.id)
+      const customerId = await ensureCustomer(userId)
       const taxActive = await isAutomaticTaxActive(stripe)
 
       const checkoutSession = await stripe.checkout.sessions.create({
@@ -76,7 +84,7 @@ export async function POST(req: NextRequest) {
           },
         ],
         metadata: {
-          userId: session.user.id,
+          userId,
           kind: 'booked_credit_topup',
           packCents: String(pack.amountCents),
         },
@@ -103,7 +111,7 @@ export async function POST(req: NextRequest) {
   // Booked Pro subscription checkout (unlocks Stripe Entitlements + multi-currency pricing)
   try {
     const stripe = getStripe()
-    const customerId = await ensureCustomer(session.user.id)
+    const customerId = await ensureCustomer(userId)
     const proPriceId = await resolveProPriceId(stripe)
     if (!proPriceId) {
       return NextResponse.json(
@@ -119,12 +127,16 @@ export async function POST(req: NextRequest) {
         ? body.currency.toLowerCase()
         : undefined
 
-    const successUrl = returnToBillingPage
-      ? `${appUrl}/billing?billing=pro_activated&session_id={CHECKOUT_SESSION_ID}`
-      : `${appUrl}/settings?billing=pro_activated&session_id={CHECKOUT_SESSION_ID}#billing`
-    const cancelUrl = returnToBillingPage
-      ? `${appUrl}/billing?billing=canceled`
-      : `${appUrl}/settings?billing=canceled#billing`
+    const successUrl = returnToDemo
+      ? `${appUrl}/stripe-demo?billing=pro_activated&session_id={CHECKOUT_SESSION_ID}`
+      : returnToBillingPage
+        ? `${appUrl}/billing?billing=pro_activated&session_id={CHECKOUT_SESSION_ID}`
+        : `${appUrl}/settings?billing=pro_activated&session_id={CHECKOUT_SESSION_ID}#billing`
+    const cancelUrl = returnToDemo
+      ? `${appUrl}/stripe-demo?billing=canceled`
+      : returnToBillingPage
+        ? `${appUrl}/billing?billing=canceled`
+        : `${appUrl}/settings?billing=canceled#billing`
 
     const checkoutSession = await stripe.checkout.sessions.create({
       mode: 'subscription',
@@ -136,7 +148,7 @@ export async function POST(req: NextRequest) {
       ...(taxActive ? { automatic_tax: { enabled: true } } : {}),
       line_items: [{ price: proPriceId, quantity: 1 }],
       metadata: {
-        userId: session.user.id,
+        userId,
         kind: 'booked_pro_subscription',
       },
       ...(embedded

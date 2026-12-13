@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@/lib/auth'
 import { checkRateLimit } from '@/lib/rateLimit'
 import {
   isStripeConfigured,
   isStripeTestMode,
+  resolveSessionOrPublicDemoUserId,
   runInteractiveTestClockSimulation,
 } from '@/lib/billing'
 
@@ -11,8 +11,9 @@ export const runtime = 'nodejs'
 export const maxDuration = 180
 
 export async function POST(req: NextRequest) {
-  const session = await auth()
-  if (!session?.user?.id) {
+  const body = await req.json().catch(() => ({}))
+  const userId = await resolveSessionOrPublicDemoUserId(req, Boolean(body?.publicDemo))
+  if (!userId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
@@ -23,15 +24,13 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  const rl = checkRateLimit(`simclock:${session.user.id}`, 3, 60_000)
+  const rl = checkRateLimit(`simclock:${userId}`, 3, 60_000)
   if (!rl.allowed) {
     return NextResponse.json(
       { error: 'Simulation rate limit reached. Wait a moment before running again.' },
       { status: 429 },
     )
   }
-
-  const body = await req.json().catch(() => ({}))
 
   try {
     const result = await runInteractiveTestClockSimulation({

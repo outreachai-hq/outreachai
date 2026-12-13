@@ -60,3 +60,8 @@ export {
   triggerAutoRechargeIfConfigured,
   runInteractiveTestClockSimulation,
 } from './agenticCommerce'
+
+export {
+  PUBLIC_JUDGE_DEMO_EMAIL,
+  resolveSessionOrPublicDemoUserId,
+} from './demoSandbox'

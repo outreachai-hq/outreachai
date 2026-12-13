@@ -1,20 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@/lib/auth'
-import { refundOutcome } from '@/lib/billing'
+import { refundOutcome, resolveSessionOrPublicDemoUserId } from '@/lib/billing'
 import { checkRateLimit } from '@/lib/rateLimit'
 
 export async function POST(req: NextRequest) {
-  const session = await auth()
-  if (!session?.user?.id) {
+  const body = await req.json().catch(() => null)
+  const userId = await resolveSessionOrPublicDemoUserId(req, Boolean(body?.publicDemo))
+  if (!userId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const limit = checkRateLimit(`refund:${session.user.id}`, 10, 60_000)
+  const limit = checkRateLimit(`refund:${userId}`, 10, 60_000)
   if (!limit.allowed) {
     return NextResponse.json({ error: 'Too many requests. Please slow down.' }, { status: 429 })
   }
 
-  const body = await req.json().catch(() => null)
   const outcomeId = typeof body?.outcomeId === 'string' ? body.outcomeId.trim() : ''
   const reason = typeof body?.reason === 'string' ? body.reason.trim() : undefined
 
@@ -23,7 +22,7 @@ export async function POST(req: NextRequest) {
   }
 
   const result = await refundOutcome({
-    userId: session.user.id,
+    userId,
     outcomeId,
     reason,
   })
