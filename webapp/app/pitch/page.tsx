@@ -335,6 +335,13 @@ export default function HackathonPitchPage() {
 
             <div className="flex flex-wrap items-center gap-3 pt-2">
               <Link
+                href="/demo-video"
+                className="inline-flex items-center gap-2 px-5 py-3 rounded-xl text-sm font-bold bg-blue-500 hover:bg-blue-400 text-white shadow-lg transition"
+              >
+                <Play className="w-4 h-4 fill-current" />
+                Watch 1080p Demo Video
+              </Link>
+              <Link
                 href="/stripe-demo"
                 className="inline-flex items-center gap-2 px-5 py-3 rounded-xl text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-lg transition"
               >
