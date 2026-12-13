@@ -507,12 +507,7 @@ export class WhatsappService {
     ])
     if (webhooks.length === 0) return
 
-    const bodyStr = JSON.stringify({
-      event: eventType,
-      org_id: orgId,
-      timestamp: new Date().toISOString(),
-      data: payload,
-    })
+    const { dispatchWaWebhookJob } = await import('@/lib/queues/whatsapp.queue')
 
     for (const wh of webhooks) {
       const events = Array.isArray(wh.events) ? (wh.events as string[]) : []
@@ -521,43 +516,18 @@ export class WhatsappService {
       const phoneMatches = phones.includes('all') || (orgPhone ? phones.includes(orgPhone) : true)
       if (!eventMatches || !phoneMatches) continue
 
-      const keyToSign = wh.secret || org?.webhookSigningKey || ''
-      const rawSig = keyToSign
-        ? crypto.createHmac('sha256', keyToSign).update(bodyStr).digest('hex')
-        : ''
-
-      try {
-        const res = await fetch(wh.url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(rawSig
-              ? {
-                  'X-Periskope-Signature': `sha256=${rawSig}`,
-                  'x-webhook-signature': rawSig,
-                }
-              : {}),
-          },
-          body: bodyStr,
-          signal: AbortSignal.timeout(10_000),
-        })
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`)
-        }
-      } catch (err) {
-        await prisma.wa_webhook_retry
-          .create({
-            data: {
-              webhookId: wh.id,
-              eventType,
-              payload: payload as object,
-              attempts: 1,
-              lastError: err instanceof Error ? err.message : String(err),
-              nextRetry: new Date(Date.now() + 60_000),
-            },
-          })
-          .catch(() => {})
-      }
+      await dispatchWaWebhookJob({
+        webhookId: wh.id,
+        url: wh.url,
+        secret: wh.secret,
+        signingKey: org?.webhookSigningKey ?? null,
+        eventType,
+        payload: (payload && typeof payload === 'object' ? payload : { value: payload }) as Record<
+          string,
+          unknown
+        >,
+        orgId,
+      })
     }
   }
 
@@ -711,7 +681,7 @@ export class WhatsappService {
     const jid = data.chatId.includes('@')
       ? data.chatId
       : `${data.chatId.replace(/\D/g, '')}@s.whatsapp.net`
-    return prisma.wa_scheduled_message.create({
+    const created = await prisma.wa_scheduled_message.create({
       data: {
         orgId,
         chatId: jid,
@@ -721,6 +691,20 @@ export class WhatsappService {
         status: 'pending',
       },
     })
+
+    const { dispatchWaScheduledJob } = await import('@/lib/queues/whatsapp.queue')
+    await dispatchWaScheduledJob(
+      {
+        id: created.id,
+        orgId,
+        chatId: created.chatId,
+        orgPhone: created.orgPhone,
+        message: created.message,
+      },
+      created.scheduledAt,
+    ).catch(() => {})
+
+    return created
   }
 
   async deleteScheduled(id: string, orgId: string) {

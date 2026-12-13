@@ -8,6 +8,9 @@ import {
 } from '@/lib/whatsapp/sendHelper'
 import { applyContactEscrowToLead, maskPhone } from '@/lib/booked/contactEscrow'
 import { GET as getWaRoute, POST as postWaRoute } from '@/app/api/v2/wa/[[...slug]]/route'
+import { POST as postWaPersistence } from '@/app/api/wa-persistence/[[...slug]]/route'
+import { GET as getWaSettings } from '@/app/api/settings/whatsapp/route'
+import { GET as getWaCronTick } from '@/app/api/cron/whatsapp-tick/route'
 import { POST as postBookedBlast } from '@/app/api/booked/blast/route'
 
 describe('WhatsApp Baileys Engine, /api/v2/wa Gateway & Booked WhatsApp Outreach', () => {
@@ -175,5 +178,62 @@ describe('WhatsApp Baileys Engine, /api/v2/wa Gateway & Booked WhatsApp Outreach
     expect(blastJson.ok).toBe(true)
     expect(blastJson.fallbackMode).toBe('wa_me')
     expect(blastJson.waMeUrl).toContain('https://wa.me/46701234567')
+  })
+
+  it('runs 100% natively in /api/settings/whatsapp, /api/wa-persistence/*, and /api/cron/whatsapp-tick with zero external mf-engine calls', async () => {
+    vi.mocked(prisma.wa_org.findUnique).mockResolvedValue({
+      id: 'wa_org_native',
+      userId: 'user_test_123',
+      name: 'Native Org',
+      apiKey: 'wa_native_secret_9876',
+      webhookSigningKey: 'whsec_native_123',
+      active: true,
+    } as never)
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({
+      id: 'user_test_123',
+      name: 'Test User',
+      email: 'test@example.com',
+      waApiKey: null,
+      waPhone: '919876543210',
+      waWebhookSecret: null,
+    } as never)
+
+    const settingsRes = await getWaSettings()
+    expect(settingsRes.status).toBe(200)
+    const settingsJson = await settingsRes.json()
+    expect(settingsJson.engine).toBe('native_baileys')
+    expect(settingsJson.orgId).toBe('wa_org_native')
+    expect(settingsJson.waApiKey).toContain('9876')
+    expect(settingsJson).not.toHaveProperty('waBaseUrl')
+
+    vi.mocked(prisma.wa_chat.upsert).mockResolvedValue({
+      id: 'chat_row_1',
+      orgId: 'wa_org_native',
+      chatId: '919876543210@s.whatsapp.net',
+      orgPhone: '919999999999',
+      chatName: 'Elena Rostova',
+      chatType: 'user',
+    } as never)
+
+    const persistChatRes = await postWaPersistence(
+      new NextRequest('http://localhost:3000/api/wa-persistence/chats', {
+        method: 'POST',
+        body: JSON.stringify({
+          chat_id: '919876543210@s.whatsapp.net',
+          org_phone: '919999999999',
+          chat_name: 'Elena Rostova',
+        }),
+      }),
+      { params: Promise.resolve({ slug: ['chats'] }) },
+    )
+    expect(persistChatRes.status).toBe(201)
+    const persistChatJson = await persistChatRes.json()
+    expect(persistChatJson.success).toBe(true)
+    expect(persistChatJson.data.chatName).toBe('Elena Rostova')
+
+    const cronRes = await getWaCronTick(new NextRequest('http://localhost:3000/api/cron/whatsapp-tick'))
+    expect(cronRes.status).toBe(200)
+    const cronJson = await cronRes.json()
+    expect(cronJson.ok).toBe(true)
   })
 })

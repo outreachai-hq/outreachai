@@ -1,0 +1,506 @@
+import path from 'node:path'
+import fs from 'node:fs'
+import { expect, test, type Page, type Response } from '@playwright/test'
+import { login, TEST_PASSWORD } from '../helpers'
+
+const SCREENSHOT_DIR = path.resolve(
+  __dirname,
+  '../../../../docs/pr-screenshots/whatsapp-hub',
+)
+const SHOULD_CAPTURE_SCREENSHOTS = process.env.CAPTURE_PR_SCREENSHOTS === '1'
+
+const NEXT_ERROR_BOUNDARY_RE =
+  /application error:\s*a client-side exception|internal server error|this page could not be found|404\s*:\s*this page could not be found/i
+
+function trackPageHealth(page: Page) {
+  const pageErrors: string[] = []
+  const serverErrors: string[] = []
+
+  page.on('pageerror', (err) => {
+    pageErrors.push(err.message)
+  })
+
+  page.on('response', (res) => {
+    if (res.status() >= 500) {
+      // /api/mcp/token returns 503 intentionally when optional MCP_JWT_SECRET is unset
+      if (res.status() === 503 && res.url().includes('/api/mcp/token')) return
+      serverErrors.push(`${res.status()} ${res.url()}`)
+    }
+  })
+
+  async function assertHealthy(route: string, response?: Response | null) {
+    if (response !== undefined) {
+      expect(response, `Expected HTTP response for ${route}`).not.toBeNull()
+      const status = response!.status()
+      expect(status, `Expected HTTP status < 500 on ${route}`).toBeLessThan(500)
+      expect(status, `Expected non-404 status on ${route}`).not.toBe(404)
+    }
+
+    const bodyText = (await page.locator('body').innerText()).trim()
+    expect(bodyText.length, `Expected non-blank page body on ${route}`).toBeGreaterThan(10)
+    expect(bodyText, `Unexpected Next.js error boundary on ${route}`).not.toMatch(
+      NEXT_ERROR_BOUNDARY_RE,
+    )
+
+    expect(pageErrors, `Uncaught pageerror(s) on ${route}`).toEqual([])
+    expect(serverErrors, `HTTP 5xx network response(s) on ${route}`).toEqual([])
+  }
+
+  return { pageErrors, serverErrors, assertHealthy }
+}
+
+async function maybeSaveScreenshot(page: Page, filename: string) {
+  if (!SHOULD_CAPTURE_SCREENSHOTS) return
+  fs.mkdirSync(SCREENSHOT_DIR, { recursive: true })
+  await page.screenshot({
+    path: path.join(SCREENSHOT_DIR, filename),
+    fullPage: false,
+  })
+}
+
+async function ensureSessionOrJudgeSandbox(page: Page) {
+  await page.addInitScript(() => {
+    try {
+      window.localStorage.setItem('navtour_v1', '1')
+    } catch {}
+  })
+  if (TEST_PASSWORD) {
+    await login(page)
+  }
+}
+
+async function dismissTourIfPresent(page: Page) {
+  const skipBtn = page.getByRole('button', { name: /^skip$/i })
+  if (await skipBtn.isVisible({ timeout: 2_500 }).catch(() => false)) {
+    await skipBtn.click()
+  }
+}
+
+test.describe('WhatsApp Messaging Hub & Booked WhatsApp Outreach (/whatsapp & /booked)', () => {
+  test.setTimeout(90_000)
+
+  test('1. API contract: /api/v2/wa/health, /api/analytics, /phones/all, and /smart-send fallback', async ({
+    request,
+  }) => {
+    const healthRes = await request.get('/api/v2/wa/health')
+    expect(healthRes.status()).toBe(200)
+    const healthJson = await healthRes.json()
+    expect(healthJson.status).toBe('healthy')
+    expect(typeof healthJson.phones_total).toBe('number')
+
+    const analyticsRes = await request.get('/api/v2/wa/api/analytics')
+    expect(analyticsRes.status()).toBe(200)
+    const analyticsJson = await analyticsRes.json()
+    expect(analyticsJson.success).toBe(true)
+    expect(typeof analyticsJson.data.total_messages).toBe('number')
+
+    const phonesRes = await request.get('/api/v2/wa/phones/all')
+    expect(phonesRes.status()).toBe(200)
+    const phonesJson = await phonesRes.json()
+    expect(phonesJson.success).toBe(true)
+    expect(Array.isArray(phonesJson.data)).toBe(true)
+
+    const smartSendRes = await request.post('/api/v2/wa/smart-send', {
+      data: {
+        toPhone: '+91 98765-43210',
+        message: 'Playwright WhatsApp smart-send contract verification',
+      },
+    })
+    expect(smartSendRes.status()).toBe(200)
+    const smartSendJson = await smartSendRes.json()
+    expect(smartSendJson.success).toBe(true)
+    if (!smartSendJson.data.ok) {
+      expect(smartSendJson.data.fallbackMode).toBe('wa_me')
+      expect(smartSendJson.data.cleanPhone).toBe('919876543210')
+      expect(smartSendJson.data.waMeUrl).toContain('https://wa.me/919876543210?text=')
+    }
+  })
+
+  test('2. Tab 1 (Chats & Instant Send): navigates via Sidebar, sends WhatsApp message, logs bubble & flags follow-up', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.addInitScript(() => {
+      ;(window as unknown as { __waOpens: string[] }).__waOpens = []
+      window.open = ((url?: string | URL) => {
+        ;(window as unknown as { __waOpens: string[] }).__waOpens.push(String(url ?? ''))
+        return null
+      }) as typeof window.open
+    })
+
+    const health = trackPageHealth(page)
+    await ensureSessionOrJudgeSandbox(page)
+
+    const dashRes = await page.goto('/dashboard')
+    await dismissTourIfPresent(page)
+    await health.assertHealthy('/dashboard', dashRes)
+
+    const sidebarLink = page.getByRole('link', { name: /whatsapp hub/i })
+    await expect(sidebarLink).toBeVisible({ timeout: 15_000 })
+    await sidebarLink.click()
+
+    await expect(page).toHaveURL(/\/whatsapp/, { timeout: 25_000 })
+    await expect(
+      page.getByRole('heading', { name: /whatsapp messaging hub/i }),
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByText(/baileys qr \+ 1-click web ready/i)).toBeVisible()
+
+    // Start a clean recipient thread if one is already selected
+    const newMsgBtn = page.getByRole('button', { name: /\+ new message/i })
+    await newMsgBtn.click()
+
+    const recipientInput = page.getByPlaceholder('919876543210')
+    await expect(recipientInput).toBeVisible()
+    await recipientInput.fill('919876543210')
+
+    const msgText =
+      'Hi Elena! Following up from OutreachAI — would Tuesday at 3:00 PM SGT work for a quick 20-min treasury walkthrough?'
+    await page
+      .getByPlaceholder(/write a whatsapp message/i)
+      .fill(msgText)
+
+    await page.getByRole('button', { name: /send whatsapp/i }).click()
+
+    // Verify message bubble appears in conversation history
+    await expect(page.locator('p.whitespace-pre-wrap', { hasText: msgText }).first()).toBeVisible({
+      timeout: 15_000,
+    })
+
+    const openedUrls = await page.evaluate(
+      () => (window as unknown as { __waOpens: string[] }).__waOpens,
+    )
+    if (openedUrls.length > 0) {
+      expect(openedUrls[0]).toContain('https://wa.me/919876543210?text=')
+    }
+
+    // Flag the sent message for follow-up
+    const flagBtn = page.locator('button[title="Flag message for follow-up"]').last()
+    await expect(flagBtn).toBeVisible()
+    await flagBtn.click()
+    await expect(page.getByText(/message flagged/i)).toBeVisible({ timeout: 10_000 })
+
+    await maybeSaveScreenshot(page, '01-whatsapp-hub-chats-and-instant-send.png')
+    await health.assertHealthy('/whatsapp')
+  })
+
+  test('3. Tab 2 (Connected Phones): creates Baileys multi-device phone slot, displays QR / Pairing Code UI, restarts & removes', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const health = trackPageHealth(page)
+    await ensureSessionOrJudgeSandbox(page)
+
+    const res = await page.goto('/whatsapp')
+    await dismissTourIfPresent(page)
+    await health.assertHealthy('/whatsapp', res)
+
+    await page.getByRole('button', { name: /connected phones \(qr\)/i }).click()
+    await expect(
+      page.getByText(/multi-device whatsapp sessions \(baileys \+ postgresql auth state\)/i),
+    ).toBeVisible()
+
+    await page.getByRole('button', { name: /add whatsapp phone/i }).click()
+    await expect(page.getByText(/whatsapp session created/i)).toBeVisible({ timeout: 20_000 })
+
+    const showQrBtn = page.getByRole('button', { name: /show qr/i }).first()
+    await expect(showQrBtn).toBeVisible({ timeout: 15_000 })
+
+    // Give persistent Node/Baileys socket a moment to emit QR if running on Node server, then click Show QR
+    await page.waitForTimeout(1800)
+    await showQrBtn.click()
+
+    // Open 8-digit Pairing Code drawer as well so both linking modes are verified
+    const usePairingBtn = page.getByRole('button', { name: /use pairing code/i }).first()
+    await expect(usePairingBtn).toBeVisible()
+    await usePairingBtn.click()
+
+    const pairingInput = page.getByPlaceholder(/phone with country code/i).first()
+    await expect(pairingInput).toBeVisible()
+    await pairingInput.fill('919876543210')
+
+    await maybeSaveScreenshot(page, '02-whatsapp-hub-phones-qr-and-pairing.png')
+
+    // Verify Restart & Remove session lifecycle deterministically
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.url().includes('/api/settings/whatsapp/phone') && r.request().method() === 'POST',
+      ),
+      page.getByRole('button', { name: /^restart$/i }).first().click(),
+    ])
+    await page.waitForTimeout(800)
+
+    const removeButtons = page.getByRole('button', { name: /^remove$/i })
+    for (let guard = 0; guard < 5 && (await removeButtons.count()) > 0; guard++) {
+      await Promise.all([
+        page.waitForResponse(
+          (r) =>
+            r.url().includes('/api/settings/whatsapp/phone') && r.request().method() === 'POST',
+        ),
+        removeButtons.first().click(),
+      ])
+      await page.waitForTimeout(500)
+    }
+    await expect(page.getByText(/no phone sessions added yet/i)).toBeVisible({ timeout: 15_000 })
+    await health.assertHealthy('/whatsapp')
+  })
+
+  test('4. Tab 3 (Scheduled Queue): schedules a future WhatsApp follow-up and renders pending queue item', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const health = trackPageHealth(page)
+    await ensureSessionOrJudgeSandbox(page)
+
+    const res = await page.goto('/whatsapp')
+    await dismissTourIfPresent(page)
+    await health.assertHealthy('/whatsapp', res)
+
+    await page.getByRole('button', { name: /scheduled queue/i }).click()
+    await expect(
+      page.getByRole('heading', { name: /schedule a future whatsapp message/i }),
+    ).toBeVisible()
+
+    const scheduledText =
+      'Scheduled follow-up: sharing our automated multi-currency settlement benchmark ahead of Thursday.'
+    await page.getByPlaceholder(/recipient phone \(e\.g\. 919876543210\)/i).fill('919876543210')
+    await page.locator('input[type="datetime-local"]').fill('2027-01-15T10:30')
+    await page.getByPlaceholder(/message text/i).fill(scheduledText)
+
+    await page.getByRole('button', { name: /schedule whatsapp message/i }).click()
+    await expect(page.getByText(/scheduled whatsapp queued/i)).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByText(scheduledText).first()).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByText(/^pending$/i).first()).toBeVisible()
+
+    await maybeSaveScreenshot(page, '03-whatsapp-hub-scheduled-queue.png')
+    await health.assertHealthy('/whatsapp')
+  })
+
+  test('5. Tab 4 (AI Auto-Responder & FAQs): saves AI responder settings, adds FAQ entry, and tests live reply', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const health = trackPageHealth(page)
+    await ensureSessionOrJudgeSandbox(page)
+
+    const res = await page.goto('/whatsapp')
+    await dismissTourIfPresent(page)
+    await health.assertHealthy('/whatsapp', res)
+
+    await page.getByRole('button', { name: /ai auto-responder & faqs/i }).click()
+    await expect(
+      page.getByRole('heading', { name: /whatsapp ai auto-responder/i }),
+    ).toBeVisible()
+
+    const enabledCheckbox = page.getByRole('checkbox', { name: /enabled/i })
+    if (!(await enabledCheckbox.isChecked())) {
+      await enabledCheckbox.check()
+    }
+
+    await page.getByPlaceholder(/assistant display name/i).fill('OutreachAI Revenue Concierge')
+    await page
+      .getByPlaceholder(/instructions \(e\.g\. qualify inbound leads/i)
+      .fill(
+        'Qualify inbound B2B prospects, answer outcome-pricing questions concisely, and share our 20-min discovery booking link.',
+      )
+
+    await page.getByRole('button', { name: /save ai responder settings/i }).click()
+    await expect(page.getByText(/saved whatsapp ai auto-responder/i)).toBeVisible({
+      timeout: 15_000,
+    })
+
+    // Add FAQ Knowledge Base entry
+    const faqQuestion = 'How does outcome-based pricing work?'
+    const faqAnswer =
+      'You pay strictly for verified results: $0.05 researched lead, $1.50 contact unlock, $2.00 positive reply, and $25.00 verified calendar meeting.'
+    await page.getByPlaceholder(/question \(e\.g\. do you support/i).fill(faqQuestion)
+    await page.getByPlaceholder(/approved answer/i).fill(faqAnswer)
+    await page.getByRole('button', { name: /\+ add faq/i }).click()
+
+    await expect(page.getByText(`Q: ${faqQuestion}`).first()).toBeVisible({ timeout: 15_000 })
+
+    // Test AI Reply Live against the FAQ knowledge base
+    const testPromptInput = page.locator('input[type="text"]').nth(1)
+    await testPromptInput.fill(faqQuestion)
+    await page.getByRole('button', { name: /^test$/i }).click()
+
+    await expect(page.getByText(/\$25\.00|outcome|verified|concierge/i).first()).toBeVisible({
+      timeout: 15_000,
+    })
+
+    await maybeSaveScreenshot(page, '04-whatsapp-hub-ai-responder-and-faqs.png')
+    await health.assertHealthy('/whatsapp')
+  })
+
+  test('6. Tab 5 (Labels, Tickets & Webhooks): creates chat label, escalation ticket, and HMAC-signed webhook', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const health = trackPageHealth(page)
+    await ensureSessionOrJudgeSandbox(page)
+
+    const res = await page.goto('/whatsapp')
+    await dismissTourIfPresent(page)
+    await health.assertHealthy('/whatsapp', res)
+
+    await page.getByRole('button', { name: /labels, tickets & webhooks/i }).click()
+    await expect(page.getByText(/chat labels/i)).toBeVisible()
+
+    // 1. Add Chat Label
+    await page.getByPlaceholder(/vip, hot lead/i).fill('VIP Buying Committee')
+    await page.getByRole('button', { name: /^add$/i }).first().click()
+    await expect(page.getByText('VIP Buying Committee').first()).toBeVisible({ timeout: 15_000 })
+
+    // 2. Create Escalation Ticket
+    await page
+      .getByPlaceholder(/ticket subject/i)
+      .fill('CFO Procurement Security Review — NordPay EU')
+    await page.getByRole('button', { name: /^create$/i }).click()
+    await expect(
+      page.getByText('CFO Procurement Security Review — NordPay EU').first(),
+    ).toBeVisible({ timeout: 15_000 })
+
+    // 3. Register Signed Webhook
+    await page
+      .getByPlaceholder('https://example.com/wa-hook')
+      .fill('https://hooks.outreachai.in/whatsapp/events')
+    await page.getByRole('button', { name: /^add$/i }).nth(1).click()
+    await expect(
+      page.getByText('https://hooks.outreachai.in/whatsapp/events').first(),
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByText(/hmac key:/i)).toBeVisible()
+
+    await maybeSaveScreenshot(page, '05-whatsapp-hub-labels-tickets-webhooks.png')
+    await health.assertHealthy('/whatsapp')
+  })
+
+  test('7. Booked Agent (/booked): unlocks Contact PII Escrow, opens 1-Click Personalized WhatsApp modal & syncs to Unified Inbox (/inbox)', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.addInitScript(() => {
+      ;(window as unknown as { __bookedWaOpens: string[] }).__bookedWaOpens = []
+      window.open = ((url?: string | URL) => {
+        ;(window as unknown as { __bookedWaOpens: string[] }).__bookedWaOpens.push(String(url ?? ''))
+        return null
+      }) as typeof window.open
+    })
+
+    const health = trackPageHealth(page)
+    await ensureSessionOrJudgeSandbox(page)
+
+    const res = await page.goto('/booked')
+    await dismissTourIfPresent(page)
+    await health.assertHealthy('/booked', res)
+
+    await expect(
+      page.getByRole('heading', { name: /booked ai sales agent/i }),
+    ).toBeVisible({ timeout: 20_000 })
+
+    // Wait for prospect runs table to hydrate before checking escrow / WhatsApp buttons
+    await expect(page.getByText(/elena|marcus|priya/i).first()).toBeVisible({ timeout: 20_000 })
+
+    // If prospect contact PII is escrowed, unlock Contact Escrow ($1.50) first so Email + WhatsApp buttons unlock
+    const waRunBtn = page.locator(
+      'button[title*="Send personalized WhatsApp message"]',
+    )
+    if ((await waRunBtn.count()) === 0) {
+      const unlockBtn = page.getByRole('button', { name: /unlock \(\$1\.50\)/i }).first()
+      await expect(unlockBtn).toBeVisible({ timeout: 15_000 })
+      await unlockBtn.click()
+    }
+
+    await expect(waRunBtn.first()).toBeVisible({ timeout: 20_000 })
+    await waRunBtn.first().click()
+
+    // Verify 1-Click Send via WhatsApp Modal opens with pre-filled personalized draft + booking link
+    await expect(
+      page.getByRole('heading', { name: /send personalized whatsapp/i }),
+    ).toBeVisible({ timeout: 15_000 })
+
+    const modalPhoneInput = page.getByPlaceholder('919876543210').last()
+    await modalPhoneInput.fill('6591234567')
+
+    const draftValue = await page.locator('textarea').last().inputValue()
+    expect(draftValue.length).toBeGreaterThan(20)
+
+    await maybeSaveScreenshot(page, '06-booked-whatsapp-outreach-modal.png')
+
+    await page.getByRole('button', { name: /open in whatsapp & sync inbox/i }).click()
+    await expect(page.getByText(/opened whatsapp chat|whatsapp launched/i).first()).toBeVisible({
+      timeout: 15_000,
+    })
+
+    const openedUrls = await page.evaluate(
+      () => (window as unknown as { __bookedWaOpens: string[] }).__bookedWaOpens,
+    )
+    expect(openedUrls.length).toBeGreaterThan(0)
+    expect(openedUrls[0]).toContain('https://wa.me/6591234567?text=')
+
+    // Verify Unified Inbox (/inbox) loads cleanly with synced WhatsApp threads
+    const inboxRes = await page.goto('/inbox')
+    await health.assertHealthy('/inbox', inboxRes)
+    await expect(page.getByRole('heading', { name: /^inbox$/i })).toBeVisible({ timeout: 15_000 })
+  })
+
+  test('8. Mobile viewport (390×844): /whatsapp renders cleanly with zero horizontal overflow', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    const health = trackPageHealth(page)
+    await ensureSessionOrJudgeSandbox(page)
+
+    const res = await page.goto('/whatsapp')
+    await dismissTourIfPresent(page)
+    await health.assertHealthy('/whatsapp', res)
+
+    await expect(
+      page.getByRole('heading', { name: /whatsapp messaging hub/i }),
+    ).toBeVisible({ timeout: 15_000 })
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    )
+    expect(overflow).toBeLessThanOrEqual(4)
+
+    await maybeSaveScreenshot(page, '07-whatsapp-hub-mobile-390x844.png')
+  })
+
+  test('9. Settings (/settings#whatsapp): renders 100% Native Baileys Engine with zero external mfapis/Base URL dependency', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const health = trackPageHealth(page)
+    await ensureSessionOrJudgeSandbox(page)
+
+    const res = await page.goto('/settings#whatsapp')
+    await dismissTourIfPresent(page)
+    await health.assertHealthy('/settings', res)
+
+    const waSection = page.locator('#whatsapp')
+    await expect(waSection).toBeVisible({ timeout: 20_000 })
+    await waSection.scrollIntoViewIfNeeded()
+
+    await expect(waSection.getByText(/native baileys engine · built-in/i)).toBeVisible()
+    await expect(waSection.getByRole('link', { name: /open whatsapp hub/i })).toBeVisible()
+
+    // Strictly verify zero external mfapis / mf-engine Base URL prompts exist
+    const waText = await waSection.innerText()
+    expect(waText.toLowerCase()).not.toContain('mfapis')
+    expect(waText.toLowerCase()).not.toContain('app2.mfapis.club')
+
+    // Verify native "Add phone" works directly on /settings without external API credentials
+    await Promise.all([
+      page.waitForResponse(
+        (r) =>
+          r.url().includes('/api/settings/whatsapp/phone') && r.request().method() === 'POST',
+      ),
+      waSection.getByRole('button', { name: /add phone/i }).click(),
+    ])
+    await expect(waSection.getByRole('button', { name: /^qr$/i }).first()).toBeVisible({
+      timeout: 15_000,
+    })
+
+    await maybeSaveScreenshot(page, '08-settings-native-whatsapp-engine.png')
+    await health.assertHealthy('/settings')
+  })
+})

@@ -394,19 +394,10 @@ async function handleRequest(
       return ok({ success: true })
     }
 
-    // ── Persistence Flags ────────────────────────────────────────────────────
-    if (method === 'POST' && route === '/persistence/flags') {
-      const body = await req.json().catch(() => ({}))
-      if (!body.message_id || !body.flag_type) {
-        return fail('message_id and flag_type required', 400)
-      }
-      const flag = await whatsappService.flagMessage(
-        String(body.message_id),
-        String(body.flag_type),
-        typeof body.notes === 'string' ? body.notes : null,
-        userId,
-      )
-      return ok(flag, 201)
+    // ── Chat Persistence Layer (/api/v2/wa/persistence/*) ───────────────────
+    if (slug[0] === 'persistence') {
+      const { handleWaPersistenceSubroute } = await import('@/lib/whatsapp/persistenceRouter')
+      return await handleWaPersistenceSubroute(req, slug.slice(1), orgId, userId)
     }
 
     // ── Webhooks ─────────────────────────────────────────────────────────────

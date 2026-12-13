@@ -153,56 +153,27 @@ export async function POST(
     )
   }
 
-  // ── WHATSAPP ───────────────────────────────────────────────────────────────
+  // ── WHATSAPP (Native OutreachAI Baileys Engine) ────────────────────────────
   if (conv.channel === 'whatsapp') {
     if (!conv.smsPhone) {
       return NextResponse.json({ error: 'Conversation has no WhatsApp phone number' }, { status: 400 })
     }
 
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { waApiKey: true, waPhone: true, waBaseUrl: true },
+    const { sendWhatsAppSmart } = await import('@/lib/whatsapp')
+    const smart = await sendWhatsAppSmart({
+      userId,
+      toPhone: conv.smsPhone,
+      message: text,
     })
-    const apiKey  = user?.waApiKey  ? (safeDecrypt(user.waApiKey)  ?? null) : null
-    const phone   = user?.waPhone   ?? null
-    const baseUrl = user?.waBaseUrl ?? null
-
-    if (apiKey && phone && baseUrl) {
-      const chatId = `${conv.smsPhone}@s.whatsapp.net`
-      const waRes = await fetch(`${baseUrl}/api/v2/wa/message/send`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${apiKey}`,
-          'x-phone': phone,
+    if (!smart.ok) {
+      return NextResponse.json(
+        {
+          error: 'No live WhatsApp QR phone connected — use WhatsApp Hub (/whatsapp) to scan QR or send via WhatsApp Web.',
+          waMeUrl: smart.waMeUrl,
+          fallbackMode: 'wa_me',
         },
-        body: JSON.stringify({ chat_id: chatId, message: text }),
-      })
-
-      if (!waRes.ok) {
-        const err = await waRes.json().catch(() => ({}))
-        return NextResponse.json(
-          { error: err?.message ?? `WhatsApp gateway error (${waRes.status})` },
-          { status: 502 }
-        )
-      }
-    } else {
-      const { sendWhatsAppSmart } = await import('@/lib/whatsapp')
-      const smart = await sendWhatsAppSmart({
-        userId,
-        toPhone: conv.smsPhone,
-        message: text,
-      })
-      if (!smart.ok) {
-        return NextResponse.json(
-          {
-            error: 'No live WhatsApp QR phone connected — use WhatsApp Hub (/whatsapp) to scan QR or send via WhatsApp Web.',
-            waMeUrl: smart.waMeUrl,
-            fallbackMode: 'wa_me',
-          },
-          { status: 400 },
-        )
-      }
+        { status: 400 },
+      )
     }
 
     const message = await prisma.message.create({

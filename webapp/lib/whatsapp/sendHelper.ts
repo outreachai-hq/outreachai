@@ -1,6 +1,5 @@
 import crypto from 'crypto'
 import { prisma } from '@/lib/prisma'
-import { safeDecrypt } from '@/lib/encryption'
 import { ensureUserWaOrg } from './whatsappService'
 import { persistWaMessageRecord, sessionService } from './sessionService'
 
@@ -19,7 +18,7 @@ export function buildWaMeUrl(phoneDigits: string, message: string): string {
 export type SmartWhatsAppResult =
   | {
       ok: true
-      mode: 'baileys_embedded' | 'external_gateway'
+      mode: 'baileys_embedded'
       messageId: string
       chatId: string
       cleanPhone: string
@@ -34,10 +33,10 @@ export type SmartWhatsAppResult =
     }
 
 /**
- * Sends a WhatsApp message via:
- * 1. User's external `waBaseUrl` gateway (`mf-engine-v2` / remote Docker worker) if configured, OR
- * 2. Built-in embedded Baileys socket (`sessionService`) if a phone is `CONNECTED` in-process, OR
- * 3. Seamless `https://wa.me/<digits>?text=...` Quick-Send fallback on stateless serverless (Vercel).
+ * Sends a WhatsApp message 100% natively inside OutreachAI:
+ * 1. Built-in embedded Baileys socket (`sessionService`) if a phone is `CONNECTED` in-process, OR
+ * 2. Seamless `https://wa.me/<digits>?text=...` Quick-Send fallback on stateless serverless (Vercel).
+ * Zero external mf-engine / third-party gateway API calls.
  */
 export async function sendWhatsAppSmart(opts: {
   userId: string
@@ -54,71 +53,13 @@ export async function sendWhatsAppSmart(opts: {
   const [user, org] = await Promise.all([
     prisma.user.findUnique({
       where: { id: opts.userId },
-      select: { waApiKey: true, waPhone: true, waBaseUrl: true },
+      select: { waPhone: true },
     }),
     ensureUserWaOrg(opts.userId),
   ])
 
-  const externalBaseUrl = user?.waBaseUrl?.trim().replace(/\/$/, '') || null
-  const apiKey = (user?.waApiKey ? safeDecrypt(user.waApiKey) : null) || org.apiKey
   const configuredPhone = user?.waPhone?.trim() || null
 
-  // 1. Try external gateway (`mf-engine-v2` or Docker worker) when `waBaseUrl` is explicitly set
-  if (externalBaseUrl && apiKey) {
-    try {
-      const endpoint = opts.quotedMsgId
-        ? `${externalBaseUrl}/api/v2/wa/message/reply`
-        : `${externalBaseUrl}/api/v2/wa/message/send`
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-          ...(configuredPhone ? { 'x-phone': configuredPhone } : {}),
-        },
-        body: JSON.stringify({
-          chat_id: chatId,
-          message: opts.message,
-          ...(opts.quotedMsgId ? { quoted_message_id: opts.quotedMsgId } : {}),
-        }),
-        signal: AbortSignal.timeout(12_000),
-      })
-      if (res.ok) {
-        const json = await res.json().catch(() => ({}))
-        const messageId =
-          json?.data?.message_id || json?.message_id || `ext_${crypto.randomUUID()}`
-        await persistWaMessageRecord({
-          unique_id: messageId,
-          message_id: messageId,
-          chat_id: chatId,
-          org_id: org.id,
-          org_phone: configuredPhone || 'gateway',
-          sender_phone: `${configuredPhone || 'me'}@s.whatsapp.net`,
-          sender_name: null,
-          body: opts.message,
-          message_type: 'chat',
-          duration: null,
-          timestamp: new Date().toISOString(),
-          media_path: null,
-          is_deleted: false,
-          from_me: true,
-          fromMe: true,
-          ack: 1,
-        })
-        return {
-          ok: true,
-          mode: 'external_gateway',
-          messageId,
-          chatId,
-          cleanPhone,
-        }
-      }
-    } catch {
-      // Fall through to embedded Baileys or wa.me fallback
-    }
-  }
-
-  // 2. Try built-in embedded Baileys socket in-process
   try {
     const res = opts.quotedMsgId
       ? await sessionService.sendReply(

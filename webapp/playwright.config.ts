@@ -16,7 +16,12 @@ export default defineConfig({
     screenshot:    'only-on-failure',
     navigationTimeout: isProd ? 20_000 : 30_000,
     ...(process.env.PLAYWRIGHT_EXECUTABLE_PATH
-      ? { launchOptions: { executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH } }
+      ? {
+          launchOptions: {
+            executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH,
+            args: ['--no-sandbox', '--disable-setuid-sandbox'],
+          },
+        }
       : {}),
   },
 
@@ -26,7 +31,10 @@ export default defineConfig({
       use: {
         ...devices['Desktop Chrome'],
         launchOptions: process.env.PLAYWRIGHT_CHROME_PATH
-          ? { executablePath: process.env.PLAYWRIGHT_CHROME_PATH }
+          ? {
+              executablePath: process.env.PLAYWRIGHT_CHROME_PATH,
+              args: ['--no-sandbox', '--disable-setuid-sandbox'],
+            }
           : undefined,
       },
     },

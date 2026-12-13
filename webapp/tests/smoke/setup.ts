@@ -420,13 +420,40 @@ vi.mock('@/lib/prisma', () => ({
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),
     },
     wa_message_delivery: {
+      findMany: vi.fn().mockResolvedValue([]),
       upsert: vi.fn().mockResolvedValue({}),
     },
     wa_message_reaction: {
+      findMany: vi.fn().mockResolvedValue([]),
       upsert: vi.fn().mockResolvedValue({}),
+      delete: vi.fn().mockResolvedValue({}),
+    },
+    wa_message_attachment: {
+      findMany: vi.fn().mockResolvedValue([]),
+      create: vi.fn().mockResolvedValue({ id: 'att_1' }),
+      update: vi.fn().mockResolvedValue({}),
     },
     wa_message_flag: {
+      findMany: vi.fn().mockResolvedValue([]),
       create: vi.fn().mockResolvedValue({ id: 'flag_1' }),
+      update: vi.fn().mockResolvedValue({ id: 'flag_1', isResolved: true }),
+    },
+    wa_chat_member: {
+      findMany: vi.fn().mockResolvedValue([]),
+      upsert: vi.fn().mockResolvedValue({ id: 'mem_1' }),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+    },
+    wa_chat_metadata: {
+      findUnique: vi.fn().mockResolvedValue(null),
+      upsert: vi.fn().mockResolvedValue({ id: 'meta_1' }),
+    },
+    wa_message_payload: {
+      findUnique: vi.fn().mockResolvedValue(null),
+      upsert: vi.fn().mockResolvedValue({ id: 'mpay_1' }),
+    },
+    wa_chat_payload: {
+      findUnique: vi.fn().mockResolvedValue(null),
+      upsert: vi.fn().mockResolvedValue({ id: 'cpay_1' }),
     },
     wa_contact: {
       findUnique: vi.fn().mockResolvedValue(null),
@@ -453,7 +480,9 @@ vi.mock('@/lib/prisma', () => ({
       deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
     },
     wa_webhook_retry: {
+      findMany: vi.fn().mockResolvedValue([]),
       create: vi.fn().mockResolvedValue({}),
+      update: vi.fn().mockResolvedValue({}),
     },
     wa_ticket: {
       findFirst: vi.fn().mockResolvedValue(null),
