@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useSession } from 'next-auth/react'
-import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import {
   Activity,
@@ -38,6 +37,7 @@ type OutcomeType = 'lead_researched' | 'positive_reply' | 'meeting_verified'
 interface DemoSnapshot {
   stripeConfigured: boolean
   stripeTestMode: boolean
+  publicSandboxActive?: boolean
   stripePublishableKey: string | null
   stripePublishableKeyConfigured: boolean
   availableEntitlements: Array<{
@@ -220,7 +220,6 @@ const STRIPE_18_APIS = [
 
 export default function StripeDemoHubPage() {
   const { status: authStatus } = useSession()
-  const router = useRouter()
 
   const [data, setData] = useState<DemoSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
@@ -272,7 +271,9 @@ export default function StripeDemoHubPage() {
   const refresh = useCallback(async (silent = false) => {
     if (!silent) setLoading(true)
     try {
-      const { res, latencyMs } = await timedFetch('/api/stripe/demo', { cache: 'no-store' })
+      const { res, latencyMs } = await timedFetch('/api/stripe/demo?publicDemo=1', {
+        cache: 'no-store',
+      })
       if (!res.ok) return
       const json = (await res.json()) as DemoSnapshot
       setData(json)
@@ -296,14 +297,10 @@ export default function StripeDemoHubPage() {
   }, [pushLog])
 
   useEffect(() => {
-    if (authStatus === 'unauthenticated') {
-      router.replace('/login')
-      return
-    }
-    if (authStatus === 'authenticated') {
+    if (authStatus !== 'loading') {
       void refresh(false)
     }
-  }, [authStatus, router, refresh])
+  }, [authStatus, refresh])
 
   const callDemoAction = useCallback(
     async (
@@ -316,7 +313,7 @@ export default function StripeDemoHubPage() {
         const { res, latencyMs } = await timedFetch('/api/stripe/demo', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
+          body: JSON.stringify({ publicDemo: true, ...payload }),
         })
         const json = (await res.json()) as Record<string, unknown>
         if (!res.ok || json.error) {
@@ -390,6 +387,7 @@ export default function StripeDemoHubPage() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            publicDemo: true,
             mode: opts.mode,
             amountCents: opts.amountCents,
             currency: opts.currency,
@@ -444,7 +442,11 @@ export default function StripeDemoHubPage() {
         const { res, latencyMs } = await timedFetch('/api/stripe/portal', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ returnPath: '/stripe-demo', ...(flow ? { flow } : {}) }),
+          body: JSON.stringify({
+            publicDemo: true,
+            returnPath: '/stripe-demo',
+            ...(flow ? { flow } : {}),
+          }),
         })
         const json = (await res.json()) as { url?: string; error?: string }
         if (!res.ok || !json.url) {
@@ -482,6 +484,7 @@ export default function StripeDemoHubPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          publicDemo: true,
           title: dealTitle,
           amountCents: Math.max(100, Math.round(dealAmountUsd * 100)),
           currency: dealCurrency,
@@ -535,6 +538,7 @@ export default function StripeDemoHubPage() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            publicDemo: true,
             outcomeId,
             reason: 'Prospect no-show disputed on Live Demo Hub',
           }),
@@ -577,6 +581,7 @@ export default function StripeDemoHubPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          publicDemo: true,
           leadsCount: 450,
           repliesCount: 12,
           meetingsCount: 3,
@@ -722,8 +727,6 @@ export default function StripeDemoHubPage() {
     setGuidedStep(null)
   }
 
-  if (authStatus === 'unauthenticated') return null
-
   const walletCents = data?.user?.creditBalanceCents ?? 0
   const stripeGrantCents = data?.inspector?.creditSummary?.stripeAvailableCents ?? walletCents
   const activeEnts = data?.user?.activeEntitlements ?? []
@@ -745,8 +748,13 @@ export default function StripeDemoHubPage() {
                   18 Live Stripe APIs · Zero Mocks
                 </span>
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-white/10 text-indigo-200 border border-white/15">
-                  {data?.stripeTestMode ? 'Stripe Test Sandbox Active' : 'Stripe Connected'}
+                  {data?.stripeTestMode ? 'Stripe Test Sandbox Active' : 'Interactive Judge Sandbox'}
                 </span>
+                {(data?.publicSandboxActive || authStatus === 'unauthenticated') && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/20 text-amber-200 border border-amber-400/30">
+                    Public Judge Access · No Login Needed
+                  </span>
+                )}
                 {data?.user?.stripeCustomerId && (
                   <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-black/30 text-slate-300 border border-white/10">
                     {data.user.stripeCustomerId}

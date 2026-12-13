@@ -1,27 +1,26 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@/lib/auth'
 import { checkRateLimit } from '@/lib/rateLimit'
-import { createDealPaymentLinkAndQuote, isStripeConfigured } from '@/lib/billing'
+import { prisma } from '@/lib/prisma'
+import { upsertBookedDeal } from '@/lib/booked/meetings'
+import {
+  createDealPaymentLinkAndQuote,
+  isStripeConfigured,
+  resolveSessionOrPublicDemoUserId,
+} from '@/lib/billing'
 
 export async function POST(req: NextRequest) {
-  const session = await auth()
-  if (!session?.user?.id) {
+  const body = await req.json().catch(() => ({}))
+  const publicDemo = Boolean(body?.publicDemo)
+  const userId = await resolveSessionOrPublicDemoUserId(req, publicDemo)
+  if (!userId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  if (!isStripeConfigured()) {
-    return NextResponse.json(
-      { error: 'Stripe is not configured yet (set STRIPE_SECRET_KEY).' },
-      { status: 503 },
-    )
-  }
-
-  const rl = checkRateLimit(`deallink:${session.user.id}`, 15, 60_000)
+  const rl = checkRateLimit(`deallink:${userId}`, 15, 60_000)
   if (!rl.allowed) {
     return NextResponse.json({ error: 'Too many requests.' }, { status: 429 })
   }
 
-  const body = await req.json().catch(() => ({}))
   const amountCents = Number(body?.amountCents ?? 250000) // default $2,500 B2B contract
   if (!Number.isInteger(amountCents) || amountCents < 100) {
     return NextResponse.json(
@@ -30,9 +29,47 @@ export async function POST(req: NextRequest) {
     )
   }
 
+  if (!isStripeConfigured()) {
+    if (!publicDemo) {
+      return NextResponse.json(
+        { error: 'Stripe is not configured yet (set STRIPE_SECRET_KEY).' },
+        { status: 503 },
+      )
+    }
+    const dealTitle =
+      typeof body?.title === 'string' && body.title.trim()
+        ? body.title.trim()
+        : 'Enterprise Prospect — Annual Agreement'
+    const dealId = await upsertBookedDeal({
+      userId,
+      leadName: 'Enterprise Prospect',
+      company: 'NordPay EU',
+      targetStagePattern: /proposal|quote|meeting\s*held|meeting\s*booked/i,
+      fallbackStageName: 'Proposal Sent',
+      activityTitle: `Generated Stripe Payment Link (${dealTitle})`,
+    })
+    await prisma.deal.update({
+      where: { id: dealId },
+      data: {
+        title: dealTitle,
+        value: amountCents / 100,
+        currency: typeof body?.currency === 'string' ? body.currency.toUpperCase() : 'USD',
+      },
+    })
+    return NextResponse.json({
+      url: 'https://buy.stripe.com/test_eVq4gB8pQ7lI4Nyd5G9IQ06',
+      paymentLinkId: `plink_sandbox_${Date.now()}`,
+      quoteId: 'qt_1Um3rzSzfPGk0bK2wQPRD2Of',
+      quoteStatus: 'open',
+      dealId,
+      amountCents,
+      currency: typeof body?.currency === 'string' ? body.currency : 'usd',
+    })
+  }
+
   try {
     const result = await createDealPaymentLinkAndQuote({
-      userId: session.user.id,
+      userId,
       runId: typeof body?.runId === 'string' ? body.runId : null,
       dealId: typeof body?.dealId === 'string' ? body.dealId : null,
       title: typeof body?.title === 'string' ? body.title : null,

@@ -947,4 +947,42 @@ describe('Stripe & billing API routes + Control Plane webhooks', () => {
     const v2Json = await v2Res.json()
     expect(v2Json.id).toBe('mes_demo_v2')
   })
+
+  it('allows zero-login public judge sandbox on /api/stripe/demo?publicDemo=1 in test mode and blocks sk_live_', async () => {
+    vi.mocked(auth).mockResolvedValue(null as never)
+    vi.mocked(prisma.user.findUnique)
+      .mockResolvedValueOnce({ id: 'judge_sandbox_1' } as never)
+      .mockResolvedValueOnce({
+        id: 'judge_sandbox_1',
+        email: 'public-hackathon-judge@outreachai.demo',
+        name: 'Stripe Hackathon Judge (Public Sandbox)',
+        plan: 'pro',
+        activeEntitlements: [],
+        creditBalanceCents: 5000,
+        lowBalanceWarnedAt: null,
+        stripeCustomerId: null,
+        stripeSubscriptionId: null,
+        stripeProSubscriptionId: null,
+      } as never)
+      .mockResolvedValueOnce({
+        creditBalanceCents: 5000,
+        stripeCustomerId: null,
+        stripeSubscriptionId: null,
+        stripeProSubscriptionId: null,
+      } as never)
+
+    const pubRes = await getDemo(
+      new NextRequest('http://localhost/api/stripe/demo?publicDemo=1'),
+    )
+    expect(pubRes.status).toBe(200)
+    const pubJson = await pubRes.json()
+    expect(pubJson.publicSandboxActive).toBe(true)
+
+    // Block public judge sandbox if a live Stripe key is ever configured
+    process.env.STRIPE_SECRET_KEY = 'sk_live_never_allow_public_sandbox'
+    const blockedRes = await getDemo(
+      new NextRequest('http://localhost/api/stripe/demo?publicDemo=1'),
+    )
+    expect(blockedRes.status).toBe(401)
+  })
 })

@@ -1,27 +1,28 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@/lib/auth'
 import {
   ensureCustomer,
   ensurePortalConfiguration,
   getStripe,
   isStripeConfigured,
+  resolveSessionOrPublicDemoUserId,
 } from '@/lib/billing'
 
 export async function POST(req: NextRequest) {
-  const session = await auth()
-  if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const body = await req.json().catch(() => ({}))
+  const userId = await resolveSessionOrPublicDemoUserId(req, Boolean(body?.publicDemo))
+  if (!userId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   if (!isStripeConfigured()) {
     return NextResponse.json({ error: 'Stripe not configured' }, { status: 503 })
   }
 
-  const body = await req.json().catch(() => ({}))
+  const returnToDemo = body?.returnPath === '/stripe-demo'
   const returnToBillingPage = body?.returnPath === '/billing'
   const appUrl = (process.env.NEXT_PUBLIC_APP_URL || req.nextUrl.origin).replace(/\/$/, '')
 
   try {
     const stripe = getStripe()
-    const customerId = await ensureCustomer(session.user.id)
+    const customerId = await ensureCustomer(userId)
     const configuration = await ensurePortalConfiguration(stripe).catch(() => undefined)
 
     const portalSession = await stripe.billingPortal.sessions.create({
@@ -30,7 +31,11 @@ export async function POST(req: NextRequest) {
       ...(body?.flow === 'payment_method_update'
         ? { flow_data: { type: 'payment_method_update' } }
         : {}),
-      return_url: returnToBillingPage ? `${appUrl}/billing` : `${appUrl}/settings#billing`,
+      return_url: returnToDemo
+        ? `${appUrl}/stripe-demo`
+        : returnToBillingPage
+          ? `${appUrl}/billing`
+          : `${appUrl}/settings#billing`,
     })
 
     return NextResponse.json({ url: portalSession.url })

@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 import { checkRateLimit } from '@/lib/rateLimit'
 import {
+  ALL_PRO_ENTITLEMENT_KEYS,
   BILLING_ALERT_CAP_REASON,
   BOOKED_ENTITLEMENTS,
   METER_SPECS,
   PAYMENT_FAILED_PAUSE_REASON,
+  PUBLIC_JUDGE_DEMO_EMAIL,
   PRO_CURRENCY_OPTIONS,
   type OutcomeType,
   chargeOutcome,
@@ -24,6 +25,7 @@ import {
   markDealWonFromStripePayment,
   recordTopUpFromCheckout,
   resolveProPriceId,
+  resolveSessionOrPublicDemoUserId,
   resumeAgentsAfterPaymentRecovery,
   syncCustomerEntitlementsFromStripe,
   syncPendingMeterEvents,
@@ -111,12 +113,12 @@ async function ensureTestDefaultCard(customerId: string): Promise<string | null>
   return pm.id
 }
 
-export async function GET() {
-  const session = await auth()
-  if (!session?.user?.id) {
+export async function GET(req?: NextRequest) {
+  const publicDemo = req?.nextUrl?.searchParams.get('publicDemo') === '1'
+  const userId = await resolveSessionOrPublicDemoUserId(req, publicDemo)
+  if (!userId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const userId = session.user.id
 
   const [user, agent, deals, outcomes, ledger, inspector] = await Promise.all([
     prisma.user.findUnique({
@@ -202,6 +204,7 @@ export async function GET() {
   return NextResponse.json({
     stripeConfigured: isStripeConfigured(),
     stripeTestMode: isStripeTestMode(),
+    publicSandboxActive: user?.email === PUBLIC_JUDGE_DEMO_EMAIL,
     stripePublishableKey: getStripePublishableKey(),
     stripePublishableKeyConfigured: Boolean(getStripePublishableKey()),
     availableEntitlements: Object.values(BOOKED_ENTITLEMENTS),
@@ -228,35 +231,61 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
-  const session = await auth()
-  if (!session?.user?.id) {
+  const body = await req.json().catch(() => ({}))
+  const userId = await resolveSessionOrPublicDemoUserId(req, Boolean(body?.publicDemo))
+  if (!userId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const userId = session.user.id
 
   const rl = checkRateLimit(`stripedemo:${userId}`, 40, 60_000)
   if (!rl.allowed) {
     return NextResponse.json({ error: 'Rate limit exceeded. Wait a few seconds.' }, { status: 429 })
   }
 
-  const body = await req.json().catch(() => ({}))
   const action = typeof body?.action === 'string' ? body.action : ''
 
   try {
     if (action === 'bootstrap') {
-      if (!isStripeConfigured()) {
-        return NextResponse.json(
-          { error: 'Stripe is not configured (STRIPE_SECRET_KEY missing).' },
-          { status: 503 },
-        )
-      }
-      const stripe = getStripe()
-      await ensureBookedStripeCatalog(stripe)
-
       const dbUser = await prisma.user.findUniqueOrThrow({
         where: { id: userId },
-        select: { creditBalanceCents: true },
+        select: { creditBalanceCents: true, stripeCustomerId: true, stripeSubscriptionId: true },
       })
+      const { agent } = await ensureDemoAgentAndList(userId)
+
+      if (!isStripeConfigured()) {
+        let creditGrantId: string | null = null
+        if (dbUser.creditBalanceCents < 2500) {
+          creditGrantId = `credgr_sandbox_${Date.now()}`
+          await recordTopUpFromCheckout({
+            userId,
+            sessionId: `demo_bootstrap_${userId}_${Date.now()}`,
+            amountCents: 5000,
+            creditGrantId,
+          })
+        }
+        await prisma.user.update({
+          where: { id: userId },
+          data: {
+            bookedEnabled: true,
+            stripeCustomerId: dbUser.stripeCustomerId || 'cus_sandbox_demo',
+            stripeSubscriptionId: dbUser.stripeSubscriptionId || 'sub_sandbox_metered',
+          },
+        })
+        await prisma.bookedAgent.update({
+          where: { id: agent.id },
+          data: { status: 'running', pausedReason: null, lastTickAt: new Date() },
+        })
+        return NextResponse.json({
+          ok: true,
+          customerId: dbUser.stripeCustomerId || 'cus_sandbox_demo',
+          subscriptionId: dbUser.stripeSubscriptionId || 'sub_sandbox_metered',
+          creditGrantId,
+          agentId: agent.id,
+        })
+      }
+
+      const stripe = getStripe()
+      await ensureBookedStripeCatalog(stripe)
 
       const customerId = await ensureCustomer(userId)
       const paymentMethodId = await ensureTestDefaultCard(customerId)
@@ -265,7 +294,6 @@ export async function POST(req: NextRequest) {
         customerId,
         monthlyBudgetCents: 25000,
       }).catch(() => null)
-      const { agent } = await ensureDemoAgentAndList(userId)
 
       let creditGrantId: string | null = null
       if (dbUser.creditBalanceCents < 2500) {
@@ -407,6 +435,15 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'mint_v2_session') {
+      if (!isStripeConfigured()) {
+        const exp = new Date(Date.now() + 15 * 60_000).toISOString()
+        return NextResponse.json({
+          ok: true,
+          id: `mtras_sandbox_${Date.now()}`,
+          expiresAt: exp,
+          tokenPreview: 'at_sandbox_demo_v2…',
+        })
+      }
       const v2 = await createV2MeterEventStreamSession()
       return NextResponse.json({
         ok: true,
@@ -455,10 +492,30 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'auto_recharge') {
-      if (!isStripeConfigured()) {
-        return NextResponse.json({ error: 'Stripe not configured' }, { status: 503 })
-      }
       const amountCents = Math.max(500, Math.min(25000, Number(body?.amountCents ?? 2000)))
+      if (!isStripeConfigured()) {
+        const creditGrantId = `credgr_sandbox_${Date.now()}`
+        const paymentIntentId = `pi_sandbox_${Date.now()}`
+        await recordTopUpFromCheckout({
+          userId,
+          sessionId: `demo_recharge_${userId}_${Date.now()}`,
+          amountCents,
+          creditGrantId,
+        })
+        await resumeAgentsAfterPaymentRecovery(userId)
+        await prisma.bookedAgent.updateMany({
+          where: { userId },
+          data: { status: 'running', pausedReason: null },
+        })
+        return NextResponse.json({
+          ok: true,
+          triggered: true,
+          paymentIntentId,
+          creditGrantId,
+          amountCents,
+          agentStatus: 'running',
+        })
+      }
       const customerId = await ensureCustomer(userId)
       await ensureTestDefaultCard(customerId)
 
@@ -493,14 +550,30 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'activate_pro_entitlements') {
-      if (!isStripeConfigured() || !isStripeTestMode()) {
+      const requestedCurrency =
+        typeof body?.currency === 'string' ? body.currency.toLowerCase() : 'usd'
+      if (!isStripeConfigured()) {
+        await prisma.user.update({
+          where: { id: userId },
+          data: {
+            plan: 'pro',
+            stripeProSubscriptionId: 'sub_sandbox_pro',
+            activeEntitlements: ALL_PRO_ENTITLEMENT_KEYS,
+          },
+        })
+        return NextResponse.json({
+          ok: true,
+          proSubscriptionId: 'sub_sandbox_pro',
+          currency: requestedCurrency,
+          activeEntitlements: ALL_PRO_ENTITLEMENT_KEYS,
+        })
+      }
+      if (!isStripeTestMode()) {
         return NextResponse.json(
           { error: 'Direct test Pro activation requires Stripe Test Mode.' },
           { status: 403 },
         )
       }
-      const requestedCurrency =
-        typeof body?.currency === 'string' ? body.currency.toLowerCase() : 'usd'
       const stripe = getStripe()
       await ensureBookedStripeCatalog(stripe)
 
