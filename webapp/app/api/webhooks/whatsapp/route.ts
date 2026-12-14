@@ -39,6 +39,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
   }
 
+  const sig = req.headers.get('x-periskope-signature') || req.headers.get('x-hub-signature-256')
+  if (!sig) {
+    return NextResponse.json({ error: 'Missing webhook signature' }, { status: 401 })
+  }
+
   // Support both envelope formats from wa-tracker / mfapis-v2
   // Format A (user-configured webhooks): { event, data, org_id, timestamp }
   // Format B (Rails periskope format):   { provider_name, webhook_event: { event_type, data } }
@@ -81,7 +86,6 @@ export async function POST(req: NextRequest) {
     ).catch(() => null)
     secret = org?.webhookSigningKey || org?.railsWebhookSecret || ''
   }
-  const sig = req.headers.get('x-periskope-signature') || req.headers.get('x-hub-signature-256')
   if (!verifySignature(rawBody, secret, sig)) {
     return NextResponse.json({ error: 'Invalid signature' }, { status: 401 })
   }

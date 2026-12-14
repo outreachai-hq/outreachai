@@ -342,9 +342,25 @@ async function handleRequest(
       const phones = await sessionService.getAllPhonesMerged(orgId)
       return ok(phones)
     }
-    if (method === 'POST' && route === '/phones/create') {
+    if (method === 'POST' && (route === '/phones/create' || route === '/v1/phones')) {
+      const body = await req.json().catch(() => ({}))
       const phone = await sessionService.createPhone(orgId)
+      if (typeof body?.label === 'string' && body.label.trim()) {
+        return ok({ ...phone, phone_label: body.label.trim() }, 201, 'Resource created successfully')
+      }
       return ok(phone, 201, 'Resource created successfully')
+    }
+    if (
+      method === 'DELETE' &&
+      slug[0] === 'v1' &&
+      slug[1] === 'phones' &&
+      slug[2] &&
+      slug.length === 3
+    ) {
+      const phoneId = decodeURIComponent(slug[2])
+      const deleted = await sessionService.deletePhone(phoneId, orgId)
+      if (!deleted) return fail('Phone not found', 404)
+      return ok({ success: true })
     }
     if (method === 'GET' && route === '/phones') {
       const phone = getPhoneParam(req)

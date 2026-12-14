@@ -543,10 +543,22 @@ test.describe('WhatsApp Messaging Hub & Booked WhatsApp Outreach (/whatsapp & /b
       page.getByRole('heading', { name: /launch anti-ban whatsapp broadcast/i }),
     ).toBeVisible()
 
-    // Click /intro quick-reply chip to populate merge-variable template
+    // Populate sample recipients CSV and /intro quick-reply chip
+    await page
+      .getByPlaceholder(/919876543210, Elena/i)
+      .fill('919876543210, Elena, NordPay EU\n6591234567, Marcus, CloudLedger SG')
     await page.getByRole('button', { name: '/intro' }).click()
 
-    await page.getByRole('button', { name: /queue anti-ban broadcast/i }).click()
+    const [createBcastRes] = await Promise.all([
+      page.waitForResponse(
+        (r) =>
+          r.url().includes('/api/v2/wa/api/broadcasts') && r.request().method() === 'POST',
+      ),
+      page.getByRole('button', { name: /queue anti-ban broadcast/i }).click(),
+    ])
+    const createdBcastJson = await createBcastRes.json().catch(() => ({}))
+    const createdBcastId = createdBcastJson?.data?.id || createdBcastJson?.broadcast?.id
+
     await expect(page.getByText(/whatsapp broadcast queued/i)).toBeVisible({ timeout: 15_000 })
     await expect(page.getByText(/q1 decision-maker whatsapp drip/i).first()).toBeVisible()
 
@@ -563,6 +575,10 @@ test.describe('WhatsApp Messaging Hub & Booked WhatsApp Outreach (/whatsapp & /b
     )
     expect(opened.length).toBeGreaterThan(0)
     expect(opened[0]).toContain('https://wa.me/')
+
+    if (createdBcastId) {
+      await page.request.delete(`/api/v2/wa/api/broadcasts/${createdBcastId}`).catch(() => {})
+    }
     await health.assertHealthy('/whatsapp')
   })
 
@@ -622,11 +638,11 @@ test.describe('WhatsApp Messaging Hub & Booked WhatsApp Outreach (/whatsapp & /b
     // Pick first available future date button in the calendar grid
     const enabledDayBtns = page.locator('.grid.grid-cols-7 button:not([disabled])')
     const dayCount = await enabledDayBtns.count()
+    const slotBtns = page.getByRole('button', { name: /\b(AM|PM)\b/ })
     let pickedSlot = false
     for (let i = 0; i < dayCount && !pickedSlot; i++) {
       await enabledDayBtns.nth(i).click()
       await page.waitForTimeout(400)
-      const slotBtns = page.locator('.grid.grid-cols-3 button')
       if ((await slotBtns.count()) > 0) {
         await slotBtns.first().click()
         pickedSlot = true
@@ -635,11 +651,10 @@ test.describe('WhatsApp Messaging Hub & Booked WhatsApp Outreach (/whatsapp & /b
 
     if (!pickedSlot) {
       // Advance to next month if current month has no remaining weekdays
-      await page.locator('button').nth(1).click()
-      await page.waitForTimeout(300)
+      await page.getByRole('button', { name: /next month/i }).click()
+      await page.waitForTimeout(400)
       const nextMonthDays = page.locator('.grid.grid-cols-7 button:not([disabled])')
       await nextMonthDays.first().click()
-      const slotBtns = page.locator('.grid.grid-cols-3 button')
       await expect(slotBtns.first()).toBeVisible({ timeout: 10_000 })
       await slotBtns.first().click()
     }
@@ -651,7 +666,11 @@ test.describe('WhatsApp Messaging Hub & Booked WhatsApp Outreach (/whatsapp & /b
 
     await page.getByPlaceholder(/akhilesh chauhan/i).fill('Ananya Sharma')
     await page.getByPlaceholder('you@example.com').fill(`ananya.${Date.now()}@finstack.io`)
-    await page.getByRole('button', { name: /confirm booking/i }).click()
+    const [bookRes] = await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/book') && r.request().method() === 'POST'),
+      page.getByRole('button', { name: /confirm booking/i }).click(),
+    ])
+    const bookJson = await bookRes.json().catch(() => ({}))
 
     await expect(page.getByText(/you're booked/i)).toBeVisible({ timeout: 15_000 })
     await expect(
@@ -659,6 +678,13 @@ test.describe('WhatsApp Messaging Hub & Booked WhatsApp Outreach (/whatsapp & /b
     ).toBeVisible()
 
     await maybeSaveScreenshot(page, '11-meet-booking-whatsapp-reminders.png')
+
+    // Clean up test booking so repeat runs never exhaust slots or leave pending reminders
+    if (bookJson?.booking?.cancelToken) {
+      await request
+        .post(`/api/meetings/cancel?token=${encodeURIComponent(bookJson.booking.cancelToken)}`)
+        .catch(() => {})
+    }
     await health.assertHealthy(`/meet/${slug}`)
   })
 
@@ -914,39 +940,46 @@ test.describe('WhatsApp Messaging Hub & Booked WhatsApp Outreach (/whatsapp & /b
     }
 
     // 6. Multi-tenant chat isolation: both demo@booked.agent and akhilesh@demo.com can message the same phone and each sees their own wa_chat
-    const sharedPhone = '14155550176'
+    const sharedPhone = `14155${String(Date.now()).slice(-6)}`
     await pageDemo.request.post('/api/v2/wa/record-manual-send', {
       data: { toPhone: sharedPhone, message: '[E2E-ISO] Demo tenant message' },
     })
 
     const ctxAkh = await browser.newContext({ viewport: { width: 1440, height: 900 } })
     const pageAkh = await ctxAkh.newPage()
-    await pageAkh.goto('/login')
-    await pageAkh.locator('#email').fill('akhilesh@demo.com')
-    await pageAkh.locator('#password').fill('password123')
-    await pageAkh.getByRole('button', { name: /sign in/i }).click()
-    await expect(pageAkh).toHaveURL(/\/dashboard/, { timeout: 20_000 })
+    try {
+      await pageAkh.goto('/login')
+      await pageAkh.locator('#email').fill('akhilesh@demo.com')
+      await pageAkh.locator('#password').fill('password123')
+      await pageAkh.getByRole('button', { name: /sign in/i }).click()
+      await expect(pageAkh).toHaveURL(/\/dashboard/, { timeout: 20_000 })
 
-    // Before Akhilesh sends to sharedPhone, persistence read for sharedPhone must return 404 (no cross-tenant leak!)
-    const crossRead = await pageAkh.request.get(
-      `/api/v2/wa/persistence/chats/${sharedPhone}%40s.whatsapp.net/messages`,
-    )
-    expect(crossRead.status()).toBe(404)
+      // Before Akhilesh sends to sharedPhone, persistence read for sharedPhone must return 404 (no cross-tenant leak!)
+      const crossRead = await pageAkh.request.get(
+        `/api/v2/wa/persistence/chats/${sharedPhone}%40s.whatsapp.net/messages`,
+      )
+      expect(crossRead.status()).toBe(404)
 
-    await pageAkh.request.post('/api/v2/wa/record-manual-send', {
-      data: { toPhone: sharedPhone, message: '[E2E-ISO] Akhilesh tenant message' },
-    })
-    const akhChatsRes = await pageAkh.request.get('/api/v2/wa/api/chats')
-    expect(akhChatsRes.status()).toBe(200)
-    const akhChatsJson = await akhChatsRes.json()
-    const akhChatIds = (akhChatsJson.data || []).map((c: { chat_id: string }) => c.chat_id)
-    expect(akhChatIds).toContain(`${sharedPhone}@s.whatsapp.net`)
-
-    // Clean up temporary test threads on both tenants
-    await pageDemo.request.delete(`/api/v2/wa/api/chats/${sharedPhone}%40s.whatsapp.net`)
-    await pageAkh.request.delete(`/api/v2/wa/api/chats/${sharedPhone}%40s.whatsapp.net`)
-    await ctxDemo.close()
-    await ctxAkh.close()
+      await pageAkh.request.post('/api/v2/wa/record-manual-send', {
+        data: { toPhone: sharedPhone, message: '[E2E-ISO] Akhilesh tenant message' },
+      })
+      const akhChatsRes = await pageAkh.request.get('/api/v2/wa/api/chats')
+      expect(akhChatsRes.status()).toBe(200)
+      const akhChatsJson = await akhChatsRes.json()
+      const rawAkhChats = Array.isArray(akhChatsJson.data)
+        ? akhChatsJson.data
+        : akhChatsJson.data?.chats || akhChatsJson.chats || []
+      const akhChatIds = rawAkhChats.map((c: { chat_id: string }) => c.chat_id)
+      expect(akhChatIds).toContain(`${sharedPhone}@s.whatsapp.net`)
+    } finally {
+      // Clean up temporary test threads on both tenants (including any prior static phone)
+      for (const ph of [sharedPhone, '14155550176']) {
+        await pageDemo.request.delete(`/api/v2/wa/api/chats/${ph}%40s.whatsapp.net`).catch(() => {})
+        await pageAkh.request.delete(`/api/v2/wa/api/chats/${ph}%40s.whatsapp.net`).catch(() => {})
+      }
+      await ctxDemo.close()
+      await ctxAkh.close()
+    }
   })
 
   test('17. Spintax Broadcasts, STOP Opt-Out Suppression, AI FAQ Natural Matcher & Scheduled Queue Actions', async ({
