@@ -12,6 +12,7 @@ import {
   Lightbulb,
   Star,
 } from 'lucide-react'
+import IcpScoringPlayground from '@/components/IcpScoringPlayground'
 import {
   ENGINEERING_POSTS,
   GITHUB_REPO_URL,
@@ -188,6 +189,9 @@ export default async function EngineeringPostPage({
             ))}
           </div>
         </div>
+
+        {/* Interactive Live Engine Playground (when enabled for this post) */}
+        {post.interactiveWidget === 'icp-playground' && <IcpScoringPlayground />}
 
         {/* Sections */}
         {post.sections.map((sec) => (

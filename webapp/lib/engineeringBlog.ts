@@ -43,10 +43,16 @@ export interface EngineeringPost {
   subtitle: string
   publishedAt: string
   readTime: string
-  category: 'Distributed Systems' | 'AI Agents & Billing' | 'Developer Protocols' | 'Database Engineering'
+  category:
+    | 'Distributed Systems'
+    | 'AI Agents & Billing'
+    | 'Developer Protocols'
+    | 'Database Engineering'
+    | 'Search & ICP Ranking'
   tags: string[]
   author: string
   authorRole: string
+  interactiveWidget?: 'icp-playground'
   keyTakeaways: string[]
   sections: EngineeringPostSection[]
   relatedFiles: Array<{ label: string; path: string }>
@@ -301,6 +307,121 @@ export const OPEN_SOURCE_TRACKS: OpenSourceTrack[] = [
 ]
 
 export const ENGINEERING_POSTS: EngineeringPost[] = [
+  {
+    slug: 'how-icp-discovery-and-scoring-works',
+    title:
+      'How Our ICP Engine Works: Query Sharding, Deterministic 100-Point Scoring & Zero-Cost OSINT Enrichment',
+    subtitle:
+      'Inside OutreachAI’s prospect discovery pipeline: breaking neural search 100-result ceilings with city/synonym sharding, scoring candidates in <0.05ms across 7 additive signals, and resolving verified work emails & WhatsApp numbers without paid data brokers.',
+    publishedAt: 'December 14, 2026',
+    readTime: '10 min read',
+    category: 'Search & ICP Ranking',
+    tags: ['ICP Scoring', 'Search Sharding', 'OSINT Enrichment', 'DNS/MX', 'TypeScript'],
+    author: 'OutreachAI Core Engineering',
+    authorRole: 'Search, Ranking & Enrichment Systems',
+    interactiveWidget: 'icp-playground',
+    keyTakeaways: [
+      'Neural web search APIs (like Exa MCP) cap single queries at 100 results with no pagination cursor — so buildQueryShards() fans out across metro cities, executive title synonyms, and company-stage angles while keeping the scoring ICP untouched.',
+      'Instead of burning LLM tokens and 3s/lead latency to guess arbitrary fit numbers, scoreLeadAgainstICP() computes an explainable 7-factor 0–100 score in <0.05ms (Hot >= 70, Warm 40–69, Cold < 40).',
+      'Canonical URL folding (in.linkedin.com -> www.linkedin.com) and UTF-16 lone-surrogate sanitization prevent silent duplicate outreach and PostgreSQL hex-escape crashes.',
+      'Only prospects clearing minScore (default 55) enter the 5-stage freeEnrichment.ts waterfall (LinkedIn -> Website SSRF-safe scrape -> Web OSINT -> DNS MX -> SMTP check).',
+    ],
+    relatedFiles: [
+      { label: 'webapp/lib/linkedinScoring.ts', path: 'webapp/lib/linkedinScoring.ts' },
+      { label: 'webapp/lib/prospectShards.ts', path: 'webapp/lib/prospectShards.ts' },
+      { label: 'webapp/lib/freeEnrichment.ts', path: 'webapp/lib/freeEnrichment.ts' },
+      { label: 'webapp/app/api/booked/preview-icp/route.ts', path: 'webapp/app/api/booked/preview-icp/route.ts' },
+    ],
+    sections: [
+      {
+        heading: '1. Breaking the 100-Result Search Ceiling with Orthogonal Query Sharding',
+        paragraphs: [
+          'When a user configures an Ideal Customer Profile (ICP) — say Target Role: "CTO", Target Region: "India", Keywords: ["AI", "SaaS", "FinTech"] — a single neural search call hits a hard ceiling of 100 results with zero offset or cursor pagination. Running the identical query tomorrow returns the exact same 100 profiles.',
+          'To scale autonomous discovery to hundreds of net-new decision-makers per campaign, webapp/lib/prospectShards.ts expands a single ICP into up to 30 orthogonal search shards ordered by non-overlapping recall: first metro cities inside the region (Bengaluru, Mumbai, Delhi NCR, Hyderabad, Pune…), then executive title synonyms (Chief Technology Officer, VP Engineering, Head of Engineering, Technical Co-founder), and finally stage modifiers (Series A, B2B, SaaS, bootstrapped).',
+          'Crucially, shard hints are appended strictly to the outbound search query — never to the ICPConfig passed into the scorer. A candidate surfaced via the "Bengaluru" or "VP Engineering" shard is still evaluated fairly against the user’s original ICP.',
+        ],
+        diagram: `User ICP: { role: "CTO", region: "India", keywords: ["AI", "SaaS"], minScore: 55 }
+       │
+       ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│ Stage 1: buildQueryShards() Fan-Out (lib/prospectShards.ts)                │
+│  Shard 0: "CTO India AI SaaS" (Base)                                       │
+│  Shard 1..14: + "Bengaluru" | "Mumbai" | "Delhi NCR" | "Hyderabad" ...     │
+│  Shard 15..19: + "Chief Technology Officer" | "VP Engineering" ...         │
+│  Shard 20..25: + "Series A" | "B2B" | "startup"                            │
+└────────────────────────────────────┬───────────────────────────────────────┘
+                                     │ Raw snippets & profile URLs
+                                     ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│ Stage 2: Canonical URL Dedup & UTF-16 Sanitizer                            │
+│  • normalizeProfileUrl(): folds in.linkedin.com -> www.linkedin.com        │
+│  • cleanProspectText(): strips NUL bytes & unpaired UTF-16 surrogates      │
+└────────────────────────────────────┬───────────────────────────────────────┘
+                                     │ Clean LeadProfile
+                                     ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│ Stage 3: Deterministic 7-Factor Scorer (lib/linkedinScoring.ts, <0.05ms)   │
+│  Title(25) + Keywords(20) + Region(15) + Depth(10) + Quality(10)           │
+│  + Connection(10) + Recency(10) = 0..100  ──► Gate: score >= minScore (55) │
+└────────────────────────────────────┬───────────────────────────────────────┘
+                                     │ Qualified Leads Only (Warm / Hot)
+                                     ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│ Stage 4: 5-Stage Zero-Cost OSINT & DNS/MX Enrichment (freeEnrichment.ts)   │
+│  Profile Bio -> Company Site Scrape -> Web OSINT -> DNS MX -> SMTP Verify  │
+└────────────────────────────────────────────────────────────────────────────┘`,
+      },
+      {
+        heading: '2. Why Deterministic 7-Factor Math Beats LLM-Only Lead Scoring',
+        paragraphs: [
+          'A tempting trap in AI agent engineering is piping 500 raw search snippets into an LLM with "Rate this prospect from 0 to 100." In practice, LLM-only scoring adds seconds of latency per prospect, wastes token budget on obvious mismatches, drifts across model snapshots, and produces opaque numbers users cannot debug.',
+          'OutreachAI separates deterministic ranking from generative copywriting. scoreLeadAgainstICP() in webapp/lib/linkedinScoring.ts evaluates seven bounded, additive signals totaling exactly 100 points — reserving LLMs strictly for prospects who already cleared the qualification gate:',
+        ],
+        bullets: [
+          'Title & Seniority Match (0–25 pts): Exact role substring match awards the full 25 points; partial word overlap scales up to 20 points plus a +5 C-level / VP / Founder seniority bonus.',
+          'Keywords Coverage (0–20 pts): Ratio of target ICP keywords found across headline, about bio, search snippet, and skill tags × 20 (neutral 10 pts if no keywords are specified).',
+          'Region & Metro Expansion (0–15 pts): Matches country names, comma-separated multi-regions, and built-in metro alias maps (e.g. "India" automatically credits Bengaluru, Mumbai, Hyderabad, Pune, Delhi NCR; "US" credits SF, NYC, Austin, Seattle, Boston).',
+          'Career Depth / Company Tenure (0–10 pts): 3+ experience entries = 10 pts, 1–2 entries = 7 pts, unknown = neutral 5 pts.',
+          'Profile Completeness (0–10 pts): Headline (+3), About section (+3), Experience list (+2), and Skills (+2).',
+          'Connection Proximity (0–10 pts): 1st-degree (10 pts), 2nd-degree (7 pts), 3rd-degree / cold (3 pts).',
+          'Activity Recency (0–10 pts): Detects current-year activity markers (2026, 2025, "this week", "recently") in snippets for +10 pts vs 5 pts baseline.',
+        ],
+        codeTitle: '7-Factor Additive ICP Scorer (webapp/lib/linkedinScoring.ts)',
+        codeSnippet: `export function scoreLeadAgainstICP(lead: LeadProfile, icp: ICPConfig): ScoringResult {
+  const breakdown = {
+    titleMatch: scoreTitleMatch(lead.headline, icp.targetRole),       // 0..25
+    regionMatch: scoreRegionMatch(lead.location, icp.targetRegion),   // 0..15
+    keywordsMatch: scoreKeywordsMatch(lead, icp.targetKeywords),      // 0..20
+    companySize: scoreCompanySize(lead.experience),                   // 0..10
+    profileQuality: scoreProfileQuality(lead),                        // 0..10
+    connection: scoreConnection(lead.connection),                     // 0..10
+    recency: scoreRecency(lead.snippet),                              // 0..10
+  }
+  const totalScore = Object.values(breakdown).reduce((sum, v) => sum + v, 0)
+  const tier = totalScore >= 70 ? 'hot' : totalScore >= 40 ? 'warm' : 'cold'
+  return { totalScore, breakdown, tier }
+}`,
+      },
+      {
+        heading: '3. Production Edge Cases: Subdomain Dedup & UTF-16 Surrogate Safety',
+        paragraphs: [
+          'Real-world web snippets are messy. LinkedIn serves regional hostnames like in.linkedin.com, uk.linkedin.com, and de.linkedin.com alongside tracking query strings (?trk=public_profile). Without canonicalization, the same CTO gets enrolled twice from two different shards. normalizeProfileUrl() folds all country subdomains to https://www.linkedin.com/in/<slug> before checking PostgreSQL.',
+          'Even subtler: naive string slicing (.slice(0, 240)) on headlines containing emojis splits 4-byte UTF-16 surrogate pairs in half, leaving a lone high surrogate ([\\uD800-\\uDBFF]). PostgreSQL’s JSONB/UTF-8 parser rejects the entire batch INSERT with "unexpected end of hex escape". cleanProspectText() strips NUL bytes and lone surrogates first, then truncates by Unicode code point via Array.from(text).',
+        ],
+      },
+      {
+        heading: '4. Post-ICP Waterfall: Zero-Cost OSINT, SSRF Guards & DNS/MX Verification',
+        paragraphs: [
+          'Once a candidate clears minScore (default 55) in /api/booked/preview-icp or the autonomous Booked runner (lib/booked/runner.ts using PostgreSQL FOR UPDATE SKIP LOCKED), OutreachAI triggers enrichLeadFree() in webapp/lib/freeEnrichment.ts.',
+          'Rather than requiring expensive per-seat data broker keys, enrichLeadFree() cascades through five deterministic stages: (1) public profile bio extraction, (2) SSRF-guarded company website contact/about scraping (isSafePublicUrl blocks RFC1918/loopback/metadata IPs), (3) targeted OSINT search, (4) Cloudflare/Google DNS MX resolution (1.1.1.1 / 8.8.8.8), and (5) role-alias filtering (rejecting noreply@, legal@, sentry.io, and dummy phone numbers like 9876543210) paired with deep-email-validator verification.',
+        ],
+        callout: {
+          title: 'Open-Source Contribution Idea: Hybrid Vector Reranker',
+          body: 'Want to combine our fast 0.05ms lexical scorer with optional pgvector cosine similarity for nuanced role titles (e.g. "Staff Infrastructure Architect" matching "VP Platform")? Jump into webapp/lib/linkedinScoring.ts and open a PR!',
+        },
+      },
+    ],
+  },
   {
     slug: 'serverless-whatsapp-baileys-postgres-command-bus',
     title:

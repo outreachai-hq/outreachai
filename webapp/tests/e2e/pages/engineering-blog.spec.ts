@@ -120,4 +120,51 @@ test.describe('Engineering & Open-Source Architecture Blog (/blog)', () => {
     )
     expect(overflow).toBeLessThanOrEqual(4)
   })
+
+  test('4. ICP Architecture Deep-Dive (/blog/how-icp-discovery-and-scoring-works): live 100-point scoring & query sharding playground', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const pageErrors: string[] = []
+    page.on('pageerror', (e) => pageErrors.push(e.message))
+
+    const res = await page.goto('/blog/how-icp-discovery-and-scoring-works')
+    expect(res?.status()).toBe(200)
+
+    await expect(
+      page.getByRole('heading', { name: /how our icp engine works/i }),
+    ).toBeVisible()
+    await expect(
+      page.getByRole('heading', {
+        name: /interactive icp scoring & query sharding playground/i,
+      }),
+    ).toBeVisible()
+
+    // Default preset is Hot Match (CTO · Bengaluru) -> score >= 70 & HOT tier
+    const scoreEl = page.getByTestId('icp-total-score')
+    const tierEl = page.getByTestId('icp-tier-badge')
+    await expect(tierEl).toContainText(/hot tier/i)
+    const initialScore = Number(await scoreEl.innerText())
+    expect(initialScore).toBeGreaterThanOrEqual(70)
+
+    // Scroll playground into view for crisp screenshot
+    await page
+      .getByRole('heading', {
+        name: /interactive icp scoring & query sharding playground/i,
+      })
+      .scrollIntoViewIfNeeded()
+    await maybeShot(page, '05-icp-engine-live-playground.png')
+
+    // Switch to Cold Mismatch preset -> verify real-time drop below 40 (COLD tier)
+    await page.getByRole('button', { name: /cold mismatch/i }).click()
+    await expect(tierEl).toContainText(/cold tier/i)
+    const coldScore = Number(await scoreEl.innerText())
+    expect(coldScore).toBeLessThan(40)
+
+    // Verify Bengaluru & Mumbai shards appear in the live playground
+    await expect(page.getByText('+ "Bengaluru"', { exact: true })).toBeVisible()
+    await expect(page.getByText('+ "Mumbai"', { exact: true })).toBeVisible()
+
+    expect(pageErrors).toEqual([])
+  })
 })
