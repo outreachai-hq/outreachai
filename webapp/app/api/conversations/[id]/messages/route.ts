@@ -153,44 +153,153 @@ export async function POST(
     )
   }
 
-  // ── WHATSAPP (Native OutreachAI Baileys Engine) ────────────────────────────
+  // ── WHATSAPP (Native OutreachAI Baileys Engine + 1-Click wa.me Handoff) ────
   if (conv.channel === 'whatsapp') {
-    if (!conv.smsPhone) {
-      return NextResponse.json({ error: 'Conversation has no WhatsApp phone number' }, { status: 400 })
-    }
+    const { normalizeWhatsAppDigits, recordManualWaMeSend, sendWhatsAppSmart } = await import(
+      '@/lib/whatsapp/sendHelper'
+    )
+    const { ensureUserWaOrg } = await import('@/lib/whatsapp/whatsappService')
 
-    const { sendWhatsAppSmart } = await import('@/lib/whatsapp')
-    const smart = await sendWhatsAppSmart({
-      userId,
-      toPhone: conv.smsPhone,
-      message: text,
-    })
-    if (!smart.ok) {
+    const cleanPhone = normalizeWhatsAppDigits(conv.smsPhone || conv.participantEmail)
+    if (!cleanPhone) {
       return NextResponse.json(
-        {
-          error: 'No live WhatsApp QR phone connected — use WhatsApp Hub (/whatsapp) to scan QR or send via WhatsApp Web.',
-          waMeUrl: smart.waMeUrl,
-          fallbackMode: 'wa_me',
-        },
+        { error: 'Conversation has no valid WhatsApp phone number' },
         { status: 400 },
       )
     }
 
-    const message = await prisma.message.create({
-      data: {
-        conversationId: conv.id,
-        direction: 'out',
-        body: text,
-        sentAt: now,
+    const org = await ensureUserWaOrg(userId).catch(() => null)
+    const optedOut = await Promise.resolve(
+      prisma.wa_opt_out?.findFirst?.({
+        where: {
+          OR: [
+            ...(org?.id ? [{ orgId: org.id, phone: cleanPhone }] : []),
+            { userId, phone: cleanPhone },
+          ],
+        },
+        select: { id: true },
+      }),
+    ).catch(() => null)
+    if (optedOut) {
+      return NextResponse.json({ error: 'Recipient opted out via STOP' }, { status: 400 })
+    }
+
+    // Ensure smsPhone is normalized on the Conversation before mirroring so
+    // persistWaMessageRecord -> mirrorWaMessageToUnifiedInbox attaches to THIS thread.
+    if (conv.smsPhone !== cleanPhone) {
+      await Promise.resolve(
+        prisma.conversation.update({
+          where: { id: conv.id },
+          data: { smsPhone: cleanPhone },
+        }),
+      ).catch(() => {})
+    }
+
+    const smart = await sendWhatsAppSmart({
+      userId,
+      toPhone: cleanPhone,
+      message: text,
+    })
+
+    if (smart.ok) {
+      // persistWaMessageRecord -> mirrorWaMessageToUnifiedInbox already created the Message row.
+      // Retrieve it rather than inserting a duplicate row!
+      let message = await Promise.resolve(
+        prisma.message.findFirst({
+          where: {
+            conversationId: conv.id,
+            OR: [
+              { externalId: smart.messageId },
+              {
+                direction: 'out',
+                body: text,
+                sentAt: { gte: new Date(now.getTime() - 10_000) },
+              },
+            ],
+          },
+          orderBy: { sentAt: 'desc' },
+        }),
+      ).catch(() => null)
+
+      if (!message) {
+        message = await prisma.message.create({
+          data: {
+            conversationId: conv.id,
+            direction: 'out',
+            body: text,
+            externalId: smart.messageId,
+            sentAt: now,
+          },
+        })
+      }
+
+      await prisma.conversation.update({
+        where: { id: conv.id },
+        data: { smsPhone: cleanPhone, lastMessageAt: now, lastSenderIsMe: true, unread: false },
+      })
+
+      return NextResponse.json({ ok: true, mode: smart.mode, message }, { status: 201 })
+    }
+
+    // Serverless / QR disconnected: log manual wa.me handoff to both /whatsapp & /inbox
+    // and return 200 with waMeUrl so /inbox opens WhatsApp Web seamlessly!
+    const shouldLogManual = body.logManualWaMe !== false
+    let message: Awaited<ReturnType<typeof prisma.message.create>> | null = null
+
+    if (shouldLogManual) {
+      const manual = await recordManualWaMeSend({
+        userId,
+        toPhone: cleanPhone,
+        leadName: conv.participantName,
+        message: text,
+      }).catch(() => null)
+
+      if (manual?.messageId) {
+        message = await Promise.resolve(
+          prisma.message.findFirst({
+            where: {
+              conversationId: conv.id,
+              OR: [
+                { externalId: manual.messageId },
+                {
+                  direction: 'out',
+                  body: text,
+                  sentAt: { gte: new Date(now.getTime() - 10_000) },
+                },
+              ],
+            },
+            orderBy: { sentAt: 'desc' },
+          }),
+        ).catch(() => null)
+      }
+
+      if (!message) {
+        message = await prisma.message.create({
+          data: {
+            conversationId: conv.id,
+            direction: 'out',
+            body: text,
+            externalId: manual?.messageId ?? null,
+            sentAt: now,
+          },
+        })
+      }
+
+      await prisma.conversation.update({
+        where: { id: conv.id },
+        data: { smsPhone: cleanPhone, lastMessageAt: now, lastSenderIsMe: true, unread: false },
+      })
+    }
+
+    return NextResponse.json(
+      {
+        ok: true,
+        fallbackMode: 'wa_me',
+        waMeUrl: smart.waMeUrl,
+        message,
       },
-    })
-
-    await prisma.conversation.update({
-      where: { id: conv.id },
-      data: { lastMessageAt: now, lastSenderIsMe: true, unread: false },
-    })
-
-    return NextResponse.json({ message }, { status: 201 })
+      { status: 200 },
+    )
   }
 
   return NextResponse.json(

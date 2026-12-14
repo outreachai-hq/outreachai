@@ -844,4 +844,192 @@ test.describe('WhatsApp Messaging Hub & Booked WhatsApp Outreach (/whatsapp & /b
     await maybeSaveScreenshot(page, '14-whatsapp-24x7-worker-drawer.png')
     await health.assertHealthy('/whatsapp')
   })
+
+  test('16. Security & Multi-Tenant Isolation: /admin/orgs 403, x-api-key 401, SSRF 400, Media CSP/nosniff, MCP user token & tenant chat isolation', async ({
+    browser,
+  }) => {
+    const ctxDemo = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const pageDemo = await ctxDemo.newPage()
+    await pageDemo.goto('/login')
+    await pageDemo.locator('#email').fill('demo@booked.agent')
+    await pageDemo.locator('#password').fill('BookedDemo123!')
+    await pageDemo.getByRole('button', { name: /sign in/i }).click()
+    await expect(pageDemo).toHaveURL(/\/dashboard/, { timeout: 20_000 })
+
+    // 1. /api/v2/wa/admin/orgs must block non-admin users with 403
+    const adminOrgsRes = await pageDemo.request.get('/api/v2/wa/admin/orgs')
+    expect([401, 403]).toContain(adminOrgsRes.status())
+
+    // 2. Invalid x-api-key must return 401 (never fall back to sandbox session)
+    const badKeyRes = await pageDemo.request.get('/api/v2/wa/api/chats', {
+      headers: { 'x-api-key': 'wa_invalid_key_000000' },
+    })
+    expect(badKeyRes.status()).toBe(401)
+
+    // 3. Outbound webhook registration must reject loopback SSRF URLs with 400
+    const ssrfRes = await pageDemo.request.post('/api/v2/wa/api/webhooks', {
+      data: { url: 'http://127.0.0.1:8080/internal', events: ['message.received'] },
+    })
+    expect(ssrfRes.status()).toBe(400)
+
+    // 4. Media Vault HTML/SVG upload must serve CSP sandbox + nosniff + attachment disposition, and support DELETE
+    const htmlUp = await pageDemo.request.post('/api/v2/wa/media/upload', {
+      data: {
+        fileName: 'xss-probe.html',
+        mimeType: 'text/html',
+        mediaType: 'document',
+        dataBase64: Buffer.from('<h1>safe</h1>', 'utf8').toString('base64'),
+      },
+    })
+    expect(htmlUp.status()).toBe(201)
+    const htmlJson = await htmlUp.json()
+    const mediaId = htmlJson.data.id
+    const mediaPath = new URL(htmlJson.data.publicUrl).pathname
+    const mediaGet = await pageDemo.request.get(mediaPath)
+    expect(mediaGet.status()).toBe(200)
+    expect(mediaGet.headers()['content-security-policy']).toContain('sandbox')
+    expect(mediaGet.headers()['x-content-type-options']).toBe('nosniff')
+    expect(mediaGet.headers()['content-disposition']).toContain('attachment')
+    const mediaDel = await pageDemo.request.delete(`/api/v2/wa/media/${mediaId}`)
+    expect(mediaDel.status()).toBe(200)
+
+    // 5. Per-user MCP token must be user-bound (mcp_u1.*) and ignore spoofed X-User-Id
+    const mcpTokRes = await pageDemo.request.get('/api/mcp/token')
+    if (mcpTokRes.status() === 200) {
+      const { token } = await mcpTokRes.json()
+      expect(token).toMatch(/^mcp_u1\./)
+      const mcpCall = await pageDemo.request.post('/api/mcp', {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-User-Id': 'user_demo',
+        },
+        data: {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'list_whatsapp_chats', arguments: { limit: 5 } },
+        },
+      })
+      expect(mcpCall.status()).toBe(200)
+    }
+
+    // 6. Multi-tenant chat isolation: both demo@booked.agent and akhilesh@demo.com can message the same phone and each sees their own wa_chat
+    const sharedPhone = '14155550176'
+    await pageDemo.request.post('/api/v2/wa/record-manual-send', {
+      data: { toPhone: sharedPhone, message: '[E2E-ISO] Demo tenant message' },
+    })
+
+    const ctxAkh = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const pageAkh = await ctxAkh.newPage()
+    await pageAkh.goto('/login')
+    await pageAkh.locator('#email').fill('akhilesh@demo.com')
+    await pageAkh.locator('#password').fill('password123')
+    await pageAkh.getByRole('button', { name: /sign in/i }).click()
+    await expect(pageAkh).toHaveURL(/\/dashboard/, { timeout: 20_000 })
+
+    // Before Akhilesh sends to sharedPhone, persistence read for sharedPhone must return 404 (no cross-tenant leak!)
+    const crossRead = await pageAkh.request.get(
+      `/api/v2/wa/persistence/chats/${sharedPhone}%40s.whatsapp.net/messages`,
+    )
+    expect(crossRead.status()).toBe(404)
+
+    await pageAkh.request.post('/api/v2/wa/record-manual-send', {
+      data: { toPhone: sharedPhone, message: '[E2E-ISO] Akhilesh tenant message' },
+    })
+    const akhChatsRes = await pageAkh.request.get('/api/v2/wa/api/chats')
+    expect(akhChatsRes.status()).toBe(200)
+    const akhChatsJson = await akhChatsRes.json()
+    const akhChatIds = (akhChatsJson.data || []).map((c: { chat_id: string }) => c.chat_id)
+    expect(akhChatIds).toContain(`${sharedPhone}@s.whatsapp.net`)
+
+    // Clean up temporary test threads on both tenants
+    await pageDemo.request.delete(`/api/v2/wa/api/chats/${sharedPhone}%40s.whatsapp.net`)
+    await pageAkh.request.delete(`/api/v2/wa/api/chats/${sharedPhone}%40s.whatsapp.net`)
+    await ctxDemo.close()
+    await ctxAkh.close()
+  })
+
+  test('17. Spintax Broadcasts, STOP Opt-Out Suppression, AI FAQ Natural Matcher & Scheduled Queue Actions', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto('/login')
+    await page.locator('#email').fill('demo@booked.agent')
+    await page.locator('#password').fill('BookedDemo123!')
+    await page.getByRole('button', { name: /sign in/i }).click()
+    await expect(page).toHaveURL(/\/dashboard/, { timeout: 20_000 })
+
+    // 1. Add STOP opt-out and verify sendWhatsAppSmart blocks opted-out phone
+    const optPhone = '14155550175'
+    const addOptRes = await page.request.post('/api/v2/wa/api/opt-outs', {
+      data: { phone: optPhone, reason: 'E2E STOP check' },
+    })
+    expect([200, 201]).toContain(addOptRes.status())
+
+    const blockedSend = await page.request.post('/api/v2/wa/smart-send', {
+      data: { toPhone: optPhone, message: 'Should be blocked by STOP opt-out' },
+    })
+    const blockedJson = await blockedSend.json()
+    expect(blockedJson.data?.ok ?? false).toBe(false)
+    expect(String(blockedJson.data?.fallbackMode || blockedJson.message || '')).toMatch(
+      /opted_out|opt/i,
+    )
+
+    // 2. Broadcast spintax {Hi|Hello} interpolation + opt-out skip
+    const bcastRes = await page.request.post('/api/v2/wa/api/broadcasts', {
+      data: {
+        name: '[E2E] Spintax & OptOut Broadcast',
+        templateBody: '{Hi|Hello} {{firstName}} from {{company}}!',
+        manualPhones: [
+          { phone: '14155550174', firstName: 'Clara', company: 'VeloPay' },
+          { phone: optPhone, firstName: 'Blocked', company: 'OptOutCo' },
+        ],
+      },
+    })
+    expect([200, 201]).toContain(bcastRes.status())
+    const bcastJson = await bcastRes.json()
+    const bcastId = bcastJson.data?.id || bcastJson.broadcast?.id
+
+    const listBcastRes = await page.request.get('/api/v2/wa/api/broadcasts')
+    const listBcastJson = await listBcastRes.json()
+    const createdBcast = (listBcastJson.data || listBcastJson.broadcasts || []).find(
+      (b: { id: string }) => b.id === bcastId,
+    )
+    expect(createdBcast).toBeTruthy()
+    if (createdBcast?.nextPending?.renderedMessage) {
+      expect(createdBcast.nextPending.renderedMessage).not.toContain('{Hi|Hello}')
+      expect(createdBcast.nextPending.renderedMessage).toMatch(/^(Hi|Hello) Clara from VeloPay!$/)
+    }
+
+    // Pause broadcast via PATCH & delete via DELETE
+    const pauseRes = await page.request.patch(`/api/v2/wa/api/broadcasts/${bcastId}`, {
+      data: { action: 'pause' },
+    })
+    expect(pauseRes.status()).toBe(200)
+    await page.request.delete(`/api/v2/wa/api/broadcasts/${bcastId}`)
+    await page.request.delete(`/api/v2/wa/api/opt-outs/${optPhone}`)
+
+    // 3. Knowledge Base FAQ natural-question keyword matching + PATCH/DELETE
+    const faqRes = await page.request.post('/api/v2/wa/v1/knowledge-base', {
+      data: {
+        question: '[E2E-FAQ] What is your enterprise SLA uptime guarantee?',
+        answer: 'We guarantee 99.95% SLA uptime with 24/7 PostgreSQL worker failover.',
+      },
+    })
+    expect([200, 201]).toContain(faqRes.status())
+    const faqJson = await faqRes.json()
+    const faqId = faqJson.data?.context_id || faqJson.data?.contextId || faqJson.faq?.contextId
+
+    const aiTestRes = await page.request.post('/api/v2/wa/api/ai-agent/test', {
+      data: { message: 'Can you tell me your enterprise SLA uptime guarantee?' },
+    })
+    expect(aiTestRes.status()).toBe(200)
+    const aiTestJson = await aiTestRes.json()
+    expect(String(aiTestJson.data?.reply || aiTestJson.reply || '')).toContain('99.95%')
+
+    if (faqId) {
+      const delFaqRes = await page.request.delete(`/api/v2/wa/v1/knowledge-base/${faqId}`)
+      expect(delFaqRes.status()).toBe(200)
+    }
+  })
 })

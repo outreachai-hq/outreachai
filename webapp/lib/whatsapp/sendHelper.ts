@@ -30,6 +30,112 @@ export function buildWaMeUrl(
   return `https://wa.me/${phoneDigits}?text=${encodeURIComponent(fullText)}`
 }
 
+export async function isPhoneOptedOut(userId: string, phoneDigits: string): Promise<boolean> {
+  if (!userId) return false
+  const digits = normalizeWhatsAppDigits(phoneDigits)
+  if (!digits) return false
+  const tail10 = digits.length >= 10 ? digits.slice(-10) : digits
+
+  let optOutRow: unknown = null
+  try {
+    optOutRow = await prisma.wa_opt_out.findFirst({
+      where: {
+        userId,
+        OR: [
+          { phone: digits },
+          ...(tail10.length >= 7 ? [{ phone: { endsWith: tail10 } }] : []),
+        ],
+      },
+    })
+  } catch {
+    optOutRow = null
+  }
+  if (optOutRow) return true
+
+  let unsubLead: { id: string; status?: string } | null | undefined = null
+  try {
+    unsubLead = await prisma.lead.findFirst({
+      where: {
+        leadList: { userId },
+        status: 'unsubscribed',
+        phone: { contains: tail10 },
+      },
+      select: { id: true, status: true },
+    })
+  } catch {
+    unsubLead = null
+  }
+
+  if (
+    unsubLead &&
+    (!('status' in unsubLead) ||
+      unsubLead.status === undefined ||
+      unsubLead.status === 'unsubscribed')
+  ) {
+    return true
+  }
+
+  return false
+}
+
+export async function recordWhatsAppOptOut(params: {
+  userId: string
+  phone: string
+  reason?: string
+  source?: string
+  orgId?: string | null
+}): Promise<void> {
+  if (!params.userId) return
+  const digits = normalizeWhatsAppDigits(params.phone)
+  if (!digits) return
+  const tail10 = digits.length >= 10 ? digits.slice(-10) : digits
+
+  const resolvedOrgId = params.orgId || (await ensureUserWaOrg(params.userId)).id
+  const reason = params.reason || 'STOP'
+  const source = params.source || 'inbound_stop'
+
+  await prisma.wa_opt_out.upsert({
+    where: {
+      orgId_phone: {
+        orgId: resolvedOrgId,
+        phone: digits,
+      },
+    },
+    create: {
+      orgId: resolvedOrgId,
+      userId: params.userId,
+      phone: digits,
+      reason,
+      source,
+    },
+    update: {
+      reason,
+      source,
+    },
+  })
+
+  try {
+    await prisma.lead.updateMany({
+      where: {
+        leadList: { userId: params.userId },
+        phone: { contains: tail10 },
+      },
+      data: { status: 'unsubscribed' },
+    })
+  } catch {}
+
+  try {
+    await prisma.wa_broadcast_recipient.updateMany({
+      where: {
+        phone: { contains: tail10 },
+        status: 'pending',
+        broadcast: { userId: params.userId },
+      },
+      data: { status: 'skipped', error: 'Recipient opted out (STOP)' },
+    })
+  } catch {}
+}
+
 export type SmartWhatsAppResult =
   | {
       ok: true
@@ -37,21 +143,24 @@ export type SmartWhatsAppResult =
       messageId: string
       chatId: string
       cleanPhone: string
+      toDigits?: string
     }
   | {
       ok: false
-      fallbackMode: 'wa_me'
+      fallbackMode: 'wa_me' | 'opted_out'
       waMeUrl: string
       cleanPhone: string
+      toDigits?: string
       chatId: string
       reason: string
+      error?: string
     }
 
 /**
  * Sends a WhatsApp message 100% natively inside OutreachAI:
- * 1. Built-in Baileys socket (`sessionService`, in-process OR via 24/7 Neon DB Worker Bus) if `CONNECTED`, OR
- * 2. Seamless `https://wa.me/<digits>?text=...` Quick-Send fallback on stateless serverless (Vercel).
- * Zero external mf-engine / third-party gateway API calls.
+ * 1. Enforces global STOP / `wa_opt_out` & `Lead.status === 'unsubscribed'` suppression (unless `bypassOptOut === true`)
+ * 2. Built-in Baileys socket (`sessionService`, in-process OR via 24/7 Neon DB Worker Bus) if `CONNECTED`, OR
+ * 3. Seamless `https://wa.me/<digits>?text=...` Quick-Send fallback on stateless serverless (Vercel).
  */
 export async function sendWhatsAppSmart(opts: {
   userId: string
@@ -61,12 +170,31 @@ export async function sendWhatsAppSmart(opts: {
   mediaUrl?: string | null
   mediaType?: string | null
   mediaFilename?: string | null
+  durationSec?: number | null
+  bypassOptOut?: boolean
 }): Promise<SmartWhatsAppResult> {
   const cleanPhone = normalizeWhatsAppDigits(opts.toPhone)
   if (!cleanPhone) {
     throw new Error('Invalid WhatsApp phone number (provide 7–15 digits including country code)')
   }
   const chatId = `${cleanPhone}@s.whatsapp.net`
+
+  if (!opts.bypassOptOut) {
+    const optedOut = await isPhoneOptedOut(opts.userId, cleanPhone)
+    if (optedOut) {
+      return {
+        ok: false,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        fallbackMode: 'opted_out' as any,
+        toDigits: cleanPhone,
+        cleanPhone,
+        chatId,
+        waMeUrl: '',
+        error: 'Recipient opted out (STOP)',
+        reason: 'Recipient opted out (STOP)',
+      }
+    }
+  }
 
   const [user, org] = await Promise.all([
     prisma.user.findUnique({
@@ -88,6 +216,7 @@ export async function sendWhatsAppSmart(opts: {
           opts.message,
           opts.mediaFilename || undefined,
           org.id,
+          opts.durationSec ?? null,
         )
       : opts.quotedMsgId
         ? await sessionService.sendReply(
@@ -109,6 +238,7 @@ export async function sendWhatsAppSmart(opts: {
       messageId: res.message_id,
       chatId,
       cleanPhone,
+      toDigits: cleanPhone,
     }
   } catch (err) {
     return {
@@ -120,6 +250,7 @@ export async function sendWhatsAppSmart(opts: {
         mediaFilename: opts.mediaFilename,
       }),
       cleanPhone,
+      toDigits: cleanPhone,
       chatId,
       reason:
         err instanceof Error
@@ -141,6 +272,7 @@ export async function recordManualWaMeSend(opts: {
   mediaUrl?: string | null
   mediaType?: string | null
   mediaFilename?: string | null
+  durationSec?: number | null
 }) {
   const cleanPhone = normalizeWhatsAppDigits(opts.toPhone)
   if (!cleanPhone) throw new Error('Invalid phone number')
@@ -155,6 +287,11 @@ export async function recordManualWaMeSend(opts: {
         ? `📎 ${opts.mediaFilename}`
         : '📎 Media attachment')
 
+  const duration =
+    typeof opts.durationSec === 'number' && Number.isFinite(opts.durationSec)
+      ? Math.round(opts.durationSec)
+      : null
+
   await persistWaMessageRecord({
     unique_id: uniqueId,
     message_id: uniqueId,
@@ -165,7 +302,7 @@ export async function recordManualWaMeSend(opts: {
     sender_name: opts.leadName ?? null,
     body: bodyWithFallback,
     message_type: opts.mediaUrl ? opts.mediaType || 'document' : 'chat',
-    duration: null,
+    duration,
     timestamp: new Date().toISOString(),
     media_path: opts.mediaUrl ?? null,
     is_deleted: false,

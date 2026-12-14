@@ -132,6 +132,7 @@ export default function OutreachQueuePage() {
   const [editingSubject, setEditingSubject] = useState('')
   const [acting, setActing]                 = useState(false)
   const [error, setError]                   = useState<string | null>(null)
+  const [waMeHandoff, setWaMeHandoff]       = useState<{ url: string; name?: string | null } | null>(null)
 
   // Schedule popover state
   const [scheduleOpen, setScheduleOpen]     = useState(false)
@@ -250,12 +251,12 @@ export default function OutreachQueuePage() {
     // Optimistically remove from list
     setDrafts((prev) => prev.filter((d) => d.id !== draftSnapshot.id))
 
-    const timer = setTimeout(async () => {
+    const executeApproveSend = async () => {
       pendingSendsRef.current.delete(draftSnapshot.id)
       try {
         const res = await fetch(`/api/drafts/${draftSnapshot.id}/approve-send`, { method: 'POST' })
+        const d = await res.json().catch(() => ({}))
         if (!res.ok) {
-          const d = await res.json().catch(() => ({}))
           const errMsg = d.error ?? `Send failed (${res.status})`
           if (isMountedRef.current) {
             restoreDraft(draftSnapshot, draftIndex)
@@ -265,6 +266,29 @@ export default function OutreachQueuePage() {
             title: 'Send failed',
             description: errMsg,
             variant: 'error',
+          })
+          return
+        }
+        if (d.waMeUrl) {
+          if (isMountedRef.current) {
+            setWaMeHandoff({ url: d.waMeUrl, name: draftSnapshot.recipient?.name ?? null })
+          }
+          try {
+            window.open(d.waMeUrl, '_blank', 'noopener,noreferrer')
+          } catch {}
+          toast({
+            title: 'Opened in WhatsApp Web →',
+            description: draftSnapshot.recipient?.name
+              ? `Pre-filled WhatsApp message for ${draftSnapshot.recipient.name} (logged to Inbox).`
+              : 'Pre-filled WhatsApp message opened and logged to Inbox.',
+            variant: 'success',
+            durationMs: 9000,
+            action: {
+              label: 'Opened in WhatsApp Web →',
+              onClick: () => {
+                window.open(d.waMeUrl, '_blank', 'noopener,noreferrer')
+              },
+            },
           })
           return
         }
@@ -287,6 +311,16 @@ export default function OutreachQueuePage() {
           variant: 'error',
         })
       }
+    }
+
+    // Dispatch WhatsApp drafts immediately on click so window.open(wa.me) keeps user gesture context
+    if (draftSnapshot.channel === 'whatsapp') {
+      void executeApproveSend()
+      return
+    }
+
+    const timer = setTimeout(() => {
+      void executeApproveSend()
     }, 5000)
 
     pendingSendsRef.current.set(draftSnapshot.id, timer)
@@ -485,6 +519,31 @@ export default function OutreachQueuePage() {
 
       {/* ── Main content column ── */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+        {waMeHandoff && (
+          <div className="flex items-center justify-between gap-3 px-4 py-2 bg-emerald-50 dark:bg-emerald-950/60 border-b border-emerald-200 dark:border-emerald-800 flex-shrink-0">
+            <span className="text-xs font-medium text-emerald-900 dark:text-emerald-100">
+              WhatsApp draft logged{waMeHandoff.name ? ` for ${waMeHandoff.name}` : ''} — finish sending in 1 click:
+            </span>
+            <div className="flex items-center gap-2 flex-shrink-0">
+              <a
+                href={waMeHandoff.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-white bg-[#25D366] hover:bg-[#1ebe5d] px-2.5 py-1 rounded-md transition-colors"
+              >
+                Opened in WhatsApp Web →
+              </a>
+              <button
+                type="button"
+                onClick={() => setWaMeHandoff(null)}
+                aria-label="Dismiss WhatsApp Web banner"
+                className="text-emerald-700 dark:text-emerald-300 hover:text-emerald-900 p-0.5 rounded"
+              >
+                <XIcon className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
         {/* ── Compact top filter bar (< lg) ── */}
         <div className="lg:hidden flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900 flex-shrink-0">
           <div className="flex items-center gap-2">

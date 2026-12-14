@@ -642,13 +642,23 @@ export default function SettingsPage() {
   }
 
   // ── WhatsApp (Native OutreachAI Baileys Engine — zero external gateway) ────
-  type WaPhone = { phone_id: string; org_phone: string | null; wa_state: string; is_ready: boolean; qr_code: string | null }
+  type WaPhone = {
+    phone_id: string
+    org_phone: string | null
+    phone_label?: string | null
+    wa_state: string
+    is_ready: boolean
+    qr_code: string | null
+  }
   const [waForm, setWaForm]       = useState({ waWebhookSecret: '' })
   const [waSaved, setWaSaved]     = useState<Record<string, string>>({ waApiKey: '', waPhone: '', waWebhookSecret: '', orgId: '' })
   const [waSaving, setWaSaving]   = useState(false)
   const [waError, setWaError]     = useState<string | null>(null)
   const [waOk, setWaOk]           = useState(false)
   const [waShowSecret, setWaShowSecret] = useState(false)
+  const [waWorkerOnline, setWaWorkerOnline] = useState<boolean | null>(null)
+  const [waRegeneratingKey, setWaRegeneratingKey] = useState(false)
+  const [waFreshPlainKey, setWaFreshPlainKey] = useState<string | null>(null)
   // Phone connection
   const [waPhones, setWaPhones]   = useState<WaPhone[]>([])
   const [waPhoneLoading, setWaPhoneLoading] = useState(false)
@@ -658,12 +668,14 @@ export default function SettingsPage() {
   const [waQrDataUrl, setWaQrDataUrl]   = useState<string | null>(null)
   const [waQrLoading, setWaQrLoading]   = useState(false)
   const [waQrExpired, setWaQrExpired]   = useState(false)
+  const [waQrError, setWaQrError]       = useState<string | null>(null)
   const [waPairOpen, setWaPairOpen]     = useState(false)
   const [waPairPhone, setWaPairPhone]   = useState<WaPhone | null>(null)
   const [waPairNumber, setWaPairNumber] = useState('')
   const [waPairCode, setWaPairCode]     = useState<string | null>(null)
   const [waPairLoading, setWaPairLoading]   = useState(false)
   const [waPairConnected, setWaPairConnected] = useState(false)
+  const [waPairError, setWaPairError]   = useState<string | null>(null)
 
   const loadWaPhones = (showSpinner = false) => {
     if (showSpinner) setWaPhoneLoading(true)
@@ -697,6 +709,10 @@ export default function SettingsPage() {
         })
       })
       .catch(() => {})
+    fetch('/api/v2/wa/worker-status')
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => setWaWorkerOnline(Boolean(d?.data?.online)))
+      .catch(() => setWaWorkerOnline(false))
     loadWaPhones(true)
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -713,13 +729,13 @@ export default function SettingsPage() {
   useEffect(() => {
     if (waQrOpen && waQrPhone) {
       const updated = waPhones.find(p => p.phone_id === waQrPhone.phone_id)
-      if (updated?.wa_state === 'CONNECTED') { setWaQrOpen(false); setWaQrDataUrl(null) }
+      if (updated?.wa_state === 'CONNECTED') { setWaQrOpen(false); setWaQrDataUrl(null); setWaQrError(null) }
     }
     if (waPairOpen && waPairPhone) {
       const updated = waPhones.find(p => p.phone_id === waPairPhone.phone_id)
       if (updated?.wa_state === 'CONNECTED') {
         setWaPairConnected(true)
-        setTimeout(() => { setWaPairOpen(false); setWaPairCode(null); setWaPairConnected(false) }, 1500)
+        setTimeout(() => { setWaPairOpen(false); setWaPairCode(null); setWaPairConnected(false); setWaPairError(null) }, 1500)
       }
     }
   }, [waPhones]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -739,42 +755,103 @@ export default function SettingsPage() {
     setWaSaving(false)
   }
 
+  async function rotateWaApiKey() {
+    setWaRegeneratingKey(true)
+    try {
+      const res = await fetch('/api/settings/whatsapp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ regenerateApiKey: true }),
+      })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        toast({ title: 'Could not rotate API key', description: d.error || 'Please try again.', variant: 'error' })
+        return
+      }
+      if (d.waApiKey) setWaSaved(prev => ({ ...prev, waApiKey: d.waApiKey }))
+      if (d.apiKey) setWaFreshPlainKey(d.apiKey)
+      toast({ title: 'WhatsApp API key rotated', description: 'Copy your new key now if integrating externally.', variant: 'success' })
+    } finally {
+      setWaRegeneratingKey(false)
+    }
+  }
+
   async function disconnectWa() {
-    await fetch('/api/settings/whatsapp', { method: 'DELETE' })
-    setWaSaved(prev => ({ ...prev, waPhone: '', waWebhookSecret: '' }))
-    setWaPhones([])
+    const res = await fetch('/api/settings/whatsapp', { method: 'DELETE' })
+    if (res.ok) {
+      setWaSaved(prev => ({ ...prev, waPhone: '', waWebhookSecret: '' }))
+      setWaPhones([])
+      toast({ title: 'WhatsApp sessions disconnected', variant: 'success' })
+    } else {
+      toast({ title: 'Failed to disconnect WhatsApp', variant: 'error' })
+    }
   }
 
   async function addWaPhone() {
     setWaPhoneAdding(true)
-    const res = await fetch('/api/settings/whatsapp/phone', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'create' }),
-    })
-    setWaPhoneAdding(false)
-    if (res.ok) loadWaPhones()
+    try {
+      const res = await fetch('/api/settings/whatsapp/phone', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'create' }),
+      })
+      if (res.ok) {
+        loadWaPhones()
+      } else {
+        const d = await res.json().catch(() => ({}))
+        toast({ title: 'Could not add WhatsApp phone', description: d.error || 'Please try again.', variant: 'error' })
+      }
+    } finally {
+      setWaPhoneAdding(false)
+    }
   }
 
   async function showWaQr(phone: WaPhone) {
     const phoneKey = phone.org_phone ?? phone.phone_id
-    setWaQrPhone(phone); setWaQrOpen(true); setWaQrLoading(true); setWaQrDataUrl(null); setWaQrExpired(false)
-    const res = await fetch(`/api/settings/whatsapp/phone/qr?phone=${encodeURIComponent(phoneKey)}`)
-    const d = await res.json().catch(() => ({}))
-    if (res.ok && d.dataUrl) setWaQrDataUrl(d.dataUrl)
-    setWaQrLoading(false)
+    setWaQrPhone(phone); setWaQrOpen(true); setWaQrLoading(true); setWaQrDataUrl(null); setWaQrExpired(false); setWaQrError(null)
+    try {
+      const res = await fetch(`/api/settings/whatsapp/phone/qr?phone=${encodeURIComponent(phoneKey)}`)
+      const d = await res.json().catch(() => ({}))
+      if (res.ok && d.dataUrl) {
+        setWaQrDataUrl(d.dataUrl)
+      } else {
+        setWaQrError(
+          d.error ||
+            'Live QR & 8-Digit Pairing require the 24/7 Baileys Worker (npm run worker:whatsapp) to hold a persistent WebSocket.',
+        )
+      }
+    } catch {
+      setWaQrError('Network error while requesting QR code.')
+    } finally {
+      setWaQrLoading(false)
+    }
   }
 
   async function requestWaPairCode() {
-    if (!waPairPhone) return
+    if (!waPairPhone || !waPairNumber.trim()) return
     const phoneKey = waPairPhone.org_phone ?? waPairPhone.phone_id
-    setWaPairLoading(true); setWaPairCode(null)
-    const res = await fetch('/api/settings/whatsapp/phone/pairing', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phone: phoneKey, phoneNumber: waPairNumber }),
-    })
-    const d = await res.json().catch(() => ({}))
-    if (res.ok && d.code) setWaPairCode(d.code)
-    setWaPairLoading(false)
+    setWaPairLoading(true); setWaPairCode(null); setWaPairError(null)
+    try {
+      const res = await fetch('/api/settings/whatsapp/phone/pairing', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: phoneKey, phoneNumber: waPairNumber.trim() }),
+      })
+      const d = await res.json().catch(() => ({}))
+      if (res.ok && d.code) {
+        setWaPairCode(d.code)
+      } else {
+        const msg =
+          d.error ||
+          '8-Digit Pairing requires the 24/7 Baileys Worker (npm run worker:whatsapp) to hold a persistent WebSocket. Without a worker, OutreachAI automatically uses Serverless wa.me Instant Send.'
+        setWaPairError(msg)
+        toast({ title: 'Pairing code unavailable', description: msg, variant: 'error' })
+      }
+    } catch {
+      const msg = 'Network error requesting pairing code. Please try again.'
+      setWaPairError(msg)
+      toast({ title: 'Pairing code unavailable', description: msg, variant: 'error' })
+    } finally {
+      setWaPairLoading(false)
+    }
   }
 
   async function deleteWaPhone(phone: WaPhone) {
@@ -1963,11 +2040,17 @@ export default function SettingsPage() {
               >
                 Open WhatsApp Hub →
               </a>
-              {waSaved.waPhone && (
-                <button onClick={disconnectWa} className="text-xs text-red-500 hover:text-red-700 font-medium">Disconnect</button>
+              {(waSaved.waPhone || waPhones.length > 0) && (
+                <button onClick={disconnectWa} className="text-xs text-red-500 hover:text-red-700 font-medium cursor-pointer">Disconnect</button>
               )}
             </div>
           </div>
+
+          {waWorkerOnline === false && (
+            <div className="mb-5 rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+              Note: Live QR &amp; 8-Digit Pairing require the 24/7 Baileys Worker (<code className="font-mono">npm run worker:whatsapp</code>) to hold a persistent WebSocket. Without a worker, OutreachAI automatically uses Serverless <code className="font-mono">wa.me</code> Instant Send.
+            </div>
+          )}
 
           {waShowGuide && (
             <div className="mb-5 border border-green-200 dark:border-green-900 rounded-xl overflow-hidden">
@@ -2011,7 +2094,8 @@ export default function SettingsPage() {
                         {connected ? '✅' : '📵'}
                       </div>
                       <div className="flex-1 min-w-0">
-                        <p className="font-medium text-gray-900 dark:text-white text-xs">
+                        <p className="font-medium text-gray-900 dark:text-white text-xs truncate">
+                          {phone.phone_label ? `${phone.phone_label} · ` : ''}
                           {phone.org_phone ? `+${phone.org_phone}` : `Session ${phone.phone_id.slice(0, 8)}`}
                         </p>
                         <p className={`text-xs mt-0.5 ${connected ? 'text-green-600' : 'text-gray-400'}`}>
@@ -2025,7 +2109,7 @@ export default function SettingsPage() {
                               className="text-xs px-2 py-1 rounded-md border border-gray-200 dark:border-gray-700 hover:bg-white dark:hover:bg-gray-700 transition-colors cursor-pointer">
                               QR
                             </button>
-                            <button onClick={() => { setWaPairPhone(phone); setWaPairCode(null); setWaPairNumber(''); setWaPairOpen(true) }}
+                            <button onClick={() => { setWaPairPhone(phone); setWaPairCode(null); setWaPairError(null); setWaPairNumber(''); setWaPairOpen(true) }}
                               className="text-xs px-2 py-1 rounded-md border border-gray-200 dark:border-gray-700 hover:bg-white dark:hover:bg-gray-700 transition-colors cursor-pointer">
                               Link
                             </button>
@@ -2044,12 +2128,37 @@ export default function SettingsPage() {
 
           {/* Native API & Webhook Signing Settings */}
           <div className="border-t border-gray-100 dark:border-gray-800 pt-5 space-y-3">
-            <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide">Native API &amp; Webhook Security</p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide">Native API &amp; Webhook Security</p>
+              <button
+                type="button"
+                onClick={rotateWaApiKey}
+                disabled={waRegeneratingKey}
+                className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:underline disabled:opacity-50 cursor-pointer"
+              >
+                {waRegeneratingKey ? 'Rotating…' : 'Rotate API Key'}
+              </button>
+            </div>
+            {waFreshPlainKey && (
+              <div className="p-3 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-xs text-emerald-900 dark:text-emerald-200 font-mono break-all overflow-x-auto max-w-full flex flex-wrap items-center justify-between gap-2">
+                <span className="break-all">New API Key (copy once): <strong>{waFreshPlainKey}</strong></span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(waFreshPlainKey)
+                    toast({ title: 'Copied WhatsApp API key', variant: 'success' })
+                  }}
+                  className="px-2 py-1 rounded bg-emerald-600 text-white text-[11px] font-sans font-semibold cursor-pointer shrink-0"
+                >
+                  Copy
+                </button>
+              </div>
+            )}
             {waSaved.waApiKey && (
-              <div className="p-3 bg-gray-50 dark:bg-gray-800 rounded-lg text-xs text-gray-500 dark:text-gray-400 font-mono">
-                Native Organization API Key: <span className="text-gray-700 dark:text-gray-300">{waSaved.waApiKey}</span>
+              <div className="p-3 bg-gray-50 dark:bg-gray-800 rounded-lg text-xs text-gray-500 dark:text-gray-400 font-mono break-all overflow-x-auto max-w-full">
+                Native Organization API Key: <span className="text-gray-700 dark:text-gray-300 break-all">{waSaved.waApiKey}</span>
                 <br />
-                Native REST Base Path: <span className="text-gray-700 dark:text-gray-300">{typeof window !== 'undefined' ? window.location.origin : 'https://outreachai.in'}/api/v2/wa</span>
+                Native REST Base Path: <span className="text-gray-700 dark:text-gray-300 break-all">{typeof window !== 'undefined' ? window.location.origin : 'https://outreachai.in'}/api/v2/wa</span>
               </div>
             )}
             <div>
@@ -2076,7 +2185,7 @@ export default function SettingsPage() {
 
         {/* QR code modal */}
         {waQrOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => { setWaQrOpen(false); setWaQrDataUrl(null) }}>
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => { setWaQrOpen(false); setWaQrDataUrl(null); setWaQrError(null) }}>
             <div className="bg-white dark:bg-gray-900 rounded-2xl p-6 w-[calc(100vw-2rem)] max-w-xs text-center shadow-xl" onClick={e => e.stopPropagation()}>
               <h3 className="text-sm font-bold text-gray-900 dark:text-white mb-4">Scan to connect</h3>
               {waQrLoading ? (
@@ -2089,10 +2198,12 @@ export default function SettingsPage() {
                   <WaQrCountdown key={waQrDataUrl} onExpired={() => setWaQrExpired(true)} />
                 </div>
               ) : (
-                <div className="w-52 h-52 sm:w-60 sm:h-60 max-w-full mx-auto flex flex-col items-center justify-center gap-3 bg-gray-100 dark:bg-gray-800 rounded-xl">
-                  <p className="text-xs text-gray-500">{waQrExpired ? 'QR code expired' : 'QR not available'}</p>
+                <div className="w-52 min-h-52 sm:w-60 max-w-full mx-auto flex flex-col items-center justify-center gap-3 bg-gray-100 dark:bg-gray-800 rounded-xl p-3">
+                  <p className="text-xs text-gray-600 dark:text-gray-300 leading-relaxed">
+                    {waQrExpired ? 'QR code expired' : waQrError || 'QR not available'}
+                  </p>
                   <button onClick={() => waQrPhone && showWaQr(waQrPhone)}
-                    className="text-xs px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 hover:bg-white dark:hover:bg-gray-700">
+                    className="text-xs px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 hover:bg-white dark:hover:bg-gray-700 cursor-pointer">
                     Refresh QR
                   </button>
                 </div>
@@ -2102,17 +2213,22 @@ export default function SettingsPage() {
                 <p>Android: ⋯ → Linked Devices → Link a Device</p>
                 <p>iPhone: Settings → Linked Devices → Link a Device</p>
               </div>
-              <button onClick={() => { setWaQrOpen(false); setWaQrDataUrl(null) }}
-                className="mt-4 text-xs text-gray-400 hover:text-gray-600">Close</button>
+              <button onClick={() => { setWaQrOpen(false); setWaQrDataUrl(null); setWaQrError(null) }}
+                className="mt-4 text-xs text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 cursor-pointer">Close</button>
             </div>
           </div>
         )}
 
         {/* Pairing code modal */}
         {waPairOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => { setWaPairOpen(false); setWaPairCode(null); setWaPairConnected(false) }}>
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => { setWaPairOpen(false); setWaPairCode(null); setWaPairConnected(false); setWaPairError(null) }}>
             <div className="bg-white dark:bg-gray-900 rounded-2xl p-6 w-[calc(100vw-2rem)] max-w-xs shadow-xl" onClick={e => e.stopPropagation()}>
               <h3 className="text-sm font-bold text-gray-900 dark:text-white mb-4 text-center">Link with phone number</h3>
+              {waWorkerOnline === false && (
+                <div className="mb-3 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 p-2.5 text-[11px] text-amber-900 dark:text-amber-200 leading-snug">
+                  Note: Live QR &amp; 8-Digit Pairing require the 24/7 Baileys Worker (<code className="font-mono">npm run worker:whatsapp</code>) to hold a persistent WebSocket. Without a worker, OutreachAI automatically uses Serverless <code className="font-mono">wa.me</code> Instant Send.
+                </div>
+              )}
               {waPairConnected ? (
                 <div className="flex flex-col items-center gap-3 py-6">
                   <span className="text-4xl">✅</span>
@@ -2125,8 +2241,13 @@ export default function SettingsPage() {
                     onChange={e => setWaPairNumber(e.target.value)}
                     className="w-full px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#25D366]"
                   />
+                  {waPairError && (
+                    <div role="alert" className="rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 px-3 py-2 text-xs text-red-700 dark:text-red-300 leading-snug">
+                      {waPairError}
+                    </div>
+                  )}
                   <button onClick={requestWaPairCode} disabled={waPairLoading || !waPairNumber.trim()}
-                    className="w-full py-2 text-sm font-semibold text-white rounded-lg disabled:opacity-50"
+                    className="w-full py-2 text-sm font-semibold text-white rounded-lg disabled:opacity-50 cursor-pointer"
                     style={{ backgroundColor: '#25D366' }}>
                     {waPairLoading ? <Loader2 className="w-4 h-4 animate-spin mx-auto" /> : 'Get Pairing Code'}
                   </button>
@@ -2138,14 +2259,19 @@ export default function SettingsPage() {
                     <p className="text-2xl font-bold tracking-[0.3em] font-mono text-gray-900 dark:text-white">{waPairCode}</p>
                   </div>
                   <p className="text-xs text-gray-400">Expires in ~2 minutes</p>
+                  {waPairError && (
+                    <div role="alert" className="rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 px-3 py-2 text-xs text-red-700 dark:text-red-300 text-left">
+                      {waPairError}
+                    </div>
+                  )}
                   <button onClick={requestWaPairCode} disabled={waPairLoading}
-                    className="w-full py-1.5 text-xs rounded-lg border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800">
+                    className="w-full py-1.5 text-xs rounded-lg border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer">
                     {waPairLoading ? 'Loading…' : 'Get New Code'}
                   </button>
                 </div>
               )}
-              <button onClick={() => { setWaPairOpen(false); setWaPairCode(null); setWaPairConnected(false) }}
-                className="mt-4 w-full text-xs text-gray-400 hover:text-gray-600 text-center">Close</button>
+              <button onClick={() => { setWaPairOpen(false); setWaPairCode(null); setWaPairConnected(false); setWaPairError(null) }}
+                className="mt-4 w-full text-xs text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 text-center cursor-pointer">Close</button>
             </div>
           </div>
         )}

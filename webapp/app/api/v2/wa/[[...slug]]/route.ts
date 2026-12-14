@@ -1,20 +1,48 @@
 import { NextRequest, NextResponse } from 'next/server'
+import QRCode from 'qrcode'
 import { prisma } from '@/lib/prisma'
+import { executeWaScheduledJob } from '@/lib/queues/whatsapp.worker'
 import {
+  buildWaMeUrl,
   ensureUserWaOrg,
-  getActiveWorkerStatus,
   getMediaAssetByToken,
+  getWorkerClusterStatus,
+  MAX_MEDIA_VAULT_BYTES,
+  MediaVaultTooLargeError,
+  normalizeWhatsAppDigits,
   recordManualWaMeSend,
+  recordWhatsAppOptOut,
   resolvePublicAppUrl,
   resolveWaOrgFromRequest,
   sendWhatsAppSmart,
   sessionService,
   smEvents,
   storeMediaAsset,
+  UnsafeOutboundUrlError,
   whatsappService,
 } from '@/lib/whatsapp'
+import type { BroadcastControlAction } from '@/lib/whatsapp/broadcastService'
 
 export const dynamic = 'force-dynamic'
+
+const VAULT_CSP_HEADER =
+  "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; sandbox"
+
+function isSafeInlineVaultMime(rawMime: string | null | undefined): boolean {
+  const base = (rawMime || '').split(';')[0].trim().toLowerCase()
+  if (!base) return false
+  if (
+    base === 'image/png' ||
+    base === 'image/jpeg' ||
+    base === 'image/webp' ||
+    base === 'image/gif' ||
+    base === 'video/mp4' ||
+    base === 'application/pdf'
+  ) {
+    return true
+  }
+  return base.startsWith('audio/')
+}
 
 function ok<T>(data: T, status = 200, message = 'Success') {
   return NextResponse.json({ success: true, data, message }, { status })
@@ -47,11 +75,15 @@ async function handleRequest(
       const asset = await getMediaAssetByToken(slug[1], slug[2])
       if (!asset) return fail('Media asset not found', 404)
       const buf = Buffer.from(asset.dataBase64, 'base64')
+      const safeFileName = (asset.fileName || 'download').replace(/["\\\r\n]/g, '_')
+      const disposition = isSafeInlineVaultMime(asset.mimeType) ? 'inline' : 'attachment'
       const headers: Record<string, string> = {
         'Content-Type': asset.mimeType || 'application/octet-stream',
         'Content-Length': String(buf.byteLength),
         'Cache-Control': 'public, max-age=31536000, immutable',
-        'Content-Disposition': `inline; filename="${asset.fileName.replace(/"/g, '')}"`,
+        'Content-Security-Policy': VAULT_CSP_HEADER,
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Disposition': `${disposition}; filename="${safeFileName}"`,
       }
       if (method === 'HEAD') {
         return new NextResponse(null, { status: 200, headers })
@@ -66,10 +98,10 @@ async function handleRequest(
     if (method === 'GET' && route === '/health') {
       const [all, workerStatus] = await Promise.all([
         Promise.resolve(sessionService.getAllPhones()),
-        getActiveWorkerStatus(),
+        getWorkerClusterStatus(),
       ])
       const connected = workerStatus.online
-        ? workerStatus.worker?.connectedPhones ?? 0
+        ? workerStatus.totalConnectedPhones || workerStatus.worker?.connectedPhones || 0
         : all.filter((p) => p.is_ready).length
       return NextResponse.json({
         status: 'healthy',
@@ -82,7 +114,7 @@ async function handleRequest(
       })
     }
 
-    // ── 2. Authenticate via Bearer WA API Key OR Logged-In Session ─────────────
+    // ── 2. Authenticate via Bearer / x-api-key OR Logged-In Session ────────────
     const isSse = method === 'GET' && route === '/api/events'
     const resolved = await resolveWaOrgFromRequest(req, { allowQueryToken: isSse })
     if (!resolved) {
@@ -90,12 +122,17 @@ async function handleRequest(
     }
     const { org, userId } = resolved
     const orgId = org.id
-    // ── Worker Heartbeat Status & Media Vault Upload ─────────────────────────
-    if (method === 'GET' && route === '/worker-status') {
-      const workerStatus = await getActiveWorkerStatus()
+
+    // ── Worker Heartbeat Status & Aliases (/worker-status, /api/workers, /v1/workers) ─
+    if (
+      method === 'GET' &&
+      (route === '/worker-status' || route === '/api/workers' || route === '/v1/workers')
+    ) {
+      const workerStatus = await getWorkerClusterStatus()
       return ok(workerStatus)
     }
 
+    // ── Media Vault List, Delete & Upload (413 Guard) ────────────────────────
     if (method === 'GET' && route === '/media') {
       const rows = await prisma.wa_media_asset.findMany({
         where: { orgId },
@@ -123,6 +160,14 @@ async function handleRequest(
       )
     }
 
+    if (method === 'DELETE' && slug[0] === 'media' && slug[1] && slug.length === 2) {
+      const id = decodeURIComponent(slug[1])
+      const deleted = await prisma.wa_media_asset.deleteMany({
+        where: { id, orgId: resolved.org.id },
+      })
+      return ok({ success: true, deleted: deleted.count })
+    }
+
     if (method === 'POST' && route === '/media/upload') {
       const contentType = req.headers.get('content-type') || ''
       let buffer: Buffer
@@ -136,6 +181,12 @@ async function handleRequest(
         const file = form.get('file')
         if (!file || typeof file === 'string') {
           return fail('Multipart field "file" is required', 400)
+        }
+        if (typeof file.size === 'number' && file.size > MAX_MEDIA_VAULT_BYTES) {
+          return fail(
+            'Media file exceeds 4 MB vault limit (use an external URL for larger files)',
+            413,
+          )
         }
         const ab = await file.arrayBuffer()
         buffer = Buffer.from(ab)
@@ -154,6 +205,13 @@ async function handleRequest(
         mimeType = typeof body.mimeType === 'string' ? body.mimeType : 'application/octet-stream'
         mediaType = typeof body.mediaType === 'string' ? body.mediaType : null
         durationSec = typeof body.durationSec === 'number' ? body.durationSec : null
+      }
+
+      if (buffer.byteLength > MAX_MEDIA_VAULT_BYTES) {
+        return fail(
+          'Media file exceeds 4 MB vault limit (use an external URL for larger files)',
+          413,
+        )
       }
 
       const stored = await storeMediaAsset({
@@ -180,6 +238,12 @@ async function handleRequest(
         typeof body.mediaFilename === 'string' && body.mediaFilename.trim()
           ? body.mediaFilename.trim()
           : null
+      const durationSec =
+        typeof body.durationSec === 'number'
+          ? body.durationSec
+          : typeof body.duration === 'number'
+            ? body.duration
+            : null
 
       if (!toPhone || (!message && !mediaUrl)) {
         return fail('toPhone and message (or mediaUrl) are required', 400)
@@ -196,6 +260,7 @@ async function handleRequest(
               message,
               mediaFilename || undefined,
               orgId,
+              durationSec,
             )
           : await sessionService.sendMessage(
               getPhoneParam(req) || 'default',
@@ -213,6 +278,8 @@ async function handleRequest(
         mediaUrl,
         mediaType,
         mediaFilename,
+        durationSec,
+        bypassOptOut: body.bypassOptOut === true,
       })
       return ok(res)
     }
@@ -221,6 +288,12 @@ async function handleRequest(
       const body = await req.json().catch(() => ({}))
       const targetUserId = userId || org.userId
       if (!targetUserId) return fail('User context required', 400)
+      const durationSec =
+        typeof body.durationSec === 'number'
+          ? body.durationSec
+          : typeof body.duration === 'number'
+            ? body.duration
+            : null
       const res = await recordManualWaMeSend({
         userId: targetUserId,
         toPhone: String(body.toPhone || ''),
@@ -229,19 +302,38 @@ async function handleRequest(
         mediaUrl: typeof body.mediaUrl === 'string' ? body.mediaUrl : null,
         mediaType: typeof body.mediaType === 'string' ? body.mediaType : null,
         mediaFilename: typeof body.mediaFilename === 'string' ? body.mediaFilename : null,
+        durationSec,
       })
       return ok(res, 201)
     }
 
-    // ── Orgs ─────────────────────────────────────────────────────────────────
-    if (method === 'GET' && route === '/admin/orgs') {
-      const orgs = await whatsappService.listOrgs()
-      return NextResponse.json(orgs)
-    }
-    if (method === 'POST' && route === '/admin/orgs') {
+    // ── Admin Orgs (Real Admin Session Only, Redacted Secrets) ───────────────
+    if (route === '/admin/orgs' && (method === 'GET' || method === 'POST')) {
+      const [{ auth }, { isAdminEmail }, { PUBLIC_JUDGE_EMAIL }] = await Promise.all([
+        import('@/lib/auth'),
+        import('@/lib/adminEmails'),
+        import('@/lib/judgeSandbox'),
+      ])
+      const session = await auth()
+      const sessionEmail = session?.user?.email?.trim().toLowerCase() || ''
+      const isRealAdmin =
+        Boolean(session?.user?.id) &&
+        sessionEmail !== PUBLIC_JUDGE_EMAIL &&
+        (session?.user as { isAdmin?: boolean } | undefined)?.isAdmin !== false &&
+        isAdminEmail(sessionEmail)
+
+      if (!isRealAdmin) {
+        return fail('Forbidden: admin access required', 403)
+      }
+
+      if (method === 'GET') {
+        const orgs = await whatsappService.listOrgs()
+        return NextResponse.json(orgs)
+      }
+
       const body = await req.json().catch(() => ({}))
       if (!body.name) return fail('name required', 400)
-      const created = await whatsappService.createOrg(String(body.name), userId)
+      const created = await whatsappService.createOrg(String(body.name), session!.user!.id)
       return ok(created, 201, 'Resource created successfully')
     }
 
@@ -273,6 +365,33 @@ async function handleRequest(
         headers: { 'Content-Type': 'text/plain; charset=utf-8' },
       })
     }
+    if (
+      method === 'GET' &&
+      ((slug[0] === 'v1' && slug[1] === 'phones' && slug[2] && slug[3] === 'qr') ||
+        (slug[0] === 'phones' && slug[1] && slug[2] === 'qr'))
+    ) {
+      const phoneId = decodeURIComponent(slug[0] === 'v1' ? slug[2] : slug[1])
+      const qr = await sessionService.getQrCodeAsync(phoneId, orgId)
+      if (!qr) {
+        return fail('QR code not available yet — wait 2s or click Restart', 404)
+      }
+      if (
+        req.nextUrl.searchParams.get('format') === 'raw' ||
+        req.headers.get('accept') === 'text/plain'
+      ) {
+        return new NextResponse(qr, {
+          status: 200,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        })
+      }
+      const qrDataUrl = await QRCode.toDataURL(qr, { width: 256, margin: 2 }).catch(() => null)
+      return ok({
+        phone_id: phoneId,
+        qr_code: qr,
+        qr_code_data_url: qrDataUrl,
+        qr,
+      })
+    }
     if (method === 'POST' && route === '/phones/pairing-code') {
       const body = await req.json().catch(() => ({}))
       const phone = getPhoneParam(req) || String(body.phone || '')
@@ -293,7 +412,8 @@ async function handleRequest(
     if (method === 'POST' && route === '/phones/reset') {
       const phone = getPhoneParam(req)
       if (!phone) return fail('x-phone header or ?phone= query required', 400)
-      await sessionService.resetPhone(phone, orgId)
+      const reset = await sessionService.resetPhone(phone, orgId)
+      if (!reset) return fail('Phone not found', 404)
       return ok({ success: true })
     }
     if (method === 'POST' && route === '/phones/restart') {
@@ -345,6 +465,12 @@ async function handleRequest(
       const body = await req.json().catch(() => ({}))
       const phone = getPhoneParam(req) || 'default'
       if (!body.chat_id || !body.url) return fail('chat_id and url are required', 400)
+      const durationSec =
+        typeof body.durationSec === 'number'
+          ? body.durationSec
+          : typeof body.duration === 'number'
+            ? body.duration
+            : null
       const res = await sessionService.sendMedia(
         phone,
         String(body.chat_id),
@@ -353,6 +479,7 @@ async function handleRequest(
         typeof body.caption === 'string' ? body.caption : undefined,
         typeof body.filename === 'string' ? body.filename : undefined,
         orgId,
+        durationSec,
       )
       return ok(res)
     }
@@ -387,10 +514,14 @@ async function handleRequest(
       const mem = sessionService.fetchMessage(msgId, getPhoneParam(req) || 'default', orgId)
       if (mem) return ok(mem)
       const dbMsg = await prisma.wa_message.findFirst({
-        where: { orgId, OR: [{ uniqueId: msgId }, { id: msgId }] },
+        where: {
+          orgId,
+          isDeleted: false,
+          OR: [{ uniqueId: msgId }, { id: msgId }],
+        },
         include: { deliveries: true },
       })
-      if (!dbMsg) return fail('Message not found', 404)
+      if (!dbMsg || (dbMsg.orgId && dbMsg.orgId !== orgId)) return fail('Message not found', 404)
       return ok(whatsappService.enrichMessage(dbMsg))
     }
 
@@ -449,8 +580,49 @@ async function handleRequest(
       return ok(data)
     }
     if (method === 'GET' && (route === '/v1/chats' || route === '/api/chats')) {
-      const chats = await whatsappService.getRecentChats(orgId, getPhoneParam(req))
+      const incArch = req.nextUrl.searchParams.get('include_archived')
+      const includeArchived = incArch === '1' || incArch === 'true'
+      const chats = await whatsappService.getRecentChats(orgId, getPhoneParam(req), {
+        includeArchived,
+      })
       return ok({ chats })
+    }
+    if (method === 'GET' && slug[0] === 'api' && slug[1] === 'chats' && slug[2] === 'label' && slug[3]) {
+      const chats = await whatsappService.getChatsByLabel(decodeURIComponent(slug[3]), orgId)
+      return ok(chats)
+    }
+    if (
+      method === 'DELETE' &&
+      (slug[0] === 'api' || slug[0] === 'v1') &&
+      slug[1] === 'chats' &&
+      slug[2] &&
+      slug.length === 3
+    ) {
+      const targetChatId = decodeURIComponent(slug[2])
+      await whatsappService.deleteChat(targetChatId, orgId)
+      return ok({ success: true })
+    }
+    if (
+      method === 'POST' &&
+      (slug[0] === 'api' || slug[0] === 'v1') &&
+      slug[1] === 'chats' &&
+      slug[2] &&
+      slug[3] === 'archive'
+    ) {
+      const body = await req.json().catch(() => ({}))
+      const isArchived =
+        body.archived !== undefined
+          ? Boolean(body.archived)
+          : body.is_archived !== undefined
+            ? Boolean(body.is_archived)
+            : true
+      const updated = await whatsappService.archiveChat(
+        decodeURIComponent(slug[2]),
+        orgId,
+        isArchived,
+        getPhoneParam(req) || 'default',
+      )
+      return ok(updated)
     }
     if (method === 'POST' && slug[0] === 'v1' && slug[1] === 'chats' && slug[3] === 'assign') {
       const body = await req.json().catch(() => ({}))
@@ -464,17 +636,14 @@ async function handleRequest(
     }
     if (method === 'POST' && slug[0] === 'v1' && slug[1] === 'chats' && slug[3] === 'label') {
       const body = await req.json().catch(() => ({}))
-      if (!body.label_id) return fail('label_id required', 400)
+      const labelId = body.label_id || body.labelId
+      if (!labelId) return fail('label_id required', 400)
       const res = await whatsappService.addChatLabel(
         decodeURIComponent(slug[2]),
-        String(body.label_id),
+        String(labelId),
         orgId,
       )
       return ok(res)
-    }
-    if (method === 'GET' && slug[0] === 'api' && slug[1] === 'chats' && slug[2] === 'label' && slug[3]) {
-      const chats = await whatsappService.getChatsByLabel(decodeURIComponent(slug[3]), orgId)
-      return ok(chats)
     }
     if (slug[0] === 'api' && slug[1] === 'chats' && slug[2] && slug[3] === 'status') {
       const chatId = decodeURIComponent(slug[2])
@@ -493,13 +662,42 @@ async function handleRequest(
         return ok(updated)
       }
     }
-    if (slug[0] === 'api' && slug[1] === 'chats' && slug[2] && slug[3] === 'labels') {
+    if (
+      (slug[0] === 'api' || slug[0] === 'v1') &&
+      slug[1] === 'chats' &&
+      slug[2] &&
+      slug[3] === 'labels'
+    ) {
       const chatId = decodeURIComponent(slug[2])
       if (method === 'GET') return ok(await whatsappService.getChatLabels(chatId, orgId))
       if (method === 'POST') {
         const body = await req.json().catch(() => ({}))
-        if (!body.label_id) return fail('label_id required', 400)
-        return ok(await whatsappService.addChatLabel(chatId, String(body.label_id), orgId))
+        const listIds = Array.isArray(body.label_ids)
+          ? body.label_ids
+          : Array.isArray(body.labelIds)
+            ? body.labelIds
+            : null
+        if (listIds) {
+          for (const lid of listIds) {
+            await whatsappService.addChatLabel(chatId, String(lid), orgId)
+          }
+          return ok(await whatsappService.getChatLabels(chatId, orgId))
+        }
+        const singleLabelId = body.label_id || body.labelId
+        if (singleLabelId) {
+          return ok(await whatsappService.addChatLabel(chatId, String(singleLabelId), orgId))
+        }
+        const labelName = typeof body.name === 'string' ? body.name.trim() : typeof body.label === 'string' ? body.label.trim() : ''
+        if (labelName) {
+          const createdLabel = await whatsappService.createLabel(
+            orgId,
+            labelName,
+            typeof body.color === 'string' ? body.color : '#25D366',
+          )
+          await whatsappService.addChatLabel(chatId, createdLabel.id, orgId)
+          return ok(createdLabel, 201)
+        }
+        return fail('label_id required', 400)
       }
       if (method === 'DELETE' && slug[4]) {
         await whatsappService.removeChatLabel(chatId, decodeURIComponent(slug[4]), orgId)
@@ -520,8 +718,13 @@ async function handleRequest(
         return ok(label, 201, 'Resource created successfully')
       }
     }
-    if (method === 'DELETE' && slug[0] === 'api' && slug[1] === 'labels' && slug[2]) {
-      await whatsappService.deleteLabel(slug[2], orgId)
+    if (
+      method === 'DELETE' &&
+      (slug[0] === 'api' || slug[0] === 'v1') &&
+      slug[1] === 'labels' &&
+      slug[2]
+    ) {
+      await whatsappService.deleteLabel(decodeURIComponent(slug[2]), orgId)
       return ok({ success: true })
     }
 
@@ -557,6 +760,9 @@ async function handleRequest(
     }
     if (slug[0] === 'api' && slug[1] === 'webhooks' && slug[2]) {
       const whId = Number(slug[2])
+      if (!Number.isInteger(whId) || whId <= 0) {
+        return fail('Invalid webhook id', 400)
+      }
       if (method === 'POST' && slug[3] === 'test') {
         await whatsappService.dispatchWebhooks(orgId, null, 'test.ping', {
           message: 'OutreachAI WhatsApp test webhook ping',
@@ -564,9 +770,9 @@ async function handleRequest(
         })
         return ok({ queued: true })
       }
-      if (method === 'PUT') {
+      if (method === 'PUT' || method === 'PATCH') {
         const body = await req.json().catch(() => ({}))
-        return ok(await whatsappService.updateWebhook(whId, body))
+        return ok(await whatsappService.updateWebhook(orgId, whId, body))
       }
       if (method === 'DELETE') {
         await whatsappService.deleteWebhook(whId, orgId)
@@ -604,10 +810,10 @@ async function handleRequest(
       return ok(t, 201, 'Resource created successfully')
     }
     if ((slug[0] === 'api' || slug[0] === 'v1') && slug[1] === 'tickets' && slug[2]) {
-      const id = slug[2]
+      const id = decodeURIComponent(slug[2])
       if (method === 'PUT' || method === 'PATCH') {
         const body = await req.json().catch(() => ({}))
-        return ok(await whatsappService.updateTicket(id, orgId, body))
+        return ok(await whatsappService.updateTicket(orgId, id, body))
       }
       if (method === 'DELETE') {
         await whatsappService.deleteTicket(id, orgId)
@@ -661,10 +867,15 @@ async function handleRequest(
       return ok({ reply })
     }
 
-    if (method === 'GET' && route === '/v1/knowledge-base') {
+    if (method === 'GET' && (route === '/v1/knowledge-base' || route === '/api/knowledge-base')) {
       return ok(await whatsappService.listKnowledgeBase(orgId))
     }
-    if (method === 'POST' && route === '/v1/knowledge-base/faq/create') {
+    if (
+      method === 'POST' &&
+      (route === '/v1/knowledge-base/faq/create' ||
+        route === '/v1/knowledge-base' ||
+        route === '/v1/knowledge-base/faq')
+    ) {
       const body = await req.json().catch(() => ({}))
       if (!body.question || !body.answer) return fail('question and answer required', 400)
       const faq = await whatsappService.createFaq(
@@ -675,20 +886,43 @@ async function handleRequest(
       return ok(faq, 201, 'Resource created successfully')
     }
     if (
-      method === 'DELETE' &&
       slug[0] === 'v1' &&
       slug[1] === 'knowledge-base' &&
       slug[2] === 'faq' &&
-      slug[3]
+      slug[3] &&
+      slug[3] !== 'create'
     ) {
-      await whatsappService.deleteFaq(slug[3], orgId)
-      return ok({ success: true })
+      const faqId = decodeURIComponent(slug[3])
+      if (method === 'PATCH' || method === 'PUT') {
+        const body = await req.json().catch(() => ({}))
+        return ok(await whatsappService.updateFaq(orgId, faqId, body))
+      }
+      if (method === 'DELETE') {
+        await whatsappService.deleteFaq(faqId, orgId)
+        return ok({ success: true })
+      }
+    }
+    if (
+      slug[0] === 'v1' &&
+      slug[1] === 'knowledge-base' &&
+      slug[2] &&
+      slug[2] !== 'faq' &&
+      slug.length === 3
+    ) {
+      const faqId = decodeURIComponent(slug[2])
+      if (method === 'PATCH' || method === 'PUT') {
+        const body = await req.json().catch(() => ({}))
+        return ok(await whatsappService.updateFaq(orgId, faqId, body))
+      }
+      if (method === 'DELETE') {
+        await whatsappService.deleteFaq(faqId, orgId)
+        return ok({ success: true })
+      }
     }
 
-    // ── Scheduled Messages ───────────────────────────────────────────────────
+    // ── Scheduled Messages (Pure Read + Retry + Mark-Sent + Delete) ──────────
     if (route === '/api/scheduled') {
       if (method === 'GET') {
-        void sessionService.processDueScheduledMessages().catch(() => {})
         return ok(await whatsappService.listScheduled(orgId))
       }
       if (method === 'POST') {
@@ -701,13 +935,24 @@ async function handleRequest(
           typeof body.mediaFilename === 'string' && body.mediaFilename.trim()
             ? body.mediaFilename.trim()
             : null
-        const scheduledAt = body.scheduled_at ? new Date(String(body.scheduled_at)) : null
+        const bookingId =
+          typeof body.bookingId === 'string' && body.bookingId.trim()
+            ? body.bookingId.trim()
+            : typeof body.booking_id === 'string' && body.booking_id.trim()
+              ? body.booking_id.trim()
+              : undefined
+        const scheduledAt = body.scheduled_at
+          ? new Date(String(body.scheduled_at))
+          : body.scheduledAt
+            ? new Date(String(body.scheduledAt))
+            : null
         if (!chatId || (!message && !mediaUrl) || !scheduledAt || Number.isNaN(scheduledAt.getTime())) {
           return fail('chat_id, message (or mediaUrl), and valid scheduled_at are required', 400)
         }
         const item = await whatsappService.createScheduled(orgId, {
           chatId,
           orgPhone: getPhoneParam(req) || String(body.org_phone || 'default'),
+          bookingId,
           message: message || (mediaType === 'ptt' ? '🎙️ Scheduled voice note' : `📎 ${mediaFilename || 'Attachment'}`),
           scheduledAt,
           mediaUrl,
@@ -717,8 +962,146 @@ async function handleRequest(
         return ok(item, 201, 'Resource created successfully')
       }
     }
-    if (method === 'DELETE' && slug[0] === 'api' && slug[1] === 'scheduled' && slug[2]) {
-      await whatsappService.deleteScheduled(slug[2], orgId)
+    if (slug[0] === 'api' && slug[1] === 'scheduled' && slug[2]) {
+      const schedId = decodeURIComponent(slug[2])
+
+      if (method === 'POST' && slug[3] === 'retry') {
+        const item = await prisma.wa_scheduled_message.findFirst({
+          where: { id: schedId, orgId },
+        })
+        if (!item || (item.orgId && item.orgId !== orgId)) {
+          return fail('Scheduled message not found', 404)
+        }
+        await prisma.wa_scheduled_message.update({
+          where: { id: item.id },
+          data: { status: 'pending', error: null, scheduledAt: new Date() },
+        })
+        await executeWaScheduledJob({
+          id: item.id,
+          orgId,
+          chatId: item.chatId,
+          orgPhone: item.orgPhone,
+          message: item.message,
+        }).catch(() => {})
+        const refreshed =
+          (await prisma.wa_scheduled_message.findFirst({
+            where: { id: item.id, orgId },
+          })) ?? item
+        const digits = normalizeWhatsAppDigits(refreshed.chatId) || ''
+        return ok({
+          ...refreshed,
+          wa_me_url: digits
+            ? buildWaMeUrl(digits, refreshed.message, {
+                mediaUrl: refreshed.mediaUrl,
+                mediaType: refreshed.mediaType,
+                mediaFilename: refreshed.mediaFilename,
+              })
+            : '',
+        })
+      }
+
+      if (method === 'POST' && slug[3] === 'mark-sent') {
+        const item = await prisma.wa_scheduled_message.findFirst({
+          where: { id: schedId, orgId },
+        })
+        if (!item || (item.orgId && item.orgId !== orgId)) {
+          return fail('Scheduled message not found', 404)
+        }
+        const targetUserId = userId || org.userId
+        if (item.status !== 'sent' && targetUserId) {
+          await recordManualWaMeSend({
+            userId: targetUserId,
+            toPhone: item.chatId,
+            message: item.message,
+            mediaUrl: item.mediaUrl,
+            mediaType: item.mediaType,
+            mediaFilename: item.mediaFilename,
+          }).catch(() => {})
+        }
+        const updated = await prisma.wa_scheduled_message.update({
+          where: { id: item.id },
+          data: { status: 'sent', sentAt: new Date(), error: null },
+        })
+        return ok(updated)
+      }
+
+      if (method === 'DELETE' && slug.length === 3) {
+        await whatsappService.deleteScheduled(schedId, orgId)
+        return ok({ success: true })
+      }
+    }
+
+    // ── Global STOP Opt-Outs (/api/v2/wa/api/opt-outs) ───────────────────────
+    if (route === '/api/opt-outs') {
+      if (method === 'GET') {
+        const rows = await prisma.wa_opt_out.findMany({
+          where: { orgId },
+          orderBy: { createdAt: 'desc' },
+          take: 500,
+        })
+        return ok(rows)
+      }
+      if (method === 'POST') {
+        const body = await req.json().catch(() => ({}))
+        const digits = normalizeWhatsAppDigits(String(body.phone || body.toPhone || ''))
+        if (!digits) return fail('Valid phone number (7–15 digits) is required', 400)
+        const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : 'STOP'
+        const source =
+          typeof body.source === 'string' && body.source.trim()
+            ? body.source.trim()
+            : 'manual_dashboard'
+        const targetUserId = userId || org.userId
+
+        if (targetUserId) {
+          await recordWhatsAppOptOut({
+            userId: targetUserId,
+            phone: digits,
+            reason,
+            source,
+            orgId,
+          })
+        }
+
+        const row = await prisma.wa_opt_out.upsert({
+          where: { orgId_phone: { orgId, phone: digits } },
+          create: {
+            orgId,
+            userId: targetUserId || orgId,
+            phone: digits,
+            reason,
+            source,
+          },
+          update: { reason, source },
+        })
+        return ok(row, 201, 'Opt-out recorded')
+      }
+    }
+    if (method === 'DELETE' && slug[0] === 'api' && slug[1] === 'opt-outs' && slug[2]) {
+      const phoneOrId = decodeURIComponent(slug[2])
+      const digits = normalizeWhatsAppDigits(phoneOrId)
+      await prisma.wa_opt_out.deleteMany({
+        where: {
+          orgId,
+          OR: [
+            { id: phoneOrId },
+            { phone: phoneOrId },
+            ...(digits ? [{ phone: digits }] : []),
+          ],
+        },
+      })
+      const targetUserId = userId || org.userId
+      if (targetUserId && digits) {
+        try {
+          await prisma.lead.updateMany({
+            where: {
+              leadList: { userId: targetUserId },
+              status: 'unsubscribed',
+              phone: { contains: digits.slice(-10) },
+            },
+            data: { status: 'pending' },
+          })
+        } catch {}
+      }
       return ok({ success: true })
     }
 
@@ -773,11 +1156,45 @@ async function handleRequest(
       return ok(await waBroadcastService.markRecipientSentViaWaMe(slug[3], targetUserId))
     }
 
-    if (method === 'DELETE' && slug[0] === 'api' && slug[1] === 'broadcasts' && slug[2]) {
+    if (
+      method === 'PATCH' &&
+      slug[0] === 'api' &&
+      slug[1] === 'broadcasts' &&
+      slug[2] &&
+      slug.length === 3
+    ) {
+      const body = await req.json().catch(() => ({}))
+      const rawAction = String(
+        body.action ||
+          (body.status === 'paused'
+            ? 'pause'
+            : body.status === 'active'
+              ? 'resume'
+              : ''),
+      ).trim() as BroadcastControlAction
+      if (rawAction !== 'pause' && rawAction !== 'resume' && rawAction !== 'retry_failed') {
+        return fail('action must be pause, resume, or retry_failed', 400)
+      }
+      const { waBroadcastService } = await import('@/lib/whatsapp/broadcastService')
+      const updated = await waBroadcastService.updateBroadcastStatus(
+        orgId,
+        decodeURIComponent(slug[2]),
+        rawAction,
+      )
+      return ok(updated)
+    }
+
+    if (
+      method === 'DELETE' &&
+      slug[0] === 'api' &&
+      slug[1] === 'broadcasts' &&
+      slug[2] &&
+      slug.length === 3
+    ) {
       const targetUserId = userId || org.userId
       if (!targetUserId) return fail('User context required', 400)
       const { waBroadcastService } = await import('@/lib/whatsapp/broadcastService')
-      return ok(await waBroadcastService.deleteBroadcast(slug[2], targetUserId))
+      return ok(await waBroadcastService.deleteBroadcast(decodeURIComponent(slug[2]), targetUserId))
     }
 
     // ── Analytics, Search, Stats, Team & SSE ─────────────────────────────────
@@ -846,9 +1263,24 @@ async function handleRequest(
 
     return fail(`Unknown WhatsApp endpoint: ${method} /api/v2/wa${route}`, 404)
   } catch (err) {
+    if (err instanceof MediaVaultTooLargeError) {
+      return fail(err.message, 413)
+    }
+    if (err instanceof UnsafeOutboundUrlError) {
+      return fail(err.message, 400)
+    }
     const message = err instanceof Error ? err.message : 'Internal WhatsApp gateway error'
+    if (/exceeds 4 mb|payload too large/i.test(message)) {
+      return fail(message, 413)
+    }
+    if (/not found/i.test(message)) {
+      return fail(message, 404)
+    }
+    if (/forbidden|admin access/i.test(message)) {
+      return fail(message, 403)
+    }
     const isClientErr =
-      /not connected|not found|invalid|required|initializing/i.test(message)
+      /not connected|invalid|unsafe|blocked|required|initializing|no valid whatsapp/i.test(message)
     return fail(message, isClientErr ? 400 : 500)
   }
 }

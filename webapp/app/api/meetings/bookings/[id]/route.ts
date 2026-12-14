@@ -40,5 +40,14 @@ export async function PATCH(
     data: { status: 'cancelled' },
   })
 
+  await Promise.resolve(
+    prisma.wa_scheduled_message?.deleteMany?.({
+      where: {
+        bookingId: booking.id,
+        status: { in: ['pending', 'awaiting_phone'] },
+      },
+    }),
+  ).catch(() => {})
+
   return NextResponse.json({ booking: { id: updated.id, status: updated.status } })
 }

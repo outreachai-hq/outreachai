@@ -32,69 +32,110 @@ async function hydrateEventPayload(
   const callId = typeof payload.callId === 'string' && payload.callId.trim() ? payload.callId.trim() : null
   const convId = typeof payload.conversationId === 'string' && payload.conversationId.trim() ? payload.conversationId.trim() : null
 
+  const rawPhone =
+    (typeof payload.phone === 'string' && payload.phone.trim()) ||
+    (typeof payload.guestPhone === 'string' && payload.guestPhone.trim()) ||
+    ''
+  const phoneDigits = rawPhone.replace(/\D/g, '')
+  const phoneTail10 = phoneDigits.length >= 7 ? phoneDigits.slice(-10) : null
+
+  const leadSelect = {
+    id: true,
+    firstName: true,
+    lastName: true,
+    email: true,
+    company: true,
+    phone: true,
+    status: true,
+    score: true,
+    openCount: true,
+    clickCount: true,
+    tags: true,
+  } as const
+
+  const convSelect = {
+    id: true,
+    channel: true,
+    status: true,
+    leadId: true,
+    contactId: true,
+  } as const
+
   const [lead, deal, call, conversation] = await Promise.all([
     leadId && prisma.lead?.findFirst
-      ? prisma.lead.findFirst({
-          where: { id: leadId, leadList: { userId } },
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-            email: true,
-            company: true,
-            phone: true,
-            status: true,
-            score: true,
-            openCount: true,
-            clickCount: true,
-            tags: true,
-          },
-        }).catch(() => null)
-      : Promise.resolve(null),
+      ? Promise.resolve(
+          prisma.lead.findFirst({
+            where: { id: leadId, leadList: { userId } },
+            select: leadSelect,
+          }),
+        ).catch(() => null)
+      : phoneTail10 && prisma.lead?.findFirst
+        ? Promise.resolve(
+            prisma.lead.findFirst({
+              where: {
+                leadList: { userId },
+                phone: { contains: phoneTail10 },
+              },
+              select: leadSelect,
+            }),
+          ).catch(() => null)
+        : Promise.resolve(null),
     dealId && prisma.deal?.findFirst
-      ? prisma.deal.findFirst({
-          where: { id: dealId, userId },
-          select: {
-            id: true,
-            title: true,
-            value: true,
-            status: true,
-            stageId: true,
-            pipelineId: true,
-            contactId: true,
-          },
-        }).catch(() => null)
+      ? Promise.resolve(
+          prisma.deal.findFirst({
+            where: { id: dealId, userId },
+            select: {
+              id: true,
+              title: true,
+              value: true,
+              status: true,
+              stageId: true,
+              pipelineId: true,
+              contactId: true,
+            },
+          }),
+        ).catch(() => null)
       : Promise.resolve(null),
     callId && prisma.call?.findFirst
-      ? prisma.call.findFirst({
-          where: { id: callId, userId },
-          select: {
-            id: true,
-            outcome: true,
-            durationSec: true,
-            direction: true,
-            status: true,
-            leadId: true,
-            contactId: true,
-          },
-        }).catch(() => null)
+      ? Promise.resolve(
+          prisma.call.findFirst({
+            where: { id: callId, userId },
+            select: {
+              id: true,
+              outcome: true,
+              durationSec: true,
+              direction: true,
+              status: true,
+              leadId: true,
+              contactId: true,
+            },
+          }),
+        ).catch(() => null)
       : Promise.resolve(null),
     convId && prisma.conversation?.findFirst
-      ? prisma.conversation.findFirst({
-          where: { id: convId, userId },
-          select: {
-            id: true,
-            channel: true,
-            status: true,
-            leadId: true,
-            contactId: true,
-          },
-        }).catch(() => null)
-      : Promise.resolve(null),
+      ? Promise.resolve(
+          prisma.conversation.findFirst({
+            where: { id: convId, userId },
+            select: convSelect,
+          }),
+        ).catch(() => null)
+      : phoneTail10 && prisma.conversation?.findFirst
+        ? Promise.resolve(
+            prisma.conversation.findFirst({
+              where: {
+                userId,
+                smsPhone: { contains: phoneTail10 },
+              },
+              orderBy: { lastMessageAt: 'desc' },
+              select: convSelect,
+            }),
+          ).catch(() => null)
+        : Promise.resolve(null),
   ])
 
   if (lead) {
     hydrated.lead = lead
+    if (!hydrated.leadId) hydrated.leadId = lead.id
     if (hydrated.score === undefined) hydrated.score = lead.score
     if (hydrated.status === undefined) hydrated.status = lead.status
     if (hydrated.email === undefined) hydrated.email = lead.email
@@ -102,12 +143,6 @@ async function hydrateEventPayload(
     if (hydrated.openCount === undefined) hydrated.openCount = lead.openCount
     if (hydrated.clickCount === undefined) hydrated.clickCount = lead.clickCount
     if (hydrated.phone === undefined && lead.phone) hydrated.phone = lead.phone
-  }
-
-  if (deal) {
-    hydrated.deal = deal
-    if (hydrated.value === undefined) hydrated.value = deal.value ?? 0
-    if (hydrated.contactId === undefined && deal.contactId) hydrated.contactId = deal.contactId
   }
 
   if (call) {
@@ -120,9 +155,80 @@ async function hydrateEventPayload(
 
   if (conversation) {
     hydrated.conversation = conversation
+    if (!hydrated.conversationId) hydrated.conversationId = conversation.id
     if (hydrated.channel === undefined) hydrated.channel = conversation.channel
     if (hydrated.leadId === undefined && conversation.leadId) hydrated.leadId = conversation.leadId
     if (hydrated.contactId === undefined && conversation.contactId) hydrated.contactId = conversation.contactId
+  }
+
+  // Resolve contactId / dealId by phone-matched lead when missing so deal.* actions work on WhatsApp triggers
+  if (!hydrated.contactId && lead?.email && prisma.contact?.findFirst) {
+    const matchedContact = await Promise.resolve(
+      prisma.contact.findFirst({
+        where: { userId, email: { equals: lead.email, mode: 'insensitive' } },
+        select: { id: true },
+      }),
+    ).catch(() => null)
+    if (matchedContact?.id) {
+      hydrated.contactId = matchedContact.id
+    }
+  }
+
+  let resolvedDeal = deal
+  if (!resolvedDeal && hydrated.leadId && prisma.deal?.findFirst) {
+    const runWithDeal = prisma.agentRun?.findFirst
+      ? await Promise.resolve(
+          prisma.agentRun.findFirst({
+            where: {
+              leadId: String(hydrated.leadId),
+              dealId: { not: null },
+              agent: { userId },
+            },
+            orderBy: { createdAt: 'desc' },
+            select: { dealId: true },
+          }),
+        ).catch(() => null)
+      : null
+
+    if (runWithDeal?.dealId) {
+      resolvedDeal = await Promise.resolve(
+        prisma.deal.findFirst({
+          where: { id: runWithDeal.dealId, userId },
+          select: {
+            id: true,
+            title: true,
+            value: true,
+            status: true,
+            stageId: true,
+            pipelineId: true,
+            contactId: true,
+          },
+        }),
+      ).catch(() => null)
+    } else if (hydrated.contactId) {
+      resolvedDeal = await Promise.resolve(
+        prisma.deal.findFirst({
+          where: { userId, contactId: String(hydrated.contactId), status: 'open' },
+          orderBy: { updatedAt: 'desc' },
+          select: {
+            id: true,
+            title: true,
+            value: true,
+            status: true,
+            stageId: true,
+            pipelineId: true,
+            contactId: true,
+          },
+        }),
+      ).catch(() => null)
+    }
+  }
+
+  if (resolvedDeal) {
+    hydrated.deal = resolvedDeal
+    if (!hydrated.dealId) hydrated.dealId = resolvedDeal.id
+    if (hydrated.value === undefined) hydrated.value = resolvedDeal.value ?? 0
+    if (hydrated.contactId === undefined && resolvedDeal.contactId) hydrated.contactId = resolvedDeal.contactId
   }
 
   return hydrated
@@ -133,10 +239,11 @@ export async function runWorkflowsForEvent(
   userId: string,
   payload: Record<string, unknown>
 ): Promise<void> {
+  if (!prisma.workflow?.findMany) return
   const workflows = await prisma.workflow.findMany({
     where: { triggerKey, userId, active: true },
   })
-  if (workflows.length === 0) return
+  if (!Array.isArray(workflows) || workflows.length === 0) return
 
   const hydratedPayload = await hydrateEventPayload(userId, payload)
 
@@ -394,7 +501,8 @@ async function executeAction(
       break
     }
 
-    // ── Conversation actions (scoped via userId) ─────────────────────────────
+    // ── Conversation / Inbox actions (scoped via userId) ─────────────────────
+    case 'inbox.add_label':
     case 'conversation.add_label': {
       if (!conversationId || !cfg.label) return
       const conv = await prisma.conversation.findFirst({ where: { id: conversationId, userId }, select: { id: true, labels: true } })
@@ -405,6 +513,7 @@ async function executeAction(
       }
       break
     }
+    case 'inbox.mark_done':
     case 'conversation.mark_done': {
       if (!conversationId) return
       await prisma.conversation.updateMany({
@@ -441,6 +550,14 @@ async function executeAction(
       const { normalizeWhatsAppDigits, buildWaMeUrl, sendWhatsAppSmart } = await import('@/lib/whatsapp/sendHelper')
       const digits = normalizeWhatsAppDigits(targetPhone)
       if (!digits) return
+
+      const optedOut = await Promise.resolve(
+        prisma.wa_opt_out?.findFirst?.({
+          where: { userId, phone: digits },
+          select: { id: true },
+        }),
+      ).catch(() => null)
+      if (optedOut) return
 
       const sent = await sendWhatsAppSmart({
         userId,

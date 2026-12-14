@@ -86,15 +86,47 @@ async function evaluateCondition(
       })
       return !!lead?.lastClickedAt && lead.lastClickedAt >= since
     }
-    // Scoped to this lead's address: counting every message of the user made
-    // one reply anywhere send ALL leads down the "replied" branch.
+    // Scoped to this lead's address & WhatsApp phone: counting every message of
+    // the user made one reply anywhere send ALL leads down the "replied" branch.
     case 'replied': {
-      const email = await leadEmail(cl.leadId)
-      if (!email) return false
-      const replies = await prisma.emailMessage.count({
-        where: { userId, to: { equals: email, mode: 'insensitive' }, status: 'replied', repliedAt: { gte: since } },
+      const leadRow = await prisma.lead.findUnique({
+        where: { id: cl.leadId },
+        select: { email: true, phone: true },
       })
-      return replies > 0
+      const email = leadRow?.email?.trim() || null
+      if (email) {
+        const replies = await prisma.emailMessage.count({
+          where: { userId, to: { equals: email, mode: 'insensitive' }, status: 'replied', repliedAt: { gte: since } },
+        })
+        if (replies > 0) return true
+      }
+
+      const rawPhone =
+        leadRow?.phone?.trim() ||
+        (cl as { lead?: { phone?: string | null } }).lead?.phone?.trim() ||
+        null
+      const digits = rawPhone ? rawPhone.replace(/\D/g, '') : ''
+      const tail10 = digits.length >= 7 ? digits.slice(-10) : null
+
+      const convOr: Array<Record<string, unknown>> = [{ leadId: cl.leadId }]
+      if (tail10) convOr.push({ channel: 'whatsapp', smsPhone: { contains: tail10 } })
+      if (email) convOr.push({ participantEmail: { equals: email, mode: 'insensitive' } })
+
+      let convReply: { id: string } | null = null
+      try {
+        convReply =
+          (await prisma.conversation?.findFirst?.({
+            where: {
+              userId,
+              OR: convOr,
+              messages: { some: { direction: 'in', sentAt: { gte: since } } },
+            },
+            select: { id: true },
+          })) ?? null
+      } catch {
+        convReply = null
+      }
+      return Boolean(convReply)
     }
     case 'bounced': {
       const email = await leadEmail(cl.leadId)
@@ -245,23 +277,39 @@ function emptyResult(): RunResult {
 
 async function checkAndAutoStopRepliedLeads(
   userId: string,
-  leads: Array<{ id: string; leadId: string; campaignId: string; lead: { email: string | null } }>,
+  leads: Array<{
+    id: string
+    leadId: string
+    campaignId: string
+    lead: { email: string | null; phone?: string | null }
+  }>,
 ): Promise<Set<string>> {
   const stoppedIds = new Set<string>()
   for (const cl of leads) {
-    if (!cl.lead.email) continue
+    const email = cl.lead.email?.trim() || null
+    const rawPhone = cl.lead.phone?.trim() || null
+    const phoneDigits = rawPhone ? rawPhone.replace(/\D/g, '') : ''
+    const tail10 = phoneDigits.length >= 7 ? phoneDigits.slice(-10) : null
+
+    const convOr: Array<Record<string, unknown>> = [{ leadId: cl.leadId }]
+    if (email) convOr.push({ participantEmail: email })
+    if (tail10) convOr.push({ channel: 'whatsapp', smsPhone: { contains: tail10 } })
+
     const hasReply = await prisma.conversation.findFirst({
       where: {
         userId,
-        participantEmail: cl.lead.email,
+        OR: convOr,
         messages: { some: { direction: 'in' } },
       },
       select: { id: true },
     })
-    const emailReplied = hasReply ? null : await prisma.emailMessage.findFirst({
-      where: { userId, to: cl.lead.email, status: 'replied' },
-      select: { id: true },
-    })
+    const emailReplied =
+      !hasReply && email
+        ? await prisma.emailMessage.findFirst({
+            where: { userId, to: email, status: 'replied' },
+            select: { id: true },
+          })
+        : null
     if (hasReply || emailReplied) {
       await prisma.campaignLead.update({
         where: { id: cl.id },
@@ -600,14 +648,69 @@ export async function runStepForCampaignLead(
   }
 
   // ── WHATSAPP STEP ───────────────────────────────────────────────────────────
-  // Sends via mfapis-v2 when the user has configured WA credentials.
-  // Falls back to a manual Task when not configured.
-  // Skips (advances) if the lead has no phone number.
+  // Honors campaign send window & global STOP opt-outs (`wa_opt_out`), sends via
+  // OutreachAI's native Baileys WhatsApp engine, and falls back to a 1-click Task
+  // including `smart.waMeUrl` when QR is disconnected.
   if (step.type === 'whatsapp_message') {
+    const within = cl.campaign.schedule
+      ? isWithinSchedule(cl.campaign.schedule)
+      : (() => {
+          const [winStart, winEnd] = parseSendWindow(cl.campaign.sendWindow)
+          return isWithinSendWindow(cl.campaign.timezone, winStart, winEnd)
+        })()
+    if (!within) {
+      await prisma.campaignLead.update({
+        where: { id: cl.id },
+        data: { nextActionAt: new Date(Date.now() + 30 * 60_000) },
+      })
+      return { skipped: 1 }
+    }
+
     if (!cl.lead.phone) {
       await prisma.campaignLead.update({ where: { id: cl.id }, data: advanceData })
       return { skipped: 1 }
     }
+
+    const { buildWaMeUrl, normalizeWhatsAppDigits, sendWhatsAppSmart } = await import(
+      '@/lib/whatsapp/sendHelper'
+    )
+    const { ensureUserWaOrg } = await import('@/lib/whatsapp/whatsappService')
+
+    const cleanDigits = normalizeWhatsAppDigits(cl.lead.phone)
+    if (!cleanDigits) {
+      await prisma.campaignLead.update({
+        where: { id: cl.id },
+        data: { ...advanceData, lastError: 'WhatsApp step skipped: invalid phone number' },
+      })
+      return { skipped: 1 }
+    }
+
+    // Check global WhatsApp STOP opt-out list before sending
+    const org = await ensureUserWaOrg(userId).catch(() => null)
+    const optedOut = await Promise.resolve(
+      prisma.wa_opt_out?.findFirst?.({
+        where: {
+          OR: [
+            ...(org?.id ? [{ orgId: org.id, phone: cleanDigits }] : []),
+            { userId, phone: cleanDigits },
+          ],
+        },
+        select: { id: true },
+      }),
+    ).catch(() => null)
+    if (optedOut) {
+      await prisma.campaignLead.update({
+        where: { id: cl.id },
+        data: {
+          status: 'unsubscribed',
+          autoStopped: true,
+          stoppedReason: 'unsubscribe',
+          nextActionAt: null,
+        },
+      })
+      return { skipped: 1 }
+    }
+
     const vars = {
       firstName: cl.lead.firstName,
       lastName: cl.lead.lastName ?? '',
@@ -616,33 +719,36 @@ export async function runStepForCampaignLead(
       aiOpener: cl.lead.aiOpener ?? '',
     }
     const body = stripHtml(applyVars(step.message ?? '', vars))
+    let waMeUrl = buildWaMeUrl(cleanDigits, body)
 
     // Send via OutreachAI's native embedded Baileys WhatsApp engine
     try {
-      const { sendWhatsAppSmart } = await import('@/lib/whatsapp')
       const smart = await sendWhatsAppSmart({
         userId,
-        toPhone: cl.lead.phone,
+        toPhone: cleanDigits,
         message: body,
       })
       if (smart.ok) {
         await prisma.campaignLead.update({ where: { id: cl.id }, data: advanceData })
-        Activity.whatsappSent({ userId, leadId: cl.leadId, campaignId: cl.campaignId, phone: cl.lead.phone }).catch(() => {})
+        Activity.whatsappSent({ userId, leadId: cl.leadId, campaignId: cl.campaignId, phone: cleanDigits }).catch(() => {})
         return { tasksCreated: 1 }
+      }
+      if (smart.waMeUrl) {
+        waMeUrl = smart.waMeUrl
       }
     } catch {
       // Fall back to creating a manual WhatsApp task below
     }
 
-    // Fallback: create a manual Task
+    // Fallback: create a manual Task with 1-click wa.me deep link
     const task = await prisma.task.create({
       data: {
         userId,
         leadId: cl.leadId,
         campaignId: cl.campaignId,
         type: 'whatsapp',
-        title: `WhatsApp ${cl.lead.firstName} · ${cl.lead.phone}`,
-        notes: body,
+        title: `WhatsApp ${cl.lead.firstName} · +${cleanDigits}`,
+        notes: `${body}\n\nOpen in WhatsApp: ${waMeUrl}`,
       },
     })
     await prisma.campaignLead.update({ where: { id: cl.id }, data: advanceData })

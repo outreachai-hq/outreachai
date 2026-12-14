@@ -1,13 +1,28 @@
 import { prisma } from '@/lib/prisma'
 import {
   buildWaMeUrl,
+  isPhoneOptedOut,
   normalizeWhatsAppDigits,
   recordManualWaMeSend,
   sendWhatsAppSmart,
 } from './sendHelper'
 import { ensureUserWaOrg } from './whatsappService'
 
-function renderTemplate(
+export function evaluateSpintax(text: string): string {
+  let result = text
+  const spinRe = /\{([^{}]*\|[^{}]*)\}/g
+  let safety = 0
+  while (spinRe.test(result) && safety < 20) {
+    result = result.replace(spinRe, (_match, inner: string) => {
+      const choices = inner.split('|')
+      return choices[Math.floor(Math.random() * choices.length)] ?? ''
+    })
+    safety++
+  }
+  return result
+}
+
+export function renderTemplate(
   template: string,
   vars: {
     firstName?: string | null
@@ -17,13 +32,13 @@ function renderTemplate(
   },
 ): string {
   const fullName = `${vars.firstName ?? ''} ${vars.lastName ?? ''}`.trim()
-  return template
+  const substituted = template
     .replace(/\{\{\s*firstName\s*\}\}/gi, vars.firstName || 'there')
     .replace(/\{\{\s*lastName\s*\}\}/gi, vars.lastName || '')
     .replace(/\{\{\s*name\s*\}\}/gi, fullName || 'there')
     .replace(/\{\{\s*company\s*\}\}/gi, vars.company || 'your team')
     .replace(/\{\{\s*headline\s*\}\}/gi, vars.headline || '')
-    .trim()
+  return evaluateSpintax(substituted).trim()
 }
 
 export interface CreateBroadcastInput {
@@ -45,6 +60,8 @@ export interface CreateBroadcastInput {
   maxJitterSec?: number
 }
 
+export type BroadcastControlAction = 'pause' | 'resume' | 'retry_failed'
+
 class WaBroadcastService {
   async listBroadcasts(userId: string) {
     const broadcasts = await prisma.wa_broadcast.findMany({
@@ -59,27 +76,43 @@ class WaBroadcastService {
       take: 25,
     })
 
-    return broadcasts.map((b) => {
-      const nextPending = b.recipients.find((r) => r.status === 'pending') ?? null
-      return {
-        ...b,
-        nextPending: nextPending
-          ? {
-              id: nextPending.id,
-              phone: nextPending.phone,
-              recipientName: nextPending.recipientName,
-              company: nextPending.company,
-              renderedMessage: nextPending.renderedMessage,
-              scheduledAt: nextPending.scheduledAt.toISOString(),
-              waMeUrl: buildWaMeUrl(nextPending.phone, nextPending.renderedMessage, {
-                mediaUrl: b.mediaUrl,
-                mediaType: b.mediaType,
-                mediaFilename: b.mediaFilename,
-              }),
-            }
-          : null,
-      }
-    })
+    return Promise.all(
+      broadcasts.map(async (b) => {
+        const directPendingRows =
+          (await prisma.wa_broadcast_recipient
+            .findMany({
+              where: { broadcastId: b.id, status: 'pending' },
+              orderBy: { scheduledAt: 'asc' },
+              take: 1,
+            })
+            .catch(() => [])) || []
+
+        const nextPending =
+          directPendingRows[0] ?? b.recipients?.find((r) => r.status === 'pending') ?? null
+
+        return {
+          ...b,
+          nextPending: nextPending
+            ? {
+                id: nextPending.id,
+                phone: nextPending.phone,
+                recipientName: nextPending.recipientName,
+                company: nextPending.company,
+                renderedMessage: nextPending.renderedMessage,
+                scheduledAt:
+                  nextPending.scheduledAt instanceof Date
+                    ? nextPending.scheduledAt.toISOString()
+                    : String(nextPending.scheduledAt),
+                waMeUrl: buildWaMeUrl(nextPending.phone, nextPending.renderedMessage, {
+                  mediaUrl: b.mediaUrl,
+                  mediaType: b.mediaType,
+                  mediaFilename: b.mediaFilename,
+                }),
+              }
+            : null,
+        }
+      }),
+    )
   }
 
   async createBroadcast(input: CreateBroadcastInput) {
@@ -99,18 +132,19 @@ class WaBroadcastService {
     }> = []
 
     if (input.leadListId) {
-      const leads = await prisma.lead.findMany({
-        where: { leadListId: input.leadListId, leadList: { userId: input.userId } },
-        select: {
-          id: true,
-          phone: true,
-          firstName: true,
-          lastName: true,
-          company: true,
-          headline: true,
-          status: true,
-        },
-      })
+      const leads =
+        (await prisma.lead.findMany({
+          where: { leadListId: input.leadListId, leadList: { userId: input.userId } },
+          select: {
+            id: true,
+            phone: true,
+            firstName: true,
+            lastName: true,
+            company: true,
+            headline: true,
+            status: true,
+          },
+        })) || []
       for (const l of leads) {
         rawCandidates.push({
           leadId: l.id,
@@ -135,6 +169,40 @@ class WaBroadcastService {
       }
     }
 
+    // Preload opted-out phone numbers & unsubscribed leads for O(1) fast check alongside isPhoneOptedOut
+    const [optOutRows, unsubLeads] = await Promise.all([
+      Promise.resolve(
+        prisma.wa_opt_out.findMany({
+          where: { OR: [{ orgId: org.id }, { userId: input.userId }] },
+          select: { phone: true },
+        }),
+      ).catch(() => []),
+      Promise.resolve(
+        prisma.lead.findMany({
+          where: { leadList: { userId: input.userId }, status: 'unsubscribed' },
+          select: { phone: true, status: true },
+        }),
+      ).catch(() => []),
+    ])
+
+    const optedOutDigits = new Set<string>()
+    const optedOutTail10 = new Set<string>()
+    for (const row of optOutRows || []) {
+      const d = normalizeWhatsAppDigits(row.phone)
+      if (d) {
+        optedOutDigits.add(d)
+        if (d.length >= 10) optedOutTail10.add(d.slice(-10))
+      }
+    }
+    for (const lead of unsubLeads || []) {
+      if (lead.status && lead.status !== 'unsubscribed') continue
+      const d = normalizeWhatsAppDigits(lead.phone)
+      if (d) {
+        optedOutDigits.add(d)
+        if (d.length >= 10) optedOutTail10.add(d.slice(-10))
+      }
+    }
+
     const seenPhones = new Set<string>()
     const validRows: Array<{
       leadId: string | null
@@ -148,6 +216,7 @@ class WaBroadcastService {
     }> = []
 
     let skippedCount = 0
+    let suppressedByOptOut = 0
     let cursorMs = Date.now()
     let sentInCurrentDayBucket = 0
 
@@ -159,8 +228,16 @@ class WaBroadcastService {
       }
       seenPhones.add(digits)
 
-      if (c.unsubscribed) {
+      const tail10 = digits.length >= 10 ? digits.slice(-10) : digits
+      const isSuppressed =
+        Boolean(c.unsubscribed) ||
+        optedOutDigits.has(digits) ||
+        (tail10.length >= 10 && optedOutTail10.has(tail10)) ||
+        (await isPhoneOptedOut(input.userId, digits))
+
+      if (isSuppressed) {
         skippedCount++
+        suppressedByOptOut++
         continue
       }
 
@@ -190,7 +267,7 @@ class WaBroadcastService {
       })
     }
 
-    if (validRows.length === 0) {
+    if (validRows.length === 0 && suppressedByOptOut === 0) {
       throw new Error(
         'No valid WhatsApp numbers found in selection (provide 7–15 digit phone numbers with country code).',
       )
@@ -209,7 +286,7 @@ class WaBroadcastService {
         dailyCap,
         minJitterSec,
         maxJitterSec,
-        status: 'active',
+        status: validRows.length === 0 ? 'completed' : 'active',
         totalRecipients: validRows.length,
         skippedCount,
         recipients: {
@@ -222,6 +299,49 @@ class WaBroadcastService {
     })
 
     return broadcast
+  }
+
+  async updateBroadcastStatus(orgId: string, id: string, action: BroadcastControlAction) {
+    if (action !== 'pause' && action !== 'resume' && action !== 'retry_failed') {
+      throw new Error('Invalid broadcast action: must be pause, resume, or retry_failed')
+    }
+
+    const rows = await prisma.wa_broadcast.findMany({
+      where: { id, orgId },
+      take: 1,
+    })
+    const existing = rows[0]
+    if (!existing) {
+      throw new Error('Broadcast not found')
+    }
+
+    if (action === 'pause') {
+      return prisma.wa_broadcast.update({
+        where: { id: existing.id },
+        data: { status: 'paused' },
+      })
+    }
+
+    if (action === 'resume') {
+      return prisma.wa_broadcast.update({
+        where: { id: existing.id },
+        data: { status: 'active' },
+      })
+    }
+
+    // retry_failed
+    await prisma.wa_broadcast_recipient.updateMany({
+      where: { broadcastId: existing.id, status: 'failed' },
+      data: { status: 'pending', error: null, scheduledAt: new Date() },
+    })
+
+    return prisma.wa_broadcast.update({
+      where: { id: existing.id },
+      data: {
+        status: 'active',
+        failedCount: 0,
+      },
+    })
   }
 
   async markRecipientSentViaWaMe(recipientId: string, userId: string) {
@@ -282,8 +402,34 @@ class WaBroadcastService {
 
     let sent = 0
     let deferred = 0
+    let skipped = 0
 
     for (const r of due) {
+      // Re-check opt-out / STOP suppression right before send
+      if (await isPhoneOptedOut(r.broadcast.userId, r.phone)) {
+        await prisma.$transaction([
+          prisma.wa_broadcast_recipient.update({
+            where: { id: r.id },
+            data: { status: 'skipped', error: 'Recipient opted out (STOP)' },
+          }),
+          prisma.wa_broadcast.update({
+            where: { id: r.broadcastId },
+            data: { skippedCount: { increment: 1 } },
+          }),
+        ])
+        const remainingAfterSkip = await prisma.wa_broadcast_recipient.count({
+          where: { broadcastId: r.broadcastId, status: 'pending' },
+        })
+        if (remainingAfterSkip === 0) {
+          await prisma.wa_broadcast.update({
+            where: { id: r.broadcastId },
+            data: { status: 'completed' },
+          })
+        }
+        skipped++
+        continue
+      }
+
       // Enforce daily per-user broadcast cap
       const dayAgo = new Date(Date.now() - 24 * 3600_000)
       const sentLast24h = await prisma.wa_broadcast_recipient.count({
@@ -328,13 +474,25 @@ class WaBroadcastService {
           })
         }
         sent++
+      } else if (res && !res.ok && res.fallbackMode === 'opted_out') {
+        await prisma.$transaction([
+          prisma.wa_broadcast_recipient.update({
+            where: { id: r.id },
+            data: { status: 'skipped', error: 'Recipient opted out (STOP)' },
+          }),
+          prisma.wa_broadcast.update({
+            where: { id: r.broadcastId },
+            data: { skippedCount: { increment: 1 } },
+          }),
+        ])
+        skipped++
       } else {
         // Leave pending for 1-Click Sequential Queue when no QR socket is connected
         deferred++
       }
     }
 
-    return { processed: due.length, sent, deferred }
+    return { processed: due.length, sent, deferred, skipped }
   }
 
   async deleteBroadcast(broadcastId: string, userId: string) {

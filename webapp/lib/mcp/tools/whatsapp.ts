@@ -1,6 +1,8 @@
 import type { McpTool } from '../types'
+import { prisma } from '@/lib/prisma'
 import {
   ensureUserWaOrg,
+  normalizeWhatsAppDigits,
   sendWhatsAppSmart,
   whatsappService,
 } from '@/lib/whatsapp'
@@ -64,10 +66,35 @@ export const whatsappTools: McpTool[] = [
       },
     },
     handler: async (args, userId) => {
+      const cleanPhone = normalizeWhatsAppDigits(String(args.toPhone || ''))
+      if (!cleanPhone) {
+        throw new Error(
+          'Invalid toPhone: provide a valid WhatsApp phone number (7–15 digits including country code)',
+        )
+      }
+      const message = String(args.message || '').trim()
+      if (!message) {
+        throw new Error('message is required')
+      }
+      const org = await ensureUserWaOrg(userId).catch(() => null)
+      const optedOut = await Promise.resolve(
+        prisma.wa_opt_out?.findFirst?.({
+          where: {
+            OR: [
+              ...(org?.id ? [{ orgId: org.id, phone: cleanPhone }] : []),
+              { userId, phone: cleanPhone },
+            ],
+          },
+          select: { id: true },
+        }),
+      ).catch(() => null)
+      if (optedOut) {
+        throw new Error('Recipient opted out via STOP')
+      }
       const res = await sendWhatsAppSmart({
         userId,
-        toPhone: String(args.toPhone || ''),
-        message: String(args.message || ''),
+        toPhone: cleanPhone,
+        message,
       })
       return JSON.stringify(res, null, 2)
     },
@@ -91,15 +118,36 @@ export const whatsappTools: McpTool[] = [
       },
     },
     handler: async (args, userId) => {
+      const cleanPhone = normalizeWhatsAppDigits(String(args.toPhone || ''))
+      if (!cleanPhone) {
+        throw new Error(
+          'Invalid toPhone: provide a valid WhatsApp phone number (7–15 digits including country code)',
+        )
+      }
+      const message = String(args.message || '').trim()
+      if (!message) {
+        throw new Error('message is required')
+      }
       const org = await ensureUserWaOrg(userId)
+      const optedOut = await Promise.resolve(
+        prisma.wa_opt_out?.findFirst?.({
+          where: {
+            OR: [{ orgId: org.id, phone: cleanPhone }, { userId, phone: cleanPhone }],
+          },
+          select: { id: true },
+        }),
+      ).catch(() => null)
+      if (optedOut) {
+        throw new Error('Recipient opted out via STOP')
+      }
       const when = new Date(String(args.scheduledAt || ''))
       if (isNaN(when.getTime())) {
         throw new Error('Invalid scheduledAt ISO timestamp')
       }
       const created = await whatsappService.createScheduled(org.id, {
-        chatId: String(args.toPhone || ''),
+        chatId: cleanPhone,
         orgPhone: 'default',
-        message: String(args.message || ''),
+        message,
         scheduledAt: when,
       })
       return JSON.stringify(created, null, 2)

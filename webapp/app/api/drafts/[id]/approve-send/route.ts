@@ -28,8 +28,14 @@ export async function POST(
   })
 
   try {
-    const { sentMessageId } = await internalApproveAndSend({ draft, userId: session.user.id })
-    return NextResponse.json({ ok: true, sentMessageId })
+    const result = await internalApproveAndSend({ draft, userId: session.user.id })
+    return NextResponse.json({
+      ok: true,
+      sentMessageId: result.sentMessageId,
+      ...(result.channel ? { channel: result.channel } : {}),
+      ...(result.fallbackMode ? { fallbackMode: result.fallbackMode } : {}),
+      ...(result.waMeUrl ? { waMeUrl: result.waMeUrl } : {}),
+    })
   } catch (err) {
     // Roll back the optimistic 'approved' marker so the user can retry.
     await prisma.draftMessage.update({
