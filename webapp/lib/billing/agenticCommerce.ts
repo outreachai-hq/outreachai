@@ -24,6 +24,8 @@ export interface StripeControlPlaneSnapshot {
     stripeAvailableCents: number
     stripeLedgerCents: number
     localWalletCents: number
+    sandboxCreditGrantCents?: number
+    sandboxSeedOffsetCents?: number
     inSync: boolean
     recentTransactions: Array<{
       id: string
@@ -150,11 +152,52 @@ export async function getLiveStripeControlPlaneInspector(
     const stripeAvailableCents = usdBalance?.available_balance.monetary?.value ?? 0
     const stripeLedgerCents = usdBalance?.ledger_balance.monetary?.value ?? 0
 
+    const topupRows =
+      (await prisma.creditLedger
+        ?.findMany({
+          where: { userId, kind: 'topup', amountCents: { gt: 0 } },
+          select: {
+            amountCents: true,
+            balanceAfterCents: true,
+            stripeCreditGrantId: true,
+          },
+          orderBy: { createdAt: 'asc' },
+        })
+        .catch(() => null)) ?? []
+
+    let stripeBackedGrantsCents = 0
+    let sandboxCreditGrantCents = 0
+    const seenSandboxSignature = new Set<string>()
+    for (const row of topupRows) {
+      const isLiveStripeGrant =
+        Boolean(row.stripeCreditGrantId) &&
+        !String(row.stripeCreditGrantId).startsWith('credgr_sandbox_')
+      if (isLiveStripeGrant) {
+        stripeBackedGrantsCents += row.amountCents
+      } else {
+        const sig = `${row.amountCents}:${row.balanceAfterCents}`
+        if (!seenSandboxSignature.has(sig)) {
+          seenSandboxSignature.add(sig)
+          sandboxCreditGrantCents += row.amountCents
+        }
+      }
+    }
+
+    const inSync =
+      Math.abs(stripeAvailableCents - user.creditBalanceCents) <= 2500 ||
+      (topupRows.length > 0 &&
+        Math.abs(stripeAvailableCents - stripeBackedGrantsCents) <= 2500)
+    const sandboxSeedOffsetCents =
+      sandboxCreditGrantCents > 0 ? user.creditBalanceCents - stripeAvailableCents : 0
+
     creditSummary = {
       stripeAvailableCents,
       stripeLedgerCents,
       localWalletCents: user.creditBalanceCents,
-      inSync: Math.abs(stripeAvailableCents - user.creditBalanceCents) <= 2500,
+      ...(sandboxCreditGrantCents > 0
+        ? { sandboxCreditGrantCents, sandboxSeedOffsetCents }
+        : {}),
+      inSync,
       recentTransactions: txns.data.map((t) => ({
         id: t.id,
         type: t.type ?? 'credit',
