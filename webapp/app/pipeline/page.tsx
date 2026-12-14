@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { HelpPanel } from '@/components/HelpPanel'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
-import { TrendingUp, Plus, X, ChevronDown, List, LayoutGrid } from 'lucide-react'
+import { TrendingUp, Plus, X, ChevronDown, List, LayoutGrid, Pencil, Check } from 'lucide-react'
 import Link from 'next/link'
 import { useConfirm } from '@/components/ConfirmDialogProvider'
 import { useToast } from '@/components/ToastProvider'
@@ -140,7 +140,7 @@ function DealCard({
   onClick: () => void
   onDragStart: (e: React.DragEvent) => void
 }) {
-  const overdue = isOverdue(deal.closeDate)
+  const overdue = deal.status === 'open' && isOverdue(deal.closeDate)
   return (
     <div
       draggable
@@ -148,7 +148,19 @@ function DealCard({
       onClick={onClick}
       className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg p-3 cursor-grab active:cursor-grabbing hover:border-blue-300 dark:hover:border-blue-600 hover:shadow-sm transition-all select-none"
     >
-      <p className="text-sm font-semibold text-gray-900 dark:text-white leading-tight mb-1 truncate">{deal.title}</p>
+      <div className="flex items-start justify-between gap-1.5 mb-1">
+        <p className="text-sm font-semibold text-gray-900 dark:text-white leading-tight truncate">{deal.title}</p>
+        {deal.status === 'won' && (
+          <span className="flex-shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+            Won
+          </span>
+        )}
+        {deal.status === 'lost' && (
+          <span className="flex-shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300 border border-red-200 dark:border-red-800">
+            Lost
+          </span>
+        )}
+      </div>
       {deal.value != null && (
         <p className="text-sm font-bold text-emerald-600 dark:text-emerald-400 mb-1">{fmt(deal.value, deal.currency)}</p>
       )}
@@ -282,6 +294,14 @@ function DealSlideOver({
   const [descSaving, setDescSaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
 
+  // Edit details state
+  const [editingDetails, setEditingDetails] = useState(false)
+  const [editTitle, setEditTitle] = useState(deal.title)
+  const [editValue, setEditValue] = useState(deal.value != null ? String(deal.value) : '')
+  const [editCurrency, setEditCurrency] = useState(deal.currency || 'USD')
+  const [editCloseDate, setEditCloseDate] = useState(deal.closeDate ? deal.closeDate.slice(0, 10) : '')
+  const [savingDetails, setSavingDetails] = useState(false)
+
   // Fetch full deal with activities on mount
   useEffect(() => {
     fetch(`/api/deals/${initialDeal.id}`)
@@ -291,9 +311,43 @@ function DealSlideOver({
         setDeal(d.deal)
         setActivities(d.deal.activities ?? [])
         setDescDraft(d.deal.description ?? '')
+        setEditTitle(d.deal.title ?? '')
+        setEditValue(d.deal.value != null ? String(d.deal.value) : '')
+        setEditCurrency(d.deal.currency || 'USD')
+        setEditCloseDate(d.deal.closeDate ? d.deal.closeDate.slice(0, 10) : '')
       })
       .catch(() => {})
   }, [initialDeal.id])
+
+  async function saveDetails(e: React.FormEvent) {
+    e.preventDefault()
+    if (!editTitle.trim()) return
+    setSavingDetails(true)
+    try {
+      const res = await fetch(`/api/deals/${deal.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: editTitle.trim(),
+          value: editValue !== '' ? Number(editValue) : null,
+          currency: editCurrency || 'USD',
+          closeDate: editCloseDate || null,
+        }),
+      })
+      if (res.ok) {
+        const d = await res.json()
+        setDeal(d.deal)
+        onUpdate(d.deal)
+        setEditingDetails(false)
+        toast({ title: 'Deal details updated', variant: 'success' })
+      } else {
+        const d = await res.json().catch(() => ({}))
+        toast({ title: d.error || 'Failed to update deal', variant: 'error' })
+      }
+    } finally {
+      setSavingDetails(false)
+    }
+  }
 
   async function changeStage(stageId: string) {
     const res = await fetch(`/api/deals/${deal.id}`, {
@@ -418,17 +472,99 @@ function DealSlideOver({
                   <span className="text-sm font-semibold text-emerald-600 dark:text-emerald-400">{fmt(deal.value, deal.currency)}</span>
                 )}
                 {deal.closeDate && (
-                  <span className={`text-xs ${isOverdue(deal.closeDate) ? 'text-red-500' : 'text-gray-500'}`}>
+                  <span className={`text-xs ${deal.status === 'open' && isOverdue(deal.closeDate) ? 'text-red-500' : 'text-gray-500 dark:text-gray-400'}`}>
                     {fmtDate(deal.closeDate)}
                   </span>
                 )}
                 <span className={`text-xs font-medium px-2 py-0.5 rounded-full capitalize ${statusBadge}`}>{deal.status}</span>
+                {!editingDetails && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditTitle(deal.title)
+                      setEditValue(deal.value != null ? String(deal.value) : '')
+                      setEditCurrency(deal.currency || 'USD')
+                      setEditCloseDate(deal.closeDate ? deal.closeDate.slice(0, 10) : '')
+                      setEditingDetails(true)
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                  >
+                    <Pencil className="w-3 h-3" />
+                    Edit details
+                  </button>
+                )}
               </div>
             </div>
             <button onClick={onClose} className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 p-1 rounded flex-shrink-0">
               <X className="w-5 h-5" />
             </button>
           </div>
+
+          {editingDetails && (
+            <form onSubmit={saveDetails} className="mt-3 p-3 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-lg space-y-2.5">
+              <div>
+                <label className="block text-[11px] font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide mb-1">Title</label>
+                <input
+                  type="text"
+                  required
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  className="w-full text-xs border border-gray-300 dark:border-gray-700 rounded-md px-2.5 py-1.5 bg-white dark:bg-gray-950 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-[11px] font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide mb-1">Value</label>
+                  <input
+                    type="number"
+                    step="any"
+                    value={editValue}
+                    onChange={(e) => setEditValue(e.target.value)}
+                    placeholder="0"
+                    className="w-full text-xs border border-gray-300 dark:border-gray-700 rounded-md px-2.5 py-1.5 bg-white dark:bg-gray-950 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide mb-1">Currency</label>
+                  <select
+                    value={editCurrency}
+                    onChange={(e) => setEditCurrency(e.target.value)}
+                    className="w-full text-xs border border-gray-300 dark:border-gray-700 rounded-md px-2 py-1.5 bg-white dark:bg-gray-950 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  >
+                    {['USD', 'INR', 'EUR', 'GBP', 'AUD', 'CAD', 'SGD'].map((cur) => (
+                      <option key={cur} value={cur}>{cur}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide mb-1">Close Date</label>
+                  <input
+                    type="date"
+                    value={editCloseDate}
+                    onChange={(e) => setEditCloseDate(e.target.value)}
+                    className="w-full text-xs border border-gray-300 dark:border-gray-700 rounded-md px-2 py-1.5 bg-white dark:bg-gray-950 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setEditingDetails(false)}
+                  className="text-xs px-3 py-1.5 rounded-md border border-gray-300 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingDetails || !editTitle.trim()}
+                  className="inline-flex items-center gap-1 text-xs font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white px-3 py-1.5 rounded-md"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  {savingDetails ? 'Saving…' : 'Save'}
+                </button>
+              </div>
+            </form>
+          )}
 
           {/* Stage dropdown */}
           <div className="mt-3 flex items-center gap-2 flex-wrap">
@@ -453,7 +589,7 @@ function DealSlideOver({
                 </button>
                 <button
                   onClick={() => setShowLostForm(true)}
-                  className="text-xs bg-red-50 hover:bg-red-100 text-red-600 px-2.5 py-1 rounded-md border border-red-200 transition-colors"
+                  className="text-xs bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 dark:bg-red-950/50 dark:hover:bg-red-900/60 dark:text-red-300 dark:border-red-800 px-2.5 py-1 rounded-md transition-colors"
                 >
                   Mark Lost
                 </button>
@@ -609,7 +745,7 @@ function ListView({
             ) : (
               deals.map((deal) => {
                 const stage = stageMap[deal.stageId]
-                const overdue = isOverdue(deal.closeDate)
+                const overdue = deal.status === 'open' && isOverdue(deal.closeDate)
                 return (
                   <tr
                     key={deal.id}
@@ -619,7 +755,7 @@ function ListView({
                     <td className="px-4 py-3 font-medium text-gray-900 dark:text-white max-w-[200px] truncate">{deal.title}</td>
                     <td className="px-4 py-3">
                       {stage && (
-                        <span className="inline-flex items-center gap-1.5 text-xs font-medium">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-gray-700 dark:text-gray-200">
                           <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ backgroundColor: stage.color }} />
                           {stage.name}
                         </span>
@@ -632,10 +768,12 @@ function ListView({
                       {fmtDate(deal.closeDate) ?? '—'}
                     </td>
                     <td className="px-4 py-3">
-                      <span className={`text-xs font-medium px-2 py-0.5 rounded-full capitalize ${
-                        deal.status === 'won' ? 'bg-emerald-100 text-emerald-700' :
-                        deal.status === 'lost' ? 'bg-red-100 text-red-700' :
-                        'bg-blue-100 text-blue-700'
+                      <span className={`text-xs font-medium px-2 py-0.5 rounded-full capitalize border ${
+                        deal.status === 'won'
+                          ? 'bg-emerald-100 text-emerald-700 border-emerald-200 dark:bg-emerald-900/40 dark:text-emerald-300 dark:border-emerald-800'
+                          : deal.status === 'lost'
+                          ? 'bg-red-100 text-red-700 border-red-200 dark:bg-red-900/40 dark:text-red-300 dark:border-red-800'
+                          : 'bg-blue-100 text-blue-700 border-blue-200 dark:bg-blue-900/40 dark:text-blue-300 dark:border-blue-800'
                       }`}>{deal.status}</span>
                     </td>
                   </tr>
@@ -665,6 +803,7 @@ export default function PipelinePage() {
   const [showCreateForm, setShowCreateForm] = useState<{ stageId: string } | null>(null)
   const [dragState, setDragState] = useState<{ dealId: string; sourceStageId: string } | null>(null)
   const [viewMode, setViewMode] = useState<'board' | 'list'>('board')
+  const [statusFilter, setStatusFilter] = useState<'open' | 'won' | 'lost' | 'all'>('open')
   const [pipelineDropdownOpen, setPipelineDropdownOpen] = useState(false)
 
   // Auth guard
@@ -755,7 +894,18 @@ export default function PipelinePage() {
       )
     } else {
       const data = await res.json()
-      setDeals((prev) => prev.map((d) => d.id === dealId ? { ...d, stage: data.deal.stage } : d))
+      setDeals((prev) =>
+        prev.map((d) =>
+          d.id === dealId
+            ? {
+                ...d,
+                ...data.deal,
+                contact: data.deal.contact ?? d.contact,
+                company: data.deal.company ?? d.company,
+              }
+            : d
+        )
+      )
     }
   }
 
@@ -766,7 +916,17 @@ export default function PipelinePage() {
   }
 
   function handleDealUpdated(updated: Deal) {
-    setDeals((prev) => prev.map((d) => d.id === updated.id ? updated : d))
+    setDeals((prev) =>
+      prev.map((d) =>
+        d.id === updated.id
+          ? {
+              ...updated,
+              contact: updated.contact ?? d.contact,
+              company: updated.company ?? d.company,
+            }
+          : d
+      )
+    )
     if (selectedPipeline) loadStats(selectedPipeline.id)
   }
 
@@ -780,9 +940,16 @@ export default function PipelinePage() {
   }
 
   const stages = selectedPipeline?.stages ?? []
+  const visibleDeals = statusFilter === 'all' ? deals : deals.filter((d) => d.status === statusFilter)
+  const statusCounts = {
+    open: deals.filter((d) => d.status === 'open').length,
+    won: deals.filter((d) => d.status === 'won').length,
+    lost: deals.filter((d) => d.status === 'lost').length,
+    all: deals.length,
+  }
 
   return (
-    <div className="p-4 md:p-6 lg:p-8 flex flex-col min-h-0 h-full">
+    <div className="p-4 pb-16 md:p-6 lg:p-8 flex flex-col min-h-0 h-full">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-4 gap-3">
         <div className="flex flex-wrap items-center gap-2 sm:gap-3">
@@ -819,6 +986,32 @@ export default function PipelinePage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* Status filter bar */}
+          <div className="flex items-center bg-gray-100 dark:bg-gray-800 rounded-lg p-0.5 border border-gray-200 dark:border-gray-700">
+            {([
+              { key: 'open', label: 'Open' },
+              { key: 'won', label: 'Won' },
+              { key: 'lost', label: 'Lost' },
+              { key: 'all', label: 'All' },
+            ] as const).map(({ key, label }) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setStatusFilter(key)}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  statusFilter === key
+                    ? 'bg-white dark:bg-gray-900 text-gray-900 dark:text-white shadow-xs'
+                    : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'
+                }`}
+              >
+                {label}
+                <span className="ml-1 text-[10px] text-gray-400 dark:text-gray-500 tabular-nums">
+                  {statusCounts[key]}
+                </span>
+              </button>
+            ))}
+          </div>
+
           {/* View toggle */}
           <div className="flex items-center border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden">
             <button
@@ -854,13 +1047,13 @@ export default function PipelinePage() {
         <div className="flex-1 flex items-center justify-center text-gray-400 text-sm">Loading deals…</div>
       ) : viewMode === 'list' ? (
         <ListView
-          deals={deals}
+          deals={visibleDeals}
           stages={stages}
           onClickDeal={(d) => setSelectedDeal(d)}
         />
       ) : (
         /* Board */
-        <div className="flex-1 overflow-x-auto pb-4 -mx-4 px-4 sm:mx-0 sm:px-0">
+        <div className="flex-1 overflow-x-auto pb-16 md:pb-4 -mx-4 px-4 sm:mx-0 sm:px-0">
           {stages.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-20 text-center">
               <TrendingUp className="w-12 h-12 text-gray-200 dark:text-gray-700 mb-4" />
@@ -870,7 +1063,7 @@ export default function PipelinePage() {
           ) : (
             <div className="flex gap-4 h-full" style={{ minWidth: `${Math.max(stages.length * 280, 320)}px` }}>
               {stages.map((stage) => {
-                const stageDeals = deals.filter((d) => d.stageId === stage.id)
+                const stageDeals = visibleDeals.filter((d) => d.stageId === stage.id)
                 const stageValue = stageDeals.reduce((sum, d) => sum + (d.value ?? 0), 0)
                 const isDropTarget = dragState && dragState.sourceStageId !== stage.id
 

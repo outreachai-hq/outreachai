@@ -1,9 +1,12 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { useSession } from 'next-auth/react'
+import { useRouter } from 'next/navigation'
 import { Plus, Pencil, Trash2, FileText, X, Check, Mail } from 'lucide-react'
 import { RichTemplateEditor } from '@/components/RichTemplateEditor'
+import { useConfirm } from '@/components/ConfirmDialogProvider'
+import { useToast } from '@/components/ToastProvider'
 
 // Strip HTML tags to plain text (for card preview)
 function stripHtml(html: string): string {
@@ -25,7 +28,10 @@ interface Template {
 }
 
 export default function TemplatesPage() {
-  const { data: session } = useSession()
+  const { status } = useSession()
+  const router = useRouter()
+  const confirm = useConfirm()
+  const { toast } = useToast()
   const [templates, setTemplates] = useState<Template[]>([])
   const [loading, setLoading] = useState(true)
   const [showForm, setShowForm] = useState(false)
@@ -36,16 +42,22 @@ export default function TemplatesPage() {
   const [saving, setSaving] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
 
-  useEffect(() => {
-    if (session) fetchTemplates()
-  }, [session])
-
-  async function fetchTemplates() {
+  const fetchTemplates = useCallback(async () => {
     setLoading(true)
     const res = await fetch('/api/templates')
     if (res.ok) setTemplates(await res.json())
     setLoading(false)
-  }
+  }, [])
+
+  useEffect(() => {
+    if (status === 'unauthenticated') {
+      router.replace('/login')
+      return
+    }
+    if (status === 'authenticated') {
+      fetchTemplates()
+    }
+  }, [status, router, fetchTemplates])
 
   function startNew() {
     setEditingId(null)
@@ -98,23 +110,45 @@ export default function TemplatesPage() {
     fetchTemplates()
   }
 
-  async function deleteTemplate(id: string) {
-    setDeletingId(id)
-    await fetch(`/api/templates?id=${id}`, { method: 'DELETE' })
-    setDeletingId(null)
-    setTemplates((prev) => prev.filter((t) => t.id !== id))
+  async function deleteTemplate(template: Template) {
+    const ok = await confirm({
+      title: 'Delete template?',
+      description: `Are you sure you want to delete "${template.name}"? This action cannot be undone.`,
+      confirmLabel: 'Delete template',
+      variant: 'danger',
+    })
+    if (!ok) return
+
+    setDeletingId(template.id)
+    try {
+      const res = await fetch(`/api/templates?id=${template.id}`, { method: 'DELETE' })
+      if (!res.ok) {
+        toast({ title: 'Failed to delete template', variant: 'error' })
+        return
+      }
+      setTemplates((prev) => prev.filter((t) => t.id !== template.id))
+      toast({ title: 'Template deleted', description: `"${template.name}" was removed.`, variant: 'success' })
+    } catch {
+      toast({ title: 'Network error', description: 'Could not delete template.', variant: 'error' })
+    } finally {
+      setDeletingId(null)
+    }
+  }
+
+  if (status === 'loading' || status === 'unauthenticated') {
+    return <div className="p-4 md:p-8 text-center text-gray-400 text-sm">Loading templates…</div>
   }
 
   return (
-    <div className="p-8 max-w-5xl">
-      <div className="flex items-center justify-between mb-8">
+    <div className="p-4 md:p-8 max-w-5xl">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 md:mb-8">
         <div>
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Templates</h1>
           <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">Reusable message templates for your outreach.</p>
         </div>
         <button
           onClick={startNew}
-          className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-colors"
+          className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-colors self-start sm:self-auto"
         >
           <Plus className="w-4 h-4" />
           New Template
@@ -223,7 +257,7 @@ export default function TemplatesPage() {
                     <button onClick={() => startEdit(t)} className="p-1.5 text-gray-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950 rounded-lg transition-colors" title="Edit">
                       <Pencil className="w-3.5 h-3.5" />
                     </button>
-                    <button onClick={() => deleteTemplate(t.id)} disabled={deletingId === t.id} className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950 rounded-lg transition-colors disabled:opacity-50" title="Delete">
+                    <button onClick={() => deleteTemplate(t)} disabled={deletingId === t.id} className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950 rounded-lg transition-colors disabled:opacity-50" title="Delete">
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>

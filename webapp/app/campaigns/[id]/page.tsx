@@ -37,11 +37,60 @@ function LinkedInBadge() {
   )
 }
 
+function StepChannelBadge({ type }: { type: string }) {
+  if (type === 'visit_profile' || type === 'connection_request' || type === 'chat_message') {
+    return <LinkedInBadge />
+  }
+  if (type === 'whatsapp_message') {
+    return (
+      <span
+        className="inline-flex items-center justify-center rounded text-white font-bold"
+        style={{ backgroundColor: '#25D366', width: 16, height: 16, fontSize: 8 }}
+      >
+        WA
+      </span>
+    )
+  }
+  if (type === 'call_task') {
+    return (
+      <span
+        className="inline-flex items-center justify-center rounded text-white font-bold bg-cyan-600"
+        style={{ width: 16, height: 16, fontSize: 8 }}
+      >
+        ☎
+      </span>
+    )
+  }
+  if (type === 'condition') {
+    return (
+      <span
+        className="inline-flex items-center justify-center rounded text-white font-bold bg-indigo-600"
+        style={{ width: 16, height: 16, fontSize: 8 }}
+      >
+        IF
+      </span>
+    )
+  }
+  return null
+}
+
 // ─── Types ────────────────────────────────────────────────────────────────────
+
+type ConditionTrigger = 'opened' | 'clicked' | 'replied' | 'bounced' | 'accepted_invite' | 'custom'
 
 interface SequenceStep {
   id?: string
-  type: 'email' | 'visit_profile' | 'connection_request' | 'wait' | 'chat_message' | 'wait_until_accepted' | string
+  type:
+    | 'email'
+    | 'visit_profile'
+    | 'connection_request'
+    | 'wait'
+    | 'chat_message'
+    | 'wait_until_accepted'
+    | 'whatsapp_message'
+    | 'call_task'
+    | 'condition'
+    | string
   waitDays?: number
   message?: string
   subject?: string
@@ -49,6 +98,14 @@ interface SequenceStep {
   linkedinAccountId?: string
   emailAccountId?: string | null
   markAsManual?: boolean
+  // Call task fields
+  title?: string
+  notes?: string
+  // Condition fields
+  on?: ConditionTrigger
+  windowDays?: number
+  ifTrueStepId?: string
+  ifFalseStepId?: string
 }
 
 interface EmailAccount {
@@ -71,6 +128,7 @@ interface Lead {
   firstName: string
   lastName: string | null
   email: string | null
+  phone?: string | null
   company: string | null
   linkedinUrl: string | null
   headline: string | null
@@ -210,6 +268,9 @@ const STEP_META: Record<string, { emoji: string; label: string; description: str
   visit_profile:        { emoji: '👁️', label: 'Visit profile',         description: 'Soft warming touch',        limit: 'This action is limited to 30 per day and follows your daily limit.' },
   connection_request:   { emoji: '👤', label: 'Invitation',            description: 'Send a connection request', limit: undefined },
   chat_message:         { emoji: '💬', label: 'Chat message',          description: 'Message a connection',      limit: 'Chat messages and voice notes: 0/30 in the last 24 hours' },
+  whatsapp_message:     { emoji: '📱', label: 'WhatsApp message',      description: 'Send WhatsApp message' },
+  call_task:            { emoji: '📞', label: 'Call task',             description: 'Create manual call task' },
+  condition:            { emoji: '🔀', label: 'Condition (If/Else)',   description: 'Branch on lead activity' },
   wait:                 { emoji: '⏰', label: 'Wait',                  description: 'Pause between steps',       isWait: true },
   wait_until_accepted:  { emoji: '✅', label: 'Wait until',            description: 'Accepted invite',           isWait: true },
 }
@@ -237,9 +298,10 @@ function SequenceTab({
   campaign: Campaign
   onSaved: () => void
 }) {
-  const [steps, setSteps] = useState<SequenceStep[]>(() =>
-    Array.isArray(campaign.sequence?.steps) ? (campaign.sequence.steps as SequenceStep[]) : []
-  )
+  const [steps, setSteps] = useState<SequenceStep[]>(() => {
+    const raw = Array.isArray(campaign.sequence?.steps) ? (campaign.sequence.steps as SequenceStep[]) : []
+    return raw.map((s, i) => ({ ...s, id: s.id ?? `step_init_${i}` }))
+  })
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null)
   const [saving, setSaving] = useState(false)
   const [dirty, setDirty] = useState(false)
@@ -249,6 +311,7 @@ function SequenceTab({
   const [stepStats, setStepStats] = useState<Array<{ stepIndex: number; sent: number; atStep: number; passedStep: number; totalLeads: number; opened: number; clicked: number }>>([])
   const [dragIdx, setDragIdx] = useState<number | null>(null)
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null)
+  const [zoom, setZoom] = useState<number>(1)
 
   useEffect(() => {
     fetch(`/api/campaigns/${campaign.id}/step-stats`)
@@ -273,12 +336,36 @@ function SequenceTab({
   const selectedStep = selectedIdx !== null ? steps[selectedIdx] : null
 
   function updateStep(idx: number, patch: Partial<SequenceStep>) {
-    setSteps((prev) => prev.map((s, i) => (i === idx ? { ...s, ...patch } : s)))
+    setSteps((prev) =>
+      prev.map((s, i) => {
+        if (i !== idx) return s
+        const updated: SequenceStep = { ...s, ...patch }
+        if (patch.type === 'call_task') {
+          updated.title = updated.title || 'Call prospect'
+          updated.notes = updated.notes ?? ''
+        } else if (patch.type === 'condition') {
+          updated.on = updated.on ?? 'replied'
+          updated.windowDays = updated.windowDays ?? 7
+          updated.ifTrueStepId = updated.ifTrueStepId || '__end__'
+          updated.ifFalseStepId = updated.ifFalseStepId || '__end__'
+        }
+        return updated
+      })
+    )
     setDirty(true)
   }
 
   function addStep(afterIdx: number) {
-    const newStep: SequenceStep = { type: 'chat_message', waitDays: 1, message: '' }
+    const uid =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().replace(/-/g, '').slice(0, 10)
+        : String(afterIdx + 1)
+    const newStep: SequenceStep = {
+      id: `step_${uid}`,
+      type: 'chat_message',
+      waitDays: 1,
+      message: '',
+    }
     setSteps((prev) => {
       const next = [...prev]
       next.splice(afterIdx + 1, 0, newStep)
@@ -300,20 +387,34 @@ function SequenceTab({
     // Ensure each step has an id (the Zod validator allows missing ids but
     // newer features in Plan 6 onward expect them). Generate stable ones now.
     const stamped = steps.map((s, i) => ({ ...s, id: s.id ?? `step_${Date.now()}_${i}` }))
-    // Strip empty optional fields off non-matching types
+    // Normalize per-type fields without stripping message, call_task, or condition fields
     const clean = stamped.map((s) => {
-      const c: SequenceStep = { id: s.id, type: s.type, waitDays: s.waitDays }
+      const waitDays = Number.isFinite(s.waitDays) ? Math.max(0, Math.min(365, Math.round(s.waitDays!))) : 0
+      const c: SequenceStep = { id: s.id, type: s.type, waitDays }
       if (s.name) c.name = s.name
       if (s.type === 'email') {
         c.subject = s.subject ?? ''
         c.message = s.message ?? ''
         if (s.emailAccountId) c.emailAccountId = s.emailAccountId
         if (s.markAsManual)   c.markAsManual = true
-      } else if (s.type === 'chat_message' || s.type === 'connection_request') {
+      } else if (s.type === 'chat_message') {
         c.message = s.message ?? ''
         if (s.linkedinAccountId) c.linkedinAccountId = s.linkedinAccountId
+      } else if (s.type === 'connection_request') {
+        if (s.message) c.message = s.message
+        if (s.linkedinAccountId) c.linkedinAccountId = s.linkedinAccountId
+      } else if (s.type === 'whatsapp_message') {
+        c.message = s.message ?? ''
       } else if (s.type === 'visit_profile') {
         if (s.linkedinAccountId) c.linkedinAccountId = s.linkedinAccountId
+      } else if (s.type === 'call_task') {
+        c.title = s.title?.trim() || 'Call prospect'
+        c.notes = s.notes ?? ''
+      } else if (s.type === 'condition') {
+        c.on = s.on ?? 'replied'
+        c.windowDays = Number.isFinite(s.windowDays) ? Math.max(1, Math.min(60, Math.round(s.windowDays!))) : 7
+        c.ifTrueStepId = s.ifTrueStepId || '__end__'
+        c.ifFalseStepId = s.ifFalseStepId || '__end__'
       }
       return c
     })
@@ -337,19 +438,42 @@ function SequenceTab({
       {/* Canvas */}
       <div className="flex-1 overflow-y-auto bg-gray-50 dark:bg-gray-900 relative">
         {/* Zoom controls — top-right */}
-        <div className="absolute top-4 right-4 flex items-center gap-0 border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 shadow-sm z-10">
-          <button className="p-2 text-gray-500 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800 rounded-l-lg border-r border-gray-200 dark:border-gray-700 transition-colors" title="Zoom out">
+        <div className="sticky top-4 float-right mr-4 flex items-center gap-0 border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 shadow-sm z-10">
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.max(0.8, Math.round((z - 0.1) * 10) / 10))}
+            disabled={zoom <= 0.8}
+            className="p-2 text-gray-500 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800 rounded-l-lg border-r border-gray-200 dark:border-gray-700 transition-colors disabled:opacity-40"
+            title="Zoom out"
+          >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
-          <button className="p-2 text-gray-500 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800 border-r border-gray-200 dark:border-gray-700 transition-colors" title="Zoom in">
+          <span className="px-2 text-[11px] font-medium text-gray-600 dark:text-gray-300 tabular-nums border-r border-gray-200 dark:border-gray-700 select-none">
+            {Math.round(zoom * 100)}%
+          </span>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.min(1.2, Math.round((z + 0.1) * 10) / 10))}
+            disabled={zoom >= 1.2}
+            className="p-2 text-gray-500 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800 border-r border-gray-200 dark:border-gray-700 transition-colors disabled:opacity-40"
+            title="Zoom in"
+          >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
-          <button className="p-2 text-gray-500 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800 rounded-r-lg transition-colors" title="Fit">
+          <button
+            type="button"
+            onClick={() => setZoom(1)}
+            className="p-2 text-gray-500 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800 rounded-r-lg transition-colors"
+            title="Reset zoom (100%)"
+          >
             <Maximize2 className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        <div className="max-w-md mx-auto py-8 px-4">
+        <div
+          className="max-w-md mx-auto py-8 px-4 clear-right transition-transform"
+          style={{ transform: `scale(${zoom})`, transformOrigin: 'top center' }}
+        >
           {/* Sequence start box */}
           <div className="flex flex-col items-center mb-2">
             <div className="flex items-center justify-between w-full bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-700 rounded-xl px-4 py-2.5">
@@ -407,16 +531,16 @@ function SequenceTab({
                   >
                     {/* Box 1 — Timing header */}
                     <div className="flex items-center justify-between bg-gray-100 dark:bg-gray-700 border border-gray-200 dark:border-gray-700 rounded-t-lg px-3 py-2">
-                      <div className="flex items-center gap-1.5 text-sm font-medium" style={{ color: '#374151' }}>
+                      <div className="flex items-center gap-1.5 text-sm font-medium text-gray-700 dark:text-gray-200">
                         <span>⏰</span>
                         {step.type === 'wait_until_accepted' ? (
-                          <span>Wait until <strong style={{ color: '#2563EB' }}>accepted invite</strong></span>
+                          <span>Wait until <strong className="text-blue-600 dark:text-blue-400">accepted invite</strong></span>
                         ) : idx === 0 || !waitDays ? (
                           <span>Send immediately</span>
                         ) : (
                           <span>
                             Wait for{' '}
-                            <strong style={{ color: '#2563EB' }}>{waitDays}</strong>{' '}
+                            <strong className="text-blue-600 dark:text-blue-400">{waitDays}</strong>{' '}
                             {waitDays !== 1 ? 'days' : 'day'}
                           </span>
                         )}
@@ -434,7 +558,7 @@ function SequenceTab({
                     {step.type !== 'wait' && step.type !== 'wait_until_accepted' && (
                       <div className="bg-white dark:bg-gray-800 border-x border-b border-gray-200 dark:border-gray-700 rounded-b-lg shadow-sm">
                         <div className="flex items-center justify-between px-3 py-2.5">
-                          <div className="flex items-center gap-3">
+                          <div className="flex items-center gap-3 min-w-0">
                             {/* Step icon: 36px circle with emoji + channel badge */}
                             <div className="relative flex-shrink-0">
                               <div
@@ -445,13 +569,19 @@ function SequenceTab({
                               </div>
                               {step.type !== 'email' && (
                                 <span className="absolute -bottom-0.5 -left-0.5">
-                                  <LinkedInBadge />
+                                  <StepChannelBadge type={step.type} />
                                 </span>
                               )}
                             </div>
-                            <div>
-                              <p className="text-sm font-semibold text-gray-900 dark:text-white">{meta.label}</p>
-                              <p className="text-xs text-gray-400 dark:text-gray-500">{meta.description}</p>
+                            <div className="min-w-0">
+                              <p className="text-sm font-semibold text-gray-900 dark:text-white truncate">
+                                {step.type === 'call_task' && step.title ? step.title : meta.label}
+                              </p>
+                              <p className="text-xs text-gray-400 dark:text-gray-500 truncate">
+                                {step.type === 'condition'
+                                  ? `If ${(step.on ?? 'replied').replace(/_/g, ' ')} within ${step.windowDays ?? 7}d`
+                                  : meta.description}
+                              </p>
                             </div>
                           </div>
                           <button
@@ -516,7 +646,7 @@ function SequenceTab({
           {steps.length === 0 && (
             <div className="flex flex-col items-center">
               <button
-                onClick={() => { setSteps([{ type: 'visit_profile', waitDays: 0 }]); setSelectedIdx(0); setDirty(true) }}
+                onClick={() => { setSteps([{ id: `step_${Date.now()}_0`, type: 'visit_profile', waitDays: 0 }]); setSelectedIdx(0); setDirty(true) }}
                 className="w-full bg-white dark:bg-gray-800 border-2 border-dashed border-gray-300 dark:border-gray-600 hover:border-blue-400 rounded-xl py-8 text-sm text-gray-400 dark:text-gray-500 hover:text-blue-600 transition-colors"
               >
                 <Plus className="w-5 h-5 mx-auto mb-2" />
@@ -556,7 +686,7 @@ function SequenceTab({
                 </div>
                 {selectedStep.type !== 'email' && (
                   <span className="absolute -bottom-0.5 -left-0.5">
-                    <LinkedInBadge />
+                    <StepChannelBadge type={selectedStep.type} />
                   </span>
                 )}
               </div>
@@ -573,22 +703,18 @@ function SequenceTab({
               onClick={() => setSelectedIdx(null)}
               className="p-1.5 text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg"
             >
-              <MoreHorizontal className="w-4 h-4" />
+              <X className="w-4 h-4" />
             </button>
           </div>
 
           <div className="p-5 space-y-5 flex-1">
             {/* Blue info box */}
             {selectedStep.type === 'visit_profile' && (
-              <div className="flex items-start gap-2 px-3 py-2.5 bg-blue-50 border border-blue-100 rounded-lg">
+              <div className="flex items-start gap-2 px-3 py-2.5 bg-blue-50 dark:bg-blue-950/40 border border-blue-100 dark:border-blue-800/60 rounded-lg">
                 <Info className="w-4 h-4 text-blue-500 flex-shrink-0 mt-0.5" />
-                <p className="text-xs text-blue-700 flex-1">
+                <p className="text-xs text-blue-700 dark:text-blue-300 flex-1">
                   This action is limited to 30 per day and follows your daily limit.
                 </p>
-                <div className="flex items-center gap-1 flex-shrink-0 ml-1">
-                  <button className="text-blue-400 hover:text-blue-600"><Pencil className="w-3 h-3" /></button>
-                  <button className="text-blue-400 hover:text-blue-600"><X className="w-3 h-3" /></button>
-                </div>
               </div>
             )}
 
@@ -604,7 +730,7 @@ function SequenceTab({
                     onClick={() => updateStep(selectedIdx, { type: type as SequenceStep['type'] })}
                     className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg border text-left transition-colors ${
                       selectedStep.type === type
-                        ? 'border-blue-500 bg-blue-50'
+                        ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/40'
                         : 'border-gray-200 dark:border-gray-700 hover:border-gray-300 dark:hover:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-800'
                     }`}
                   >
@@ -614,7 +740,7 @@ function SequenceTab({
                       <p className="text-xs text-gray-400 dark:text-gray-500">{meta.description}</p>
                     </div>
                     {selectedStep.type === type && (
-                      <Check className="w-4 h-4 text-blue-600 ml-auto flex-shrink-0" />
+                      <Check className="w-4 h-4 text-blue-600 dark:text-blue-400 ml-auto flex-shrink-0" />
                     )}
                   </button>
                 ))}
@@ -630,6 +756,7 @@ function SequenceTab({
                 <input
                   type="number"
                   min={0}
+                  max={365}
                   value={selectedStep.waitDays ?? 1}
                   onChange={(e) => updateStep(selectedIdx, { waitDays: Number(e.target.value) })}
                   className="w-full px-3 py-2 text-sm text-gray-900 dark:text-white bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 dark:placeholder-gray-500"
@@ -637,23 +764,136 @@ function SequenceTab({
               </div>
             )}
 
-            {/* Message */}
-            {(selectedStep.type === 'chat_message' || selectedStep.type === 'connection_request') && (
+            {/* Message (LinkedIn chat / invite / WhatsApp) */}
+            {(selectedStep.type === 'chat_message' ||
+              selectedStep.type === 'connection_request' ||
+              selectedStep.type === 'whatsapp_message') && (
               <div>
                 <label className="block text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide mb-2">
-                  Message
+                  {selectedStep.type === 'whatsapp_message' ? 'WhatsApp Message' : 'Message'}
                 </label>
                 <textarea
                   rows={6}
                   value={selectedStep.message ?? ''}
                   onChange={(e) => updateStep(selectedIdx, { message: e.target.value })}
-                  placeholder="Use {{firstName}}, {{company}} for personalization"
+                  placeholder={
+                    selectedStep.type === 'whatsapp_message'
+                      ? 'Hi {{firstName}}, following up on WhatsApp…'
+                      : 'Use {{firstName}}, {{company}} for personalization'
+                  }
                   className="w-full px-3 py-2 text-sm text-gray-900 dark:text-white bg-white dark:bg-gray-800 placeholder-gray-400 dark:placeholder-gray-500 border border-gray-200 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 resize-none"
                 />
                 <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
                   Variables: {'{'}{'{'} firstName {'}'}{'}'}, {'{'}{'{'} company {'}'}{'}'}
                 </p>
               </div>
+            )}
+
+            {/* Call task fields */}
+            {selectedStep.type === 'call_task' && (
+              <>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide mb-2">
+                    Task Title
+                  </label>
+                  <input
+                    type="text"
+                    value={selectedStep.title ?? 'Call prospect'}
+                    onChange={(e) => updateStep(selectedIdx, { title: e.target.value })}
+                    placeholder="Call {{firstName}} at {{company}}"
+                    className="w-full px-3 py-2 text-sm text-gray-900 dark:text-white bg-white dark:bg-gray-800 placeholder-gray-400 dark:placeholder-gray-500 border border-gray-200 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide mb-2">
+                    Call Notes / Script
+                  </label>
+                  <textarea
+                    rows={5}
+                    value={selectedStep.notes ?? ''}
+                    onChange={(e) => updateStep(selectedIdx, { notes: e.target.value })}
+                    placeholder="Talking points for {{firstName}} at {{company}}…"
+                    className="w-full px-3 py-2 text-sm text-gray-900 dark:text-white bg-white dark:bg-gray-800 placeholder-gray-400 dark:placeholder-gray-500 border border-gray-200 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 resize-none"
+                  />
+                  <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
+                    Creates a Call task due immediately when the lead reaches this step.
+                  </p>
+                </div>
+              </>
+            )}
+
+            {/* Condition (If/Else) fields */}
+            {selectedStep.type === 'condition' && (
+              <>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide mb-2">
+                    Check Condition
+                  </label>
+                  <select
+                    value={selectedStep.on ?? 'replied'}
+                    onChange={(e) => updateStep(selectedIdx, { on: e.target.value as ConditionTrigger })}
+                    className="w-full px-3 py-2 text-sm text-gray-900 dark:text-white bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  >
+                    <option value="replied">Lead replied</option>
+                    <option value="opened">Lead opened email</option>
+                    <option value="clicked">Lead clicked link</option>
+                    <option value="bounced">Email bounced</option>
+                    <option value="accepted_invite">Accepted LinkedIn invite</option>
+                    <option value="custom">Custom signal</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide mb-2">
+                    Lookback Window (days)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={selectedStep.windowDays ?? 7}
+                    onChange={(e) => updateStep(selectedIdx, { windowDays: Number(e.target.value) })}
+                    className="w-full px-3 py-2 text-sm text-gray-900 dark:text-white bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-wide mb-2">
+                    If TRUE → Jump to Step
+                  </label>
+                  <select
+                    value={selectedStep.ifTrueStepId ?? '__end__'}
+                    onChange={(e) => updateStep(selectedIdx, { ifTrueStepId: e.target.value })}
+                    className="w-full px-3 py-2 text-sm text-gray-900 dark:text-white bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  >
+                    <option value="__end__">End sequence (mark completed)</option>
+                    {steps.map((s, i) =>
+                      i === selectedIdx ? null : (
+                        <option key={s.id ?? i} value={s.id ?? `step_init_${i}`}>
+                          Step {i + 1}: {(STEP_META[s.type] ?? { label: s.type }).label}
+                        </option>
+                      )
+                    )}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-amber-600 dark:text-amber-400 uppercase tracking-wide mb-2">
+                    If FALSE → Jump to Step
+                  </label>
+                  <select
+                    value={selectedStep.ifFalseStepId ?? '__end__'}
+                    onChange={(e) => updateStep(selectedIdx, { ifFalseStepId: e.target.value })}
+                    className="w-full px-3 py-2 text-sm text-gray-900 dark:text-white bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  >
+                    <option value="__end__">End sequence (mark completed)</option>
+                    {steps.map((s, i) =>
+                      i === selectedIdx ? null : (
+                        <option key={s.id ?? i} value={s.id ?? `step_init_${i}`}>
+                          Step {i + 1}: {(STEP_META[s.type] ?? { label: s.type }).label}
+                        </option>
+                      )
+                    )}
+                  </select>
+                </div>
+              </>
             )}
 
             {/* Email-only fields */}
@@ -784,6 +1024,9 @@ function SequenceTab({
 
 function LeadListTab({ campaign, onRefresh }: { campaign: Campaign; onRefresh: () => void }) {
   const [search, setSearch] = useState('')
+  const [showFilters, setShowFilters] = useState(false)
+  const [statusFilter, setStatusFilter] = useState<string>('all')
+  const [emailFilter, setEmailFilter] = useState<'all' | 'has_email' | 'missing_email'>('all')
   const [showImport, setShowImport] = useState(false)
   const [showManual, setShowManual] = useState(false)
   const [showAddMenu, setShowAddMenu] = useState(false)
@@ -829,7 +1072,13 @@ function LeadListTab({ campaign, onRefresh }: { campaign: Campaign; onRefresh: (
     return () => document.removeEventListener('mousedown', handleClick)
   }, [])
 
+  const activeFilterCount =
+    (statusFilter !== 'all' ? 1 : 0) + (emailFilter !== 'all' ? 1 : 0)
+
   const filtered = leads.filter((l) => {
+    if (statusFilter !== 'all' && l.status !== statusFilter) return false
+    if (emailFilter === 'has_email' && !l.email?.trim()) return false
+    if (emailFilter === 'missing_email' && Boolean(l.email?.trim())) return false
     if (!search) return true
     const q = search.toLowerCase()
     const name = `${l.firstName} ${l.lastName ?? ''}`.toLowerCase()
@@ -897,29 +1146,45 @@ function LeadListTab({ campaign, onRefresh }: { campaign: Campaign; onRefresh: (
   return (
     <div className="flex-1 overflow-y-auto bg-white dark:bg-gray-900">
       {/* Toolbar */}
-      <div className="flex items-center gap-3 px-6 py-4 border-b border-gray-200 dark:border-gray-700 sticky top-0 bg-white dark:bg-gray-900 z-10">
+      <div className="flex flex-wrap items-center gap-2 sm:gap-3 px-4 sm:px-6 py-3 sm:py-4 border-b border-gray-200 dark:border-gray-700 sticky top-0 bg-white dark:bg-gray-900 z-10">
         {/* Search */}
-        <div className="relative">
+        <div className="relative flex-1 sm:flex-initial min-w-[140px]">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 dark:text-gray-500" />
           <input
             type="text"
             placeholder="Search..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="pl-9 pr-3 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 bg-gray-50 dark:bg-gray-800 dark:text-white dark:placeholder-gray-500 w-48"
+            className="pl-9 pr-3 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 bg-gray-50 dark:bg-gray-800 dark:text-white dark:placeholder-gray-500 w-full sm:w-48"
           />
         </div>
-        <button className="px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
+        <button
+          type="button"
+          onClick={() => setShowFilters((v) => !v)}
+          className={`inline-flex items-center gap-1.5 px-3 py-2 text-sm border rounded-lg transition-colors ${
+            showFilters || activeFilterCount > 0
+              ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-medium'
+              : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800'
+          }`}
+        >
           Filters
+          {activeFilterCount > 0 && (
+            <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-blue-600 text-white text-[10px] font-bold">
+              {activeFilterCount}
+            </span>
+          )}
         </button>
 
-        <div className="flex-1" />
+        <div className="hidden md:block flex-1" />
 
         {/* Create AI Columns */}
-        <button className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium border border-gray-200 dark:border-gray-700 rounded-lg text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
+        <Link
+          href="/settings#custom-fields"
+          className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium border border-gray-200 dark:border-gray-700 rounded-lg text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
+        >
           Create AI Columns
-          <ChevronDown className="w-3.5 h-3.5" />
-        </button>
+          <ExternalLink className="w-3.5 h-3.5" />
+        </Link>
 
         {/* Add leads dropdown */}
         <div className="relative" ref={addMenuRef}>
@@ -961,6 +1226,51 @@ function LeadListTab({ campaign, onRefresh }: { campaign: Campaign; onRefresh: (
           {enriching ? 'Enriching…' : enrichResult ? `✓ ${enrichResult.enriched} enriched` : 'Enrich leads'}
         </button>
       </div>
+
+      {/* Filters bar */}
+      {showFilters && (
+        <div className="flex flex-wrap items-center gap-3 px-4 sm:px-6 py-3 border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/50">
+          <div className="flex items-center gap-2">
+            <label className="text-xs font-medium text-gray-500 dark:text-gray-400">Status:</label>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="px-2.5 py-1.5 text-xs border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+            >
+              <option value="all">All statuses</option>
+              <option value="pending">Pending</option>
+              <option value="in_progress">In progress</option>
+              <option value="replied">Replied</option>
+              <option value="completed">Completed</option>
+              <option value="bounced">Bounced</option>
+            </select>
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="text-xs font-medium text-gray-500 dark:text-gray-400">Email:</label>
+            <select
+              value={emailFilter}
+              onChange={(e) => setEmailFilter(e.target.value as 'all' | 'has_email' | 'missing_email')}
+              className="px-2.5 py-1.5 text-xs border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+            >
+              <option value="all">All leads</option>
+              <option value="has_email">Has email</option>
+              <option value="missing_email">Missing email</option>
+            </select>
+          </div>
+          {activeFilterCount > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter('all')
+                setEmailFilter('all')
+              }}
+              className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+            >
+              Clear filters
+            </button>
+          )}
+        </div>
+      )}
 
       {/* CSV import panel */}
       {showImport && (
@@ -1939,6 +2249,53 @@ function LaunchTab({
                 )
               }
 
+              if (step.type === 'condition') {
+                return (
+                  <div
+                    key={idx}
+                    className={`bg-indigo-50/70 dark:bg-indigo-950/30 rounded-xl border p-4 ${
+                      isCurrent ? 'border-indigo-400 shadow-sm' : 'border-indigo-200 dark:border-indigo-800'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 text-sm font-semibold text-indigo-900 dark:text-indigo-200">
+                      <span>{meta.emoji}</span>
+                      <span>Condition (If/Else)</span>
+                    </div>
+                    <p className="mt-1.5 text-xs text-indigo-700 dark:text-indigo-300">
+                      Checks if lead <strong>{(step.on ?? 'replied').replace(/_/g, ' ')}</strong> within the last{' '}
+                      <strong>{step.windowDays ?? 7}</strong> days and routes to the matching branch.
+                    </p>
+                  </div>
+                )
+              }
+
+              if (step.type === 'call_task') {
+                const callTitle = interpolateTemplate(step.title || 'Call prospect', selectedCL.lead, senderName)
+                const callNotes = step.notes ? interpolateTemplate(step.notes, selectedCL.lead, senderName) : ''
+                return (
+                  <div
+                    key={idx}
+                    className={`bg-white dark:bg-gray-800 rounded-xl border p-4 ${
+                      isCurrent ? 'border-blue-300 shadow-sm' : 'border-gray-200 dark:border-gray-700'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 mb-2">
+                      <span className="text-base">{meta.emoji}</span>
+                      <span className="text-sm font-semibold text-gray-800 dark:text-gray-100">{callTitle}</span>
+                    </div>
+                    {callNotes ? (
+                      <div className="bg-gray-50 dark:bg-gray-700 rounded-lg p-3 text-sm text-gray-700 dark:text-gray-300 whitespace-pre-wrap">
+                        {callNotes}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-gray-400 dark:text-gray-500 italic">
+                        Creates a manual Call task due immediately.
+                      </p>
+                    )}
+                  </div>
+                )
+              }
+
               const stepKey = `${selectedCL.lead.id}:${idx}`
               const renderedSubject = step.subject
                 ? interpolateTemplate(step.subject, selectedCL.lead, senderName)
@@ -2121,6 +2478,8 @@ export default function CampaignDetailPage() {
   const router = useRouter()
   const params = useParams()
   const id = params.id as string
+  const confirm = useConfirm()
+  const { toast } = useToast()
 
   const [campaign, setCampaign] = useState<Campaign | null>(null)
   const [loading, setLoading] = useState(true)
@@ -2128,7 +2487,69 @@ export default function CampaignDetailPage() {
   const [isActive, setIsActive] = useState(false)
   const [campaignName, setCampaignName] = useState('')
   const [editingName, setEditingName] = useState(false)
+  const [showTopbarMenu, setShowTopbarMenu] = useState(false)
+  const [deleting, setDeleting] = useState(false)
   const nameRef = useRef<HTMLInputElement>(null)
+  const topbarMenuRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!showTopbarMenu) return
+    function handleClose(e: MouseEvent | KeyboardEvent) {
+      if (e instanceof KeyboardEvent) {
+        if (e.key === 'Escape') setShowTopbarMenu(false)
+        return
+      }
+      if (topbarMenuRef.current && !topbarMenuRef.current.contains(e.target as Node)) {
+        setShowTopbarMenu(false)
+      }
+    }
+    document.addEventListener('mousedown', handleClose)
+    document.addEventListener('keydown', handleClose)
+    return () => {
+      document.removeEventListener('mousedown', handleClose)
+      document.removeEventListener('keydown', handleClose)
+    }
+  }, [showTopbarMenu])
+
+  async function handleDeleteCampaign() {
+    if (!campaign || deleting) return
+    setShowTopbarMenu(false)
+    const ok = await confirm({
+      title: 'Delete campaign?',
+      description: `Are you sure you want to delete "${campaign.name}"? This action cannot be undone.`,
+      confirmLabel: 'Delete campaign',
+      variant: 'danger',
+    })
+    if (!ok) return
+
+    setDeleting(true)
+    try {
+      const res = await fetch(`/api/campaigns/${id}`, { method: 'DELETE' })
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}))
+        toast({
+          title: 'Failed to delete campaign',
+          description: d.error ?? 'Could not delete campaign.',
+          variant: 'error',
+        })
+        setDeleting(false)
+        return
+      }
+      toast({
+        title: 'Campaign deleted',
+        description: `"${campaign.name}" was removed.`,
+        variant: 'success',
+      })
+      router.push('/campaigns')
+    } catch {
+      toast({
+        title: 'Network error',
+        description: 'Could not delete campaign.',
+        variant: 'error',
+      })
+      setDeleting(false)
+    }
+  }
 
   const fetchCampaign = useCallback(async () => {
     setLoading(true)
@@ -2246,13 +2667,54 @@ export default function CampaignDetailPage() {
         <span className="text-xs text-gray-500 dark:text-gray-400 flex-shrink-0">{isActive ? 'Active' : 'Inactive'}</span>
 
         {/* Icons */}
-        <div className="flex items-center gap-1 ml-1">
-          <button className="p-1.5 text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-colors">
+        <div className="flex items-center gap-1 ml-1 relative" ref={topbarMenuRef}>
+          <button
+            type="button"
+            onClick={() => setActiveTab('settings')}
+            title="Campaign settings"
+            aria-label="Campaign settings"
+            className={`p-1.5 rounded-lg transition-colors ${
+              activeTab === 'settings'
+                ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400'
+                : 'text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
+            }`}
+          >
             <Settings className="w-4 h-4" />
           </button>
-          <button className="p-1.5 text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-colors">
+          <button
+            type="button"
+            onClick={() => setShowTopbarMenu((v) => !v)}
+            title="More campaign actions"
+            aria-label="More campaign actions"
+            className="p-1.5 text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-colors"
+          >
             <MoreHorizontal className="w-4 h-4" />
           </button>
+          {showTopbarMenu && (
+            <div className="absolute left-0 top-full mt-1 w-48 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl shadow-lg py-1 z-50">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowTopbarMenu(false)
+                  setActiveTab('settings')
+                }}
+                className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 text-left"
+              >
+                <Settings className="w-3.5 h-3.5 text-gray-400" />
+                Campaign settings
+              </button>
+              <div className="my-1 border-t border-gray-100 dark:border-gray-800" />
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={handleDeleteCampaign}
+                className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 text-left disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {deleting ? 'Deleting…' : 'Delete campaign'}
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex-1" />
@@ -2265,7 +2727,7 @@ export default function CampaignDetailPage() {
                 onClick={() => setActiveTab(tab.key)}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
                   activeTab === tab.key
-                    ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                    ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800'
                     : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800'
                 }`}
               >

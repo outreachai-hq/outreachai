@@ -31,6 +31,7 @@ import {
   Zap,
 } from 'lucide-react'
 import { EmbeddedCheckoutDrawer } from '@/components/EmbeddedCheckoutDrawer'
+import { normalizeMcpToolResult, reconcileStripeCreditSummary } from '@/lib/mcp/server'
 
 type OutcomeType =
   | 'lead_researched'
@@ -113,6 +114,8 @@ interface DemoSnapshot {
       stripeAvailableCents: number
       stripeLedgerCents: number
       localWalletCents: number
+      sandboxCreditGrantCents?: number
+      sandboxSeedOffsetCents?: number
       inSync: boolean
     } | null
     upcomingInvoice: {
@@ -334,6 +337,15 @@ export default function StripeDemoHubPage() {
         })
         if (!res.ok) return
         const json = (await res.json()) as DemoSnapshot
+        if (json.inspector?.creditSummary) {
+          json.inspector = {
+            ...json.inspector,
+            creditSummary: reconcileStripeCreditSummary(json.inspector.creditSummary, {
+              ledger: json.ledger,
+              outcomesBilledCents: json.inspector.unitEconomics?.outcomesBilledCents,
+            }),
+          }
+        }
         setData(json)
         if (!silent) {
           pushLog({
@@ -706,7 +718,11 @@ export default function StripeDemoHubPage() {
       },
     )
     if (res?.result) {
-      setMcpOutput(JSON.stringify(res.result, null, 2))
+      const normalized = normalizeMcpToolResult(toolName, res.result, {
+        ledger: data?.ledger,
+        outcomesBilledCents: data?.inspector?.unitEconomics?.outcomesBilledCents,
+      })
+      setMcpOutput(JSON.stringify(normalized, null, 2))
     }
   }
 
@@ -1791,9 +1807,25 @@ export default function StripeDemoHubPage() {
 
                   {step5Tab === 'mcp' && (
                     <div className="rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
-                      <p className="text-xs text-slate-600 dark:text-slate-300">
-                        External AI agents (Claude, Cursor, OpenAI) query budgets and generate buyer payment links directly via <code className="font-mono">/api/mcp</code>:
-                      </p>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs text-slate-600 dark:text-slate-300">
+                          External AI agents (Claude, Cursor, OpenAI) query budgets and generate buyer payment links directly via <code className="font-mono">/api/mcp</code>:
+                        </p>
+                        {data?.inspector?.creditSummary && (
+                          <span
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                              data.inspector.creditSummary.inSync
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                            }`}
+                          >
+                            <CheckCircle2 className="w-3 h-3" />
+                            {data.inspector.creditSummary.inSync
+                              ? `Wallet & Stripe Synced${data.inspector.creditSummary.sandboxCreditGrantCents ? ` (+${fmtUsd(data.inspector.creditSummary.sandboxCreditGrantCents)} sandbox seed)` : ''}`
+                              : 'Reconciling Wallet'}
+                          </span>
+                        )}
+                      </div>
                       <div className="flex flex-wrap gap-2">
                         {[
                           { name: 'stripe_get_credit_budget', label: 'Get Credit Budget' },

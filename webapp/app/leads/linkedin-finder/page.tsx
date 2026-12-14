@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import {
   Search, Loader2, UserSearch, Flame, ThermometerSun, Snowflake,
-  ArrowLeft, ExternalLink, ChevronDown, Zap, Mail, Phone, CheckCircle2, Trash2, Globe, Send, Pencil,
+  ArrowLeft, ExternalLink, ChevronDown, Zap, Mail, Phone, CheckCircle2, Trash2, Globe, Send, Pencil, MessageCircle,
 } from 'lucide-react'
 import { useConfirm } from '@/components/ConfirmDialogProvider'
 import { useToast } from '@/components/ToastProvider'
@@ -769,12 +769,13 @@ export default function LinkedInFinderPage() {
                               {lead.email && (
                                 <div className="flex items-center flex-wrap gap-1.5 text-xs text-gray-800 dark:text-gray-200">
                                   <Mail className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
-                                  <span
-                                    className="font-mono text-[11px] truncate max-w-[170px]"
+                                  <a
+                                    href={`mailto:${lead.email}`}
+                                    className="font-mono text-[11px] truncate max-w-[170px] hover:text-blue-600 dark:hover:text-blue-400 hover:underline"
                                     title={lead.allEmailsFound?.length ? lead.allEmailsFound.join(', ') : lead.email}
                                   >
                                     {lead.email}
-                                  </span>
+                                  </a>
                                   {lead.isPredicted ? (
                                     <span
                                       title={`Pattern guessed (${lead.enrichmentSource || 'mx'})`}
@@ -805,28 +806,51 @@ export default function LinkedInFinderPage() {
                                   )}
                                 </div>
                               )}
-                              {lead.phone && (
-                                <div className="flex items-center gap-1.5 text-xs text-gray-800 dark:text-gray-200">
-                                  <Phone className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 flex-shrink-0" />
-                                  <span
-                                    className="font-mono text-[11px]"
-                                    title={lead.allPhonesFound?.length ? lead.allPhonesFound.join(', ') : lead.phone}
-                                  >
-                                    {lead.phone}
-                                  </span>
-                                  {lead.allPhonesFound && lead.allPhonesFound.length > 1 && (
-                                    <span
-                                      title={lead.allPhonesFound.join('\n')}
-                                      className="text-[10px] text-gray-400 cursor-help"
+                              {lead.phone && (() => {
+                                const waDigits = lead.phone.replace(/\D/g, '')
+                                return (
+                                  <div className="flex items-center flex-wrap gap-1.5 text-xs text-gray-800 dark:text-gray-200">
+                                    <a
+                                      href={`tel:${lead.phone}`}
+                                      className="inline-flex items-center gap-1 font-mono text-[11px] hover:text-blue-600 dark:hover:text-blue-400 hover:underline"
+                                      title={lead.allPhonesFound?.length ? lead.allPhonesFound.join(', ') : lead.phone}
                                     >
-                                      +{lead.allPhonesFound.length - 1}
-                                    </span>
-                                  )}
-                                </div>
-                              )}
+                                      <Phone className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 flex-shrink-0" />
+                                      {lead.phone}
+                                    </a>
+                                    <Link
+                                      href={`/calls?phone=${encodeURIComponent(lead.phone)}&name=${encodeURIComponent(lead.name)}&leadId=${lead.id}`}
+                                      className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-900/60"
+                                      title="Log or schedule call"
+                                    >
+                                      Call
+                                    </Link>
+                                    {waDigits && (
+                                      <a
+                                        href={`https://wa.me/${waDigits}`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300 dark:hover:bg-emerald-900/60"
+                                        title="Message on WhatsApp"
+                                      >
+                                        <MessageCircle className="w-2.5 h-2.5" />
+                                        WA
+                                      </a>
+                                    )}
+                                    {lead.allPhonesFound && lead.allPhonesFound.length > 1 && (
+                                      <span
+                                        title={lead.allPhonesFound.join('\n')}
+                                        className="text-[10px] text-gray-400 cursor-help"
+                                      >
+                                        +{lead.allPhonesFound.length - 1}
+                                      </span>
+                                    )}
+                                  </div>
+                                )
+                              })()}
                               {lead.websiteUrl && (
                                 <a
-                                  href={lead.websiteUrl}
+                                  href={lead.websiteUrl.startsWith('http') ? lead.websiteUrl : `https://${lead.websiteUrl}`}
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   className="inline-flex items-center gap-1 text-[11px] text-gray-500 hover:text-blue-500 truncate max-w-[200px]"

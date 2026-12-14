@@ -3,7 +3,17 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import Link from 'next/link'
 import { useSession, signIn } from 'next-auth/react'
-import { CheckCircle2, RefreshCw, ExternalLink, Loader2, Copy, Check, ChevronDown, ChevronUp } from 'lucide-react'
+import {
+  CheckCircle2,
+  RefreshCw,
+  ExternalLink,
+  Loader2,
+  Copy,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Sparkles,
+} from 'lucide-react'
 
 type Step = 'connecting' | 'login' | 'linked'
 
@@ -65,14 +75,14 @@ function GitHubIcon() {
 }
 
 export default function WelcomeExtensionPage() {
-  const { data: session, status, update } = useSession()
-  const sessionEmail = session?.user?.email
+  const { update } = useSession()
   const [step, setStep] = useState<Step>('connecting')
   const [checking, setChecking] = useState(false)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [loggingIn, setLoggingIn] = useState(false)
+  const [connectingDemo, setConnectingDemo] = useState(false)
   const [oauthLoading, setOauthLoading] = useState<string | null>(null)
   const [tokenData, setTokenData] = useState<TokenPayload | null>(null)
   const [extensionSynced, setExtensionSynced] = useState(false)
@@ -80,7 +90,7 @@ export default function WelcomeExtensionPage() {
   const [copied, setCopied] = useState(false)
 
   const tokenDataRef = useRef<TokenPayload | null>(null)
-  const syncedSessionRef = useRef<string | null>(null)
+  const initialCheckDoneRef = useRef(false)
 
   const broadcastAuth = useCallback((payload: TokenPayload) => {
     window.postMessage(
@@ -95,36 +105,44 @@ export default function WelcomeExtensionPage() {
     )
   }, [])
 
-  const fetchAndSyncToken = useCallback(async (): Promise<boolean> => {
-    setError('')
-    try {
-      const res = await fetch('/api/extension/session-token', { method: 'POST' })
-      if (!res.ok) {
-        if (res.status === 401) {
+  const fetchAndSyncToken = useCallback(
+    async (opts?: { allowDemoSandbox?: boolean }): Promise<boolean> => {
+      setError('')
+      try {
+        const res = await fetch('/api/extension/session-token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(opts?.allowDemoSandbox ? { allowDemoSandbox: true } : {}),
+        })
+        if (!res.ok) {
+          if (res.status === 401) {
+            setStep('login')
+            return false
+          }
+          const errData = await res.json().catch(() => ({}))
+          setError(errData.error || 'Could not generate extension session token. Please try refreshing.')
           setStep('login')
           return false
         }
-        setError('Could not generate extension session token. Please try refreshing.')
+        const data = await res.json()
+        const payload: TokenPayload = {
+          token: data.token,
+          email: data.email || '',
+          plan: data.plan || 'free',
+        }
+        tokenDataRef.current = payload
+        setTokenData(payload)
+        broadcastAuth(payload)
+        setStep('linked')
+        return true
+      } catch {
+        setError('Connection error while linking extension. Please try again.')
         setStep('login')
         return false
       }
-      const data = await res.json()
-      const payload: TokenPayload = {
-        token: data.token,
-        email: data.email || sessionEmail || '',
-        plan: data.plan || 'free',
-      }
-      tokenDataRef.current = payload
-      setTokenData(payload)
-      broadcastAuth(payload)
-      setStep('linked')
-      return true
-    } catch {
-      setError('Connection error while linking extension. Please try again.')
-      setStep('login')
-      return false
-    }
-  }, [broadcastAuth, sessionEmail])
+    },
+    [broadcastAuth],
+  )
 
   // Listen for acknowledgments and ready signals from extension/auth-bridge.js
   useEffect(() => {
@@ -140,25 +158,13 @@ export default function WelcomeExtensionPage() {
     return () => window.removeEventListener('message', onMessage)
   }, [broadcastAuth])
 
-  // Drive step transitions from NextAuth session status
+  // Rely on POST /api/extension/session-token ({}) to detect real cookie-backed sign-in
+  // instead of useSession(), so zero-cookie users see the real Sign-In form.
   useEffect(() => {
-    if (status === 'loading') {
-      setStep('connecting')
-      return
-    }
-    if (status === 'unauthenticated') {
-      syncedSessionRef.current = null
-      setStep('login')
-      return
-    }
-    if (status === 'authenticated') {
-      const sessionKey = session?.user?.id || session?.user?.email || 'authed'
-      if (syncedSessionRef.current === sessionKey) return
-      syncedSessionRef.current = sessionKey
-      setStep('connecting')
-      void fetchAndSyncToken()
-    }
-  }, [status, session?.user?.id, session?.user?.email, fetchAndSyncToken])
+    if (initialCheckDoneRef.current) return
+    initialCheckDoneRef.current = true
+    void fetchAndSyncToken({ allowDemoSandbox: false })
+  }, [fetchAndSyncToken])
 
   async function handleOAuth(provider: string) {
     setError('')
@@ -183,11 +189,25 @@ export default function WelcomeExtensionPage() {
       }
       await update()
       setStep('connecting')
-      await fetchAndSyncToken()
+      await fetchAndSyncToken({ allowDemoSandbox: false })
     } catch {
       setError('Connection error. Please try again.')
     }
     setLoggingIn(false)
+  }
+
+  async function handleConnectDemoAccount() {
+    setError('')
+    setConnectingDemo(true)
+    try {
+      setStep('connecting')
+      const ok = await fetchAndSyncToken({ allowDemoSandbox: true })
+      if (!ok) {
+        setError('Demo sandbox account is not available right now.')
+      }
+    } finally {
+      setConnectingDemo(false)
+    }
   }
 
   async function handleRefresh() {
@@ -195,7 +215,7 @@ export default function WelcomeExtensionPage() {
     setError('')
     try {
       await update()
-      await fetchAndSyncToken()
+      await fetchAndSyncToken({ allowDemoSandbox: false })
     } finally {
       setChecking(false)
     }
@@ -212,13 +232,14 @@ export default function WelcomeExtensionPage() {
     }
   }
 
-  const connectedEmail = tokenData?.email || session?.user?.email || ''
+  const connectedEmail = tokenData?.email || ''
 
   return (
-    <div className="min-h-screen flex items-center justify-center px-4 py-8"
-      style={{ background: 'linear-gradient(135deg, #dbeafe 0%, #ede9fe 50%, #dbeafe 100%)' }}>
-      <div className="bg-white rounded-2xl shadow-xl border border-gray-100 w-full max-w-md p-10 text-center">
-
+    <div
+      className="min-h-screen flex items-center justify-center px-4 py-8"
+      style={{ background: 'linear-gradient(135deg, #dbeafe 0%, #ede9fe 50%, #dbeafe 100%)' }}
+    >
+      <div className="bg-white rounded-2xl shadow-xl border border-gray-100 w-full max-w-md p-8 sm:p-10 text-center">
         {/* Logo */}
         <div className="flex items-center justify-center gap-2 mb-8">
           <div className="w-7 h-7 rounded-lg flex items-center justify-center" style={{ backgroundColor: '#0A66C2' }}>
@@ -253,7 +274,7 @@ export default function WelcomeExtensionPage() {
             <div className="flex items-center justify-center gap-5 mb-6">
               <LinkedInIcon />
               <div className="flex items-center gap-1">
-                {[0, 1, 2].map(i => (
+                {[0, 1, 2].map((i) => (
                   <div key={i} className="w-2.5 h-2.5 rounded-full bg-gray-300" />
                 ))}
               </div>
@@ -271,7 +292,7 @@ export default function WelcomeExtensionPage() {
               <button
                 type="button"
                 onClick={() => handleOAuth('google')}
-                disabled={oauthLoading !== null || loggingIn}
+                disabled={oauthLoading !== null || loggingIn || connectingDemo}
                 className="w-full flex items-center justify-center gap-2.5 py-2.5 px-4 border border-gray-300 rounded-lg text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 transition-colors disabled:opacity-60"
               >
                 {oauthLoading === 'google' ? <Loader2 className="w-4 h-4 animate-spin" /> : <GoogleIcon />}
@@ -280,7 +301,7 @@ export default function WelcomeExtensionPage() {
               <button
                 type="button"
                 onClick={() => handleOAuth('github')}
-                disabled={oauthLoading !== null || loggingIn}
+                disabled={oauthLoading !== null || loggingIn || connectingDemo}
                 className="w-full flex items-center justify-center gap-2.5 py-2.5 px-4 border border-gray-300 rounded-lg text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 transition-colors disabled:opacity-60"
               >
                 {oauthLoading === 'github' ? <Loader2 className="w-4 h-4 animate-spin" /> : <GitHubIcon />}
@@ -296,30 +317,62 @@ export default function WelcomeExtensionPage() {
 
             <form onSubmit={handleLogin} className="space-y-3 mb-4">
               <input
-                type="email" required placeholder="your@email.com"
-                value={email} onChange={e => setEmail(e.target.value)}
-                className="w-full px-4 py-2.5 border border-gray-200 rounded-lg text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                type="email"
+                required
+                placeholder="your@email.com"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="w-full px-4 py-2.5 border border-gray-200 rounded-lg text-sm text-gray-900 bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
               <input
-                type="password" required placeholder="Password"
-                value={password} onChange={e => setPassword(e.target.value)}
-                className="w-full px-4 py-2.5 border border-gray-200 rounded-lg text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                type="password"
+                required
+                placeholder="Password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="w-full px-4 py-2.5 border border-gray-200 rounded-lg text-sm text-gray-900 bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
-              <button type="submit" disabled={loggingIn || oauthLoading !== null}
+              <button
+                type="submit"
+                disabled={loggingIn || oauthLoading !== null || connectingDemo}
                 className="w-full py-2.5 rounded-lg text-sm font-semibold text-white disabled:opacity-60 transition-colors"
-                style={{ backgroundColor: '#0A66C2' }}>
+                style={{ backgroundColor: '#0A66C2' }}
+              >
                 {loggingIn ? 'Connecting...' : 'Connect to Dashboard'}
               </button>
             </form>
 
+            {/* Secondary Demo Sandbox button */}
+            <button
+              type="button"
+              onClick={handleConnectDemoAccount}
+              disabled={connectingDemo || loggingIn || oauthLoading !== null}
+              className="w-full flex items-center justify-center gap-2 py-2.5 px-3 mb-3 border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/70 text-indigo-700 rounded-lg text-xs font-semibold transition-colors disabled:opacity-60"
+            >
+              {connectingDemo ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5 flex-shrink-0" />
+              )}
+              <span>Connect Hackathon Demo Account (demo@booked.agent)</span>
+            </button>
+
             <div className="flex items-center gap-3">
-              <button type="button" onClick={handleRefresh} disabled={checking}
-                className="flex-1 flex items-center justify-center gap-2 py-2.5 border border-gray-200 rounded-lg text-sm font-medium text-gray-600 hover:bg-gray-50 transition-colors disabled:opacity-60">
+              <button
+                type="button"
+                onClick={handleRefresh}
+                disabled={checking || connectingDemo}
+                className="flex-1 flex items-center justify-center gap-2 py-2.5 border border-gray-200 rounded-lg text-sm font-medium text-gray-600 hover:bg-gray-50 transition-colors disabled:opacity-60"
+              >
                 <RefreshCw className={`w-4 h-4 ${checking ? 'animate-spin' : ''}`} />
                 Refresh account
               </button>
-              <a href="https://www.linkedin.com" target="_blank" rel="noopener noreferrer"
-                className="flex-1 flex items-center justify-center gap-2 py-2.5 border border-gray-200 rounded-lg text-sm font-medium text-gray-600 hover:bg-gray-50 transition-colors">
+              <a
+                href="https://www.linkedin.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 flex items-center justify-center gap-2 py-2.5 border border-gray-200 rounded-lg text-sm font-medium text-gray-600 hover:bg-gray-50 transition-colors"
+              >
                 <ExternalLink className="w-4 h-4" />
                 Open LinkedIn
               </a>
@@ -327,7 +380,9 @@ export default function WelcomeExtensionPage() {
 
             <p className="text-xs text-gray-400 mt-5">
               No account?{' '}
-              <Link href="/signup" className="text-blue-600 hover:underline">Create one free →</Link>
+              <Link href="/signup" className="text-blue-600 hover:underline">
+                Create one free →
+              </Link>
             </p>
           </>
         )}
@@ -351,26 +406,34 @@ export default function WelcomeExtensionPage() {
             <div className="flex items-center justify-center gap-5 mb-6">
               <LinkedInIcon />
               <div className="flex items-center gap-1">
-                {[0, 1, 2].map(i => <div key={i} className="w-2.5 h-2.5 rounded-full bg-green-500" />)}
+                {[0, 1, 2].map((i) => (
+                  <div key={i} className="w-2.5 h-2.5 rounded-full bg-green-500" />
+                ))}
               </div>
               <AppIcon />
             </div>
 
             <div className="space-y-3">
-              <a href="https://www.linkedin.com" target="_blank" rel="noopener noreferrer"
+              <a
+                href="https://www.linkedin.com"
+                target="_blank"
+                rel="noopener noreferrer"
                 className="w-full flex items-center justify-center gap-2 py-2.5 rounded-lg text-sm font-semibold text-white transition-colors"
-                style={{ backgroundColor: '#0A66C2' }}>
+                style={{ backgroundColor: '#0A66C2' }}
+              >
                 <ExternalLink className="w-4 h-4" />
                 Open LinkedIn →
               </a>
-              <Link href="/dashboard"
-                className="w-full flex items-center justify-center py-2.5 border border-gray-200 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors">
+              <Link
+                href="/dashboard"
+                className="w-full flex items-center justify-center py-2.5 border border-gray-200 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors"
+              >
                 Go to Dashboard →
               </Link>
               {!extensionSynced && (
                 <button
                   type="button"
-                  onClick={handleRefresh}
+                  onClick={() => tokenData && broadcastAuth(tokenData)}
                   disabled={checking}
                   className="w-full flex items-center justify-center gap-2 py-2 text-xs font-medium text-gray-500 hover:text-gray-700 transition-colors disabled:opacity-60"
                 >
@@ -378,6 +441,17 @@ export default function WelcomeExtensionPage() {
                   Re-sync with Chrome extension
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => {
+                  setTokenData(null)
+                  tokenDataRef.current = null
+                  setStep('login')
+                }}
+                className="w-full py-1.5 text-xs font-medium text-gray-400 hover:text-gray-600 transition-colors"
+              >
+                Use a different account
+              </button>
             </div>
 
             {/* Collapsible manual token copy fallback */}
@@ -385,7 +459,7 @@ export default function WelcomeExtensionPage() {
               <div className="mt-6 pt-4 border-t border-gray-100 text-left">
                 <button
                   type="button"
-                  onClick={() => setShowManualToken(prev => !prev)}
+                  onClick={() => setShowManualToken((prev) => !prev)}
                   className="w-full flex items-center justify-between text-xs text-gray-500 hover:text-gray-700 font-medium"
                 >
                   <span>Extension not installed yet? Manual token fallback</span>

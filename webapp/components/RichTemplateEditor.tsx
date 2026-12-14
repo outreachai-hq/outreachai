@@ -72,7 +72,7 @@ export function RichTemplateEditor({ value, onChange, placeholder = 'Write your 
   const prompt = usePrompt()
   const editor = useEditor({
     extensions: [
-      StarterKit.configure({ heading: false, blockquote: false, code: false, codeBlock: false, horizontalRule: false }),
+      StarterKit.configure({ link: false, heading: false, blockquote: false, code: false, codeBlock: false, horizontalRule: false }),
       Link.configure({ openOnClick: false, autolink: true }),
       Placeholder.configure({ placeholder }),
     ],
@@ -116,7 +116,7 @@ export function RichTemplateEditor({ value, onChange, placeholder = 'Write your 
   return (
     <div className="rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden focus-within:ring-2 focus-within:ring-blue-600 focus-within:border-transparent transition-all">
       {/* Toolbar */}
-      <div className="flex items-center gap-0.5 px-2 py-1.5 border-b border-gray-100 dark:border-gray-800 bg-gray-50 dark:bg-gray-800/50">
+      <div className="flex flex-wrap items-center gap-1 px-2 py-1.5 border-b border-gray-100 dark:border-gray-800 bg-gray-50 dark:bg-gray-800/50">
         <ToolbarBtn onClick={() => editor?.chain().focus().toggleBold().run()} active={editor?.isActive('bold')} title="Bold">
           <Bold className="w-3.5 h-3.5" />
         </ToolbarBtn>

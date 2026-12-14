@@ -1,13 +1,17 @@
 'use client'
 
 import { useState, useEffect, useCallback, useRef } from 'react'
+import Link from 'next/link'
 import { HelpPanel } from '@/components/HelpPanel'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
-import { Plus, X, CheckSquare } from 'lucide-react'
+import { Plus, X, CheckSquare, Trash2, RotateCcw, User } from 'lucide-react'
+import { useConfirm } from '@/components/ConfirmDialogProvider'
+import { useToast } from '@/components/ToastProvider'
 
 interface Task {
   id: string
+  leadId?: string | null
   type: 'call' | 'email' | 'linkedin' | 'custom'
   title: string
   notes: string | null
@@ -29,16 +33,10 @@ const TYPE_ICONS: Record<Task['type'], string> = {
 }
 
 const TYPE_STYLES: Record<Task['type'], string> = {
-  call: 'bg-green-50 text-green-600 dark:bg-green-900 dark:text-green-400',
-  email: 'bg-blue-50 text-blue-600 dark:bg-blue-900 dark:text-blue-400',
-  linkedin: 'bg-blue-50 text-blue-800 dark:bg-blue-900 dark:text-blue-200',
-  custom: 'bg-gray-50 text-gray-600 dark:bg-slate-700 dark:text-slate-300',
-}
-
-function isToday(dateStr: string): boolean {
-  const d = new Date(dateStr)
-  const now = new Date()
-  return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()
+  call: 'bg-green-50 text-green-600 dark:bg-green-900/30 dark:text-green-400',
+  email: 'bg-blue-50 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400',
+  linkedin: 'bg-blue-50 text-blue-800 dark:bg-blue-900/30 dark:text-blue-200',
+  custom: 'bg-gray-50 text-gray-600 dark:bg-slate-800 dark:text-slate-300',
 }
 
 function isPastOrToday(dateStr: string): boolean {
@@ -58,9 +56,9 @@ function isFuture(dateStr: string): boolean {
 function filterTasks(tasks: Task[], tab: TabKey): Task[] {
   switch (tab) {
     case 'today':
-      return tasks.filter((t) => !t.completedAt && t.dueAt && isPastOrToday(t.dueAt))
+      return tasks.filter((t) => !t.completedAt && (!t.dueAt || isPastOrToday(t.dueAt)))
     case 'upcoming':
-      return tasks.filter((t) => !t.completedAt && t.dueAt && isFuture(t.dueAt))
+      return tasks.filter((t) => !t.completedAt && !!t.dueAt && isFuture(t.dueAt))
     case 'completed':
       return tasks.filter((t) => !!t.completedAt)
     default:
@@ -130,6 +128,7 @@ function SnoozeDropdown({ taskId, onSnoozed }: { taskId: string; onSnoozed: () =
 }
 
 function AddTaskModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
+  const { toast } = useToast()
   const [type, setType] = useState<Task['type']>('email')
   const [title, setTitle] = useState('')
   const [notes, setNotes] = useState('')
@@ -138,9 +137,20 @@ function AddTaskModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (!title.trim()) { setError('Title is required'); return }
+    if (!title.trim()) {
+      setError('Title is required')
+      return
+    }
     setSaving(true)
     setError('')
     const res = await fetch('/api/tasks', {
@@ -156,22 +166,37 @@ function AddTaskModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
     })
     if (!res.ok) {
       const data = await res.json().catch(() => ({}))
-      setError(data.error ?? 'Failed to create task')
+      const msg = data.error ?? 'Failed to create task'
+      setError(msg)
+      toast({ title: msg, variant: 'error' })
       setSaving(false)
       return
     }
+    toast({ title: 'Task added', variant: 'success' })
     onCreated()
     onClose()
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-      <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl w-full max-w-md mx-4 max-h-[90dvh] overflow-y-auto p-5 sm:p-6">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="add-task-title"
+      onClick={onClose}
+    >
+      <div
+        className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl w-full max-w-md mx-4 max-h-[90dvh] overflow-y-auto p-5 sm:p-6 border border-gray-200 dark:border-gray-800"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-center justify-between mb-5">
-          <h2 className="text-base font-semibold text-gray-900 dark:text-white">Add task</h2>
+          <h2 id="add-task-title" className="text-base font-semibold text-gray-900 dark:text-white">
+            Add task
+          </h2>
           <button
             onClick={onClose}
-            className="p-1.5 text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-colors"
+            aria-label="Close modal"
+            className="p-1.5 text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
@@ -197,7 +222,10 @@ function AddTaskModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
             <input
               type="text"
               value={title}
-              onChange={(e) => { setTitle(e.target.value); setError('') }}
+              onChange={(e) => {
+                setTitle(e.target.value)
+                setError('')
+              }}
               placeholder="e.g. Follow up with decision maker"
               className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 rounded-lg text-sm text-gray-900 dark:text-white bg-white dark:bg-gray-800 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
@@ -215,7 +243,9 @@ function AddTaskModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">Due date</label>
+            <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">
+              Due date <span className="text-gray-400 font-normal">(optional — defaults to Due today)</span>
+            </label>
             <input
               type="date"
               value={dueAt}
@@ -230,12 +260,12 @@ function AddTaskModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
               type="text"
               value={leadName}
               onChange={(e) => setLeadName(e.target.value)}
-              placeholder="Lead name"
+              placeholder="Lead name or email (optional)"
               className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 rounded-lg text-sm text-gray-900 dark:text-white bg-white dark:bg-gray-800 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
 
-          {error && <p className="text-xs text-red-600">{error}</p>}
+          {error && <p className="text-xs text-red-600 dark:text-red-400">{error}</p>}
 
           <div className="flex gap-3 pt-1">
             <button
@@ -262,7 +292,7 @@ function AddTaskModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
 const EMPTY_MESSAGES: Record<TabKey, { title: string; body: string }> = {
   today: {
     title: 'No tasks due today',
-    body: 'Tasks that are due today or overdue will appear here. Add a task or wait for your campaigns to generate follow-up tasks.',
+    body: 'Tasks that are due today, overdue, or unscheduled will appear here. Add a task or wait for your campaigns to generate follow-up tasks.',
   },
   upcoming: {
     title: 'No upcoming tasks',
@@ -283,13 +313,14 @@ const TABS: { key: TabKey; label: string }[] = [
 export default function TasksPage() {
   const { status } = useSession()
   const router = useRouter()
+  const confirm = useConfirm()
+  const { toast } = useToast()
   const [tasks, setTasks] = useState<Task[]>([])
   const [loading, setLoading] = useState(true)
   const [activeTab, setActiveTab] = useState<TabKey>('today')
   const [showModal, setShowModal] = useState(false)
 
   const fetchTasks = useCallback(async () => {
-    setLoading(true)
     try {
       const res = await fetch('/api/tasks')
       if (res.ok) {
@@ -309,12 +340,50 @@ export default function TasksPage() {
   }, [status, fetchTasks, router])
 
   async function markDone(taskId: string) {
-    await fetch(`/api/tasks/${taskId}`, {
+    const res = await fetch(`/api/tasks/${taskId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ completedAt: new Date().toISOString() }),
+    }).catch(() => null)
+    if (res?.ok) {
+      toast({ title: 'Task marked as done', variant: 'success' })
+      fetchTasks()
+    } else {
+      toast({ title: 'Failed to update task', variant: 'error' })
+    }
+  }
+
+  async function reopenTask(taskId: string) {
+    const res = await fetch(`/api/tasks/${taskId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ completedAt: null }),
+    }).catch(() => null)
+    if (res?.ok) {
+      toast({ title: 'Task reopened', variant: 'success' })
+      fetchTasks()
+    } else {
+      toast({ title: 'Failed to reopen task', variant: 'error' })
+    }
+  }
+
+  async function deleteTask(task: Task) {
+    const ok = await confirm({
+      title: 'Delete task?',
+      description: `"${task.title}" will be permanently removed.`,
+      confirmLabel: 'Delete',
+      variant: 'danger',
     })
-    fetchTasks()
+    if (!ok) return
+
+    setTasks((prev) => prev.filter((t) => t.id !== task.id))
+    const res = await fetch(`/api/tasks/${task.id}`, { method: 'DELETE' }).catch(() => null)
+    if (res?.ok) {
+      toast({ title: 'Task deleted', variant: 'success' })
+    } else {
+      toast({ title: 'Failed to delete task', variant: 'error' })
+      fetchTasks()
+    }
   }
 
   const filteredTasks = filterTasks(tasks, activeTab)
@@ -333,7 +402,10 @@ export default function TasksPage() {
       {showModal && (
         <AddTaskModal
           onClose={() => setShowModal(false)}
-          onCreated={() => { setShowModal(false); fetchTasks() }}
+          onCreated={() => {
+            setShowModal(false)
+            fetchTasks()
+          }}
         />
       )}
 
@@ -403,36 +475,53 @@ export default function TasksPage() {
               const isOverdue = !!due?.isOverdue && !task.completedAt
 
               return (
-                <div key={task.id} className={`flex flex-col sm:flex-row sm:items-start gap-3 sm:gap-4 px-4 sm:px-5 py-3.5 sm:py-4 hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors border-l-4 ${isOverdue ? 'border-l-red-400 dark:border-l-red-500' : 'border-l-transparent'}`}>
+                <div
+                  key={task.id}
+                  className={`flex flex-col sm:flex-row sm:items-start gap-3 sm:gap-4 px-4 sm:px-5 py-3.5 sm:py-4 hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors border-l-4 ${
+                    isOverdue ? 'border-l-red-400 dark:border-l-red-500' : 'border-l-transparent'
+                  }`}
+                >
                   <div className="flex items-start gap-3 flex-1 min-w-0">
                     {/* Type icon */}
                     <div
-                      className={`w-9 h-9 rounded-lg flex items-center justify-center text-base flex-shrink-0 mt-0.5 ${TYPE_STYLES[task.type]}`}
+                      className={`w-9 h-9 rounded-lg flex items-center justify-center text-base flex-shrink-0 mt-0.5 ${TYPE_STYLES[task.type] ?? TYPE_STYLES.custom}`}
                     >
-                      {TYPE_ICONS[task.type]}
+                      {TYPE_ICONS[task.type] ?? TYPE_ICONS.custom}
                     </div>
 
                     {/* Content */}
                     <div className="flex-1 min-w-0">
-                      <p className="text-sm font-semibold text-gray-900 dark:text-white">{task.title}</p>
+                      <p
+                        className={`text-sm font-semibold ${
+                          task.completedAt
+                            ? 'text-gray-500 dark:text-gray-400 line-through'
+                            : 'text-gray-900 dark:text-white'
+                        }`}
+                      >
+                        {task.title}
+                      </p>
                       {task.notes && (
                         <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">{task.notes}</p>
                       )}
                       <div className="flex flex-wrap items-center gap-2 mt-1.5">
                         {task.leadName && (
-                          <span className="text-xs text-blue-600 dark:text-blue-400 hover:underline cursor-pointer">
-                            {task.leadName}
+                          <Link
+                            href="/leads"
+                            className="inline-flex items-center gap-1 text-xs font-medium bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 px-2 py-0.5 rounded-full hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors"
+                          >
+                            <User className="w-3 h-3" />
+                            <span>{task.leadName}</span>
                             {task.leadCompany && (
-                              <span className="text-gray-400 dark:text-gray-500"> · {task.leadCompany}</span>
+                              <span className="text-blue-500 dark:text-blue-400"> · {task.leadCompany}</span>
                             )}
-                          </span>
+                          </Link>
                         )}
                         {task.campaignName && (
                           <span className="text-xs bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 px-2 py-0.5 rounded-full">
                             {task.campaignName}
                           </span>
                         )}
-                        {due && (
+                        {due ? (
                           <span
                             className={`text-xs font-medium ${
                               due.isOverdue && !task.completedAt
@@ -443,13 +532,17 @@ export default function TasksPage() {
                             {due.isOverdue && !task.completedAt ? 'Overdue · ' : ''}
                             {due.text}
                           </span>
+                        ) : (
+                          <span className="text-xs font-medium text-gray-400 dark:text-gray-500 bg-gray-100 dark:bg-gray-800 px-2 py-0.5 rounded-full">
+                            No due date
+                          </span>
                         )}
                       </div>
                     </div>
                   </div>
 
                   {/* Actions */}
-                  {activeTab !== 'completed' && (
+                  {activeTab !== 'completed' ? (
                     <div className="flex items-center justify-end gap-2 flex-shrink-0 pl-12 sm:pl-0">
                       <button
                         onClick={() => markDone(task.id)}
@@ -458,13 +551,43 @@ export default function TasksPage() {
                         Mark done
                       </button>
                       <SnoozeDropdown taskId={task.id} onSnoozed={fetchTasks} />
+                      <button
+                        onClick={() => deleteTask(task)}
+                        aria-label="Delete task"
+                        title="Delete task"
+                        className="p-1.5 text-gray-400 hover:text-red-600 dark:text-gray-500 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-md transition-colors"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
                     </div>
-                  )}
-
-                  {activeTab === 'completed' && task.completedAt && (
-                    <span className="text-xs text-gray-400 dark:text-gray-500 flex-shrink-0 mt-1">
-                      Done {new Date(task.completedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
-                    </span>
+                  ) : (
+                    <div className="flex items-center justify-end gap-2 flex-shrink-0 pl-12 sm:pl-0">
+                      {task.completedAt && (
+                        <span className="text-xs text-gray-400 dark:text-gray-500 mr-1">
+                          Done{' '}
+                          {new Date(task.completedAt).toLocaleDateString('en-US', {
+                            month: 'short',
+                            day: 'numeric',
+                          })}
+                        </span>
+                      )}
+                      <button
+                        onClick={() => reopenTask(task.id)}
+                        className="inline-flex items-center gap-1 border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 text-xs px-2.5 py-1.5 rounded-md transition-colors whitespace-nowrap"
+                        title="Reopen task"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Reopen
+                      </button>
+                      <button
+                        onClick={() => deleteTask(task)}
+                        aria-label="Delete task"
+                        title="Delete task"
+                        className="p-1.5 text-gray-400 hover:text-red-600 dark:text-gray-500 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-md transition-colors"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   )}
                 </div>
               )
@@ -473,12 +596,30 @@ export default function TasksPage() {
         )}
       </div>
       <HelpPanel
-        title='Tasks'
-        description='Manual to-dos created from your campaigns. When a sequence step is marked as manual, it creates a task instead of sending automatically.'
+        title="Tasks"
+        description="Manual to-dos created from your campaigns. When a sequence step is marked as manual, it creates a task instead of sending automatically."
         sections={[
-        { title: 'Where tasks come from', content: 'Tasks are created when a sequence step has "Mark as manual" enabled. Instead of auto-sending, OutreachAI creates a reminder for you to do it personally.', example: 'Step 3 of your sequence is marked manual: "Call lead". OutreachAI queues a task "Call Anjali Verma" with her phone number on day 7.', tip: 'Use manual tasks for high-value leads where a personal touch matters more than scale.' },
-        { title: 'Completing tasks', content: 'Click a task → review the lead info and suggested message → take the action → mark Complete. Completing advances the lead to the next sequence step.', example: 'Task: "Call Anjali Verma +91 98765 43210". You call her. She\'s interested. Mark Complete → she advances to the email follow-up step automatically.' },
-        { title: 'Types of tasks', content: 'Call = phone call. Email = manually written email (not auto-sent). LinkedIn = message to write yourself. Review = just a reminder with no specific channel.', tip: 'Batch similar tasks: do all "Call" tasks in one session, all "LinkedIn" tasks in another. Switching between channels breaks your flow.' },
+          {
+            title: 'Where tasks come from',
+            content:
+              'Tasks are created when a sequence step has "Mark as manual" enabled. Instead of auto-sending, OutreachAI creates a reminder for you to do it personally.',
+            example:
+              'Step 3 of your sequence is marked manual: "Call lead". OutreachAI queues a task "Call Anjali Verma" with her phone number on day 7.',
+            tip: 'Use manual tasks for high-value leads where a personal touch matters more than scale.',
+          },
+          {
+            title: 'Completing tasks',
+            content:
+              'Click a task → review the lead info and suggested message → take the action → mark Complete. Completing advances the lead to the next sequence step.',
+            example:
+              'Task: "Call Anjali Verma +91 98765 43210". You call her. She\'s interested. Mark Complete → she advances to the email follow-up step automatically.',
+          },
+          {
+            title: 'Types of tasks',
+            content:
+              'Call = phone call. Email = manually written email (not auto-sent). LinkedIn = message to write yourself. Review = just a reminder with no specific channel.',
+            tip: 'Batch similar tasks: do all "Call" tasks in one session, all "LinkedIn" tasks in another. Switching between channels breaks your flow.',
+          },
         ]}
       />
     </>

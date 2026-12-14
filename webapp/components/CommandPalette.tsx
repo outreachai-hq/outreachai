@@ -6,7 +6,7 @@ import {
   Search, Home, Bot, Users, User, UserSearch, Building2, TrendingUp, Flame,
   Megaphone, GitBranch, Inbox, ListChecks, CheckSquare, Zap, Calendar,
   Newspaper, BarChart2, Activity, Shield, Settings, Download, Plus,
-  FileText, Sparkles, CalendarClock, Mail,
+  FileText, Sparkles, CalendarClock, Mail, Phone, CalendarDays, MessageCircle, CreditCard,
 } from 'lucide-react'
 
 interface CommandItem {
@@ -27,20 +27,26 @@ const COMMANDS: CommandItem[] = [
 
   // Navigate
   { id: 'nav-dashboard', label: 'Home / Dashboard', category: 'Navigate', href: '/dashboard', keywords: 'home overview stats', icon: Home },
+  { id: 'nav-booked', label: 'Booked Autonomous Agent', category: 'Navigate', href: '/booked', keywords: 'booked autonomous ai sales agent meetings', icon: CalendarDays },
   { id: 'nav-agent', label: 'AI Agent', category: 'Navigate', href: '/agent', keywords: 'ai copilot write draft', icon: Bot },
+  { id: 'nav-stripe-demo', label: 'Stripe Outcome Billing Demo', category: 'Navigate', href: '/stripe-demo', keywords: 'stripe billing outcome meters credits demo', icon: CreditCard },
   { id: 'nav-contacts', label: 'Contacts', category: 'Navigate', href: '/contacts', keywords: 'people crm database', icon: User },
   { id: 'nav-leads', label: 'Lead Lists', category: 'Navigate', href: '/leads', keywords: 'prospects audience lists', icon: Users },
   { id: 'nav-finder', label: 'LinkedIn Finder', category: 'Navigate', href: '/leads/linkedin-finder', keywords: 'search find linkedin', icon: UserSearch },
+  { id: 'nav-enrichment', label: 'Contact Finder', category: 'Navigate', href: '/enrichment', keywords: 'contact finder enrichment lead email phone apollo hunter', icon: UserSearch },
   { id: 'nav-companies', label: 'Companies', category: 'Navigate', href: '/companies', keywords: 'accounts organizations', icon: Building2 },
   { id: 'nav-pipeline', label: 'CRM Pipeline', category: 'Navigate', href: '/pipeline', keywords: 'deals kanban sales', icon: TrendingUp },
   { id: 'nav-hot-leads', label: 'Hot Leads', category: 'Navigate', href: '/hot-leads', keywords: 'intent high score', icon: Flame },
   { id: 'nav-campaigns', label: 'Campaigns', category: 'Navigate', href: '/campaigns', keywords: 'outreach runs active', icon: Megaphone },
   { id: 'nav-sequences', label: 'Sequences', category: 'Navigate', href: '/sequences', keywords: 'steps blueprints cadence', icon: GitBranch },
+  { id: 'nav-whatsapp', label: 'WhatsApp Hub', category: 'Navigate', href: '/whatsapp', keywords: 'whatsapp chat baileys messages qr', icon: MessageCircle },
+  { id: 'nav-calls', label: 'Calls & Dialer', category: 'Navigate', href: '/calls', keywords: 'calls dialer voip phone log outbound', icon: Phone },
   { id: 'nav-templates', label: 'Message Templates', category: 'Navigate', href: '/templates', keywords: 'email linkedin templates snippets', icon: FileText },
   { id: 'nav-email', label: 'Email Outreach', category: 'Navigate', href: '/email', keywords: 'smtp cold email send', icon: Mail },
   { id: 'nav-tasks', label: 'Tasks', category: 'Navigate', href: '/tasks', keywords: 'todo followups', icon: CheckSquare },
   { id: 'nav-workflows', label: 'Workflows', category: 'Navigate', href: '/workflows', keywords: 'automation triggers rules', icon: Zap },
   { id: 'nav-bookings', label: 'Bookings', category: 'Navigate', href: '/bookings', keywords: 'meetings calendar slots', icon: Calendar },
+  { id: 'nav-signals', label: 'Signal Agents', category: 'Navigate', href: '/signals', keywords: 'signals buying intent watchlists job change funding website', icon: Zap },
   { id: 'nav-marketing', label: 'Marketing Broadcasts', category: 'Navigate', href: '/marketing', keywords: 'broadcast newsletter ab test', icon: Megaphone },
   { id: 'nav-warmup', label: 'Email Warmup', category: 'Navigate', href: '/warmup', keywords: 'reputation inbox placement', icon: Flame },
   { id: 'nav-captured', label: 'Captured Posts', category: 'Navigate', href: '/captured-posts', keywords: 'linkedin content repurpose', icon: Newspaper },
@@ -54,6 +60,7 @@ const COMMANDS: CommandItem[] = [
   // Tools & Settings
   { id: 'nav-ai-context', label: 'AI Context & ICP', category: 'Tools & Settings', href: '/ai-context', keywords: 'icp product pitch persona ai', icon: Sparkles },
   { id: 'nav-extension', label: 'Chrome Extension', category: 'Tools & Settings', href: '/download-extension', keywords: 'chrome plugin linkedin install', icon: Download },
+  { id: 'nav-settings-pipeline', label: 'Pipeline Stage Settings', category: 'Tools & Settings', href: '/settings/pipeline', keywords: 'pipeline stages crm settings probability deal', icon: TrendingUp },
   { id: 'nav-team', label: 'Team & Workspaces', category: 'Tools & Settings', href: '/settings/team', keywords: 'invite members workspace', icon: Users },
   { id: 'nav-settings', label: 'Settings', category: 'Tools & Settings', href: '/settings', keywords: 'smtp ai keys webhooks mcp profile', icon: Settings },
 ]

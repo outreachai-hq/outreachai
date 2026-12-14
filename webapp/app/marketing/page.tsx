@@ -5,7 +5,9 @@ import { HelpPanel } from '@/components/HelpPanel'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { Plus, Megaphone, Mail, Users, Eye, AlertTriangle } from 'lucide-react'
+import { Plus, Megaphone, Mail, Users, Eye, AlertTriangle, Trash2 } from 'lucide-react'
+import { useConfirm } from '@/components/ConfirmDialogProvider'
+import { useToast } from '@/components/ToastProvider'
 
 interface MarketingCampaign {
   id: string
@@ -63,9 +65,50 @@ function formatDate(dateStr: string | null) {
 export default function MarketingPage() {
   const { status } = useSession()
   const router = useRouter()
+  const confirm = useConfirm()
+  const { toast } = useToast()
   const [campaigns, setCampaigns] = useState<MarketingCampaign[]>([])
   const [loading, setLoading] = useState(true)
   const [statsMap, setStatsMap] = useState<StatsMap>({})
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+
+  async function deleteCampaign(c: MarketingCampaign) {
+    const ok = await confirm({
+      title: 'Delete marketing campaign?',
+      description: `Are you sure you want to delete "${c.name}"? This action cannot be undone.`,
+      confirmLabel: 'Delete campaign',
+      variant: 'danger',
+    })
+    if (!ok) return
+
+    setDeletingId(c.id)
+    try {
+      const res = await fetch(`/api/marketing/campaigns/${c.id}`, { method: 'DELETE' })
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}))
+        toast({
+          title: 'Cannot delete campaign',
+          description: d.error ?? 'Failed to delete campaign.',
+          variant: 'error',
+        })
+        return
+      }
+      setCampaigns((prev) => prev.filter((item) => item.id !== c.id))
+      toast({
+        title: 'Campaign deleted',
+        description: `"${c.name}" was removed.`,
+        variant: 'success',
+      })
+    } catch {
+      toast({
+        title: 'Network error',
+        description: 'Could not delete campaign.',
+        variant: 'error',
+      })
+    } finally {
+      setDeletingId(null)
+    }
+  }
 
   const fetchCampaigns = useCallback(async () => {
     setLoading(true)
@@ -241,13 +284,25 @@ export default function MarketingPage() {
                   </span>
                 </div>
 
-                <div className="pt-3 border-t border-gray-100 dark:border-gray-800">
+                <div className="pt-3 border-t border-gray-100 dark:border-gray-800 flex items-center gap-2">
                   <Link
                     href={href}
-                    className="flex items-center justify-center gap-1.5 w-full text-xs font-medium text-blue-600 hover:text-blue-700 border border-blue-200 hover:border-blue-300 bg-blue-50 hover:bg-blue-100 rounded-lg py-2 transition-colors"
+                    className="flex-1 flex items-center justify-center gap-1.5 text-xs font-medium text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 border border-blue-200 dark:border-blue-800 hover:border-blue-300 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-900/50 rounded-lg py-2 transition-colors"
                   >
                     {(c.status === 'sent' || c.status === 'ab_testing') ? 'View Stats →' : 'Open Editor →'}
                   </Link>
+                  {!['sending', 'sent', 'ab_testing'].includes(c.status) && (
+                    <button
+                      type="button"
+                      onClick={() => deleteCampaign(c)}
+                      disabled={deletingId === c.id}
+                      aria-label={`Delete ${c.name}`}
+                      title="Delete campaign"
+                      className="inline-flex items-center justify-center p-2 text-gray-400 hover:text-red-600 dark:hover:text-red-400 border border-gray-200 dark:border-gray-700 hover:border-red-200 dark:hover:border-red-800 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             )

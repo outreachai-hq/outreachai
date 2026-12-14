@@ -36,13 +36,13 @@ export default function ReportIssuePage() {
 
   if (submitted) {
     return (
-      <div className="min-h-screen bg-gray-950 flex items-center justify-center px-6">
-        <div className="max-w-md w-full text-center">
-          <div className="w-16 h-16 bg-green-500/10 rounded-full flex items-center justify-center mx-auto mb-6 border border-green-500/20">
-            <CheckCircle2 className="w-8 h-8 text-green-400" />
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex items-center justify-center px-6">
+        <div className="max-w-md w-full text-center bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-8 shadow-sm">
+          <div className="w-16 h-16 bg-emerald-50 dark:bg-emerald-500/15 rounded-full flex items-center justify-center mx-auto mb-6 border border-emerald-200 dark:border-emerald-500/30">
+            <CheckCircle2 className="w-8 h-8 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <h1 className="text-2xl font-bold text-white mb-3">Report submitted</h1>
-          <p className="text-gray-400 mb-8">
+          <h1 className="text-2xl font-bold text-gray-900 dark:text-white mb-3">Report submitted</h1>
+          <p className="text-gray-600 dark:text-gray-400 mb-8">
             Thanks for taking the time. As a solo developer I read every report and respond to most within 24–48 hours.
           </p>
           <div className="flex items-center justify-center gap-4">
@@ -50,7 +50,7 @@ export default function ReportIssuePage() {
               Back to app
             </Link>
             <button onClick={() => { setSubmitted(false); setTitle(''); setDescription(''); setEmail('') }}
-              className="px-5 py-2.5 bg-white/10 hover:bg-white/15 text-white font-semibold rounded-xl text-sm transition-colors border border-white/10">
+              className="px-5 py-2.5 bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-900 dark:text-gray-100 font-semibold rounded-xl text-sm transition-colors border border-gray-200 dark:border-gray-700">
               Submit another
             </button>
           </div>
@@ -60,66 +60,66 @@ export default function ReportIssuePage() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-950 px-6 py-12">
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-950 px-6 py-12">
       <div className="max-w-2xl mx-auto">
         <div className="mb-8">
-          <Link href="/dashboard" className="inline-flex items-center gap-1.5 text-sm text-gray-400 hover:text-white transition-colors mb-6">
+          <Link href="/dashboard" className="inline-flex items-center gap-1.5 text-sm text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white transition-colors mb-6">
             <ArrowLeft className="w-4 h-4" /> Back to app
           </Link>
-          <h1 className="text-3xl font-extrabold text-white mb-2">Report an issue</h1>
-          <p className="text-gray-400">
+          <h1 className="text-3xl font-extrabold text-gray-900 dark:text-white mb-2">Report an issue</h1>
+          <p className="text-gray-600 dark:text-gray-400">
             OutReachAI is built by a solo developer. Your report goes directly to me — no ticket queue, no support bot.
           </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-6">
+        <form onSubmit={handleSubmit} className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-6 sm:p-8 shadow-sm space-y-6">
           <div>
-            <label className="block text-sm font-semibold text-gray-300 mb-3">Type</label>
+            <label className="block text-sm font-semibold text-gray-700 dark:text-gray-200 mb-3">Type</label>
             <div className="grid grid-cols-3 gap-3">
               {TYPES.map(t => (
                 <button key={t.value} type="button" onClick={() => setType(t.value)}
                   className={`flex flex-col items-center gap-2 p-4 rounded-xl border text-center transition-all ${
                     type === t.value
-                      ? 'bg-blue-600/10 border-blue-500 text-blue-400'
-                      : 'bg-white/5 border-white/10 text-gray-400 hover:border-white/20 hover:text-white'
+                      ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-600 dark:border-blue-500 text-blue-700 dark:text-blue-300'
+                      : 'bg-gray-50 dark:bg-gray-800/70 border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:border-gray-300 dark:hover:border-gray-600 hover:text-gray-900 dark:hover:text-white'
                   }`}>
                   <t.icon className="w-5 h-5" />
                   <span className="text-xs font-semibold">{t.label}</span>
                 </button>
               ))}
             </div>
-            <p className="text-xs text-gray-500 mt-2">{TYPES.find(t => t.value === type)?.desc}</p>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">{TYPES.find(t => t.value === type)?.desc}</p>
           </div>
 
           <div>
-            <label htmlFor="title" className="block text-sm font-semibold text-gray-300 mb-2">
-              Title <span className="text-red-400">*</span>
+            <label htmlFor="title" className="block text-sm font-semibold text-gray-700 dark:text-gray-200 mb-2">
+              Title <span className="text-red-500 dark:text-red-400">*</span>
             </label>
             <input id="title" type="text" required maxLength={200} value={title} onChange={e => setTitle(e.target.value)}
               placeholder={type === 'bug' ? 'e.g. Campaign stats page shows 0 for all campaigns' : type === 'feature' ? 'e.g. Add CSV export for campaign stats' : 'e.g. Question about warmup pool'}
-              className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 transition-all text-sm" />
+              className="w-full px-4 py-3 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-xl text-gray-900 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent transition-all text-sm" />
           </div>
 
           <div>
-            <label htmlFor="description" className="block text-sm font-semibold text-gray-300 mb-2">
-              Description <span className="text-red-400">*</span>
+            <label htmlFor="description" className="block text-sm font-semibold text-gray-700 dark:text-gray-200 mb-2">
+              Description <span className="text-red-500 dark:text-red-400">*</span>
             </label>
             <textarea id="description" required rows={6} value={description} onChange={e => setDescription(e.target.value)}
               placeholder={type === 'bug' ? 'Steps to reproduce:\n1. Go to...\n2. Click...\n\nExpected: ...\nActual: ...' : 'Describe what you need and why it would help...'}
-              className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 transition-all text-sm resize-none" />
+              className="w-full px-4 py-3 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-xl text-gray-900 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent transition-all text-sm resize-none" />
           </div>
 
           <div>
-            <label htmlFor="email" className="block text-sm font-semibold text-gray-300 mb-2">
-              Your email <span className="text-gray-500 font-normal">(optional — for follow-up)</span>
+            <label htmlFor="email" className="block text-sm font-semibold text-gray-700 dark:text-gray-200 mb-2">
+              Your email <span className="text-gray-500 dark:text-gray-400 font-normal">(optional — for follow-up)</span>
             </label>
             <input id="email" type="email" value={email} onChange={e => setEmail(e.target.value)}
               placeholder="you@example.com"
-              className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 transition-all text-sm" />
+              className="w-full px-4 py-3 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-xl text-gray-900 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent transition-all text-sm" />
           </div>
 
           {error && (
-            <div className="flex items-center gap-2 bg-red-500/10 border border-red-500/20 text-red-400 px-4 py-3 rounded-xl text-sm">
+            <div className="flex items-center gap-2 bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 px-4 py-3 rounded-xl text-sm">
               <AlertCircle className="w-4 h-4 flex-shrink-0" />{error}
             </div>
           )}
@@ -130,7 +130,7 @@ export default function ReportIssuePage() {
             {submitting ? 'Submitting…' : 'Submit report'}
           </button>
 
-          <p className="text-xs text-gray-600 text-center">
+          <p className="text-xs text-gray-500 dark:text-gray-400 text-center">
             GitHub is private to prevent abuse — this form goes directly to the developer.
           </p>
         </form>

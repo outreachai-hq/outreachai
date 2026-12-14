@@ -1,6 +1,8 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
+import { usePathname } from 'next/navigation'
+import { useSession } from 'next-auth/react'
 import { X, ChevronRight } from 'lucide-react'
 
 const TOUR_KEY = 'navtour_v1'
@@ -45,12 +47,26 @@ interface AnchorRect {
 }
 
 export default function NavTour() {
+  const pathname = usePathname()
+  const { data: session } = useSession()
   const [step, setStep] = useState(0)
   const [show, setShow] = useState(false)
   const [anchor, setAnchor] = useState<AnchorRect | null>(null)
+  const cardRef = useRef<HTMLDivElement>(null)
+
+  const dismiss = useCallback(() => {
+    try {
+      localStorage.setItem(TOUR_KEY, '1')
+    } catch {}
+    setShow(false)
+  }, [])
 
   const measureAnchor = useCallback((sectionKey: string) => {
     if (typeof window === 'undefined') return
+    if (window.innerWidth < 768) {
+      setAnchor(null)
+      return
+    }
     const target = document.querySelector(`[data-nav-section="${sectionKey}"]`) as HTMLElement | null
     const sidebar = document.querySelector('[data-sidebar-root]') as HTMLElement | null
     if (!target || !sidebar) {
@@ -60,6 +76,10 @@ export default function NavTour() {
     target.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
     const rect = target.getBoundingClientRect()
     const sidebarRect = sidebar.getBoundingClientRect()
+    if (sidebarRect.width <= 0) {
+      setAnchor(null)
+      return
+    }
     setAnchor({
       top: rect.top,
       left: sidebarRect.left + 4,
@@ -69,46 +89,74 @@ export default function NavTour() {
     })
   }, [])
 
+  // Only auto-open on '/dashboard' on desktop when user hasn't dismissed or completed onboarding
   useEffect(() => {
     if (typeof window === 'undefined') return
-    if (window.innerWidth < 768) return
-    if (!localStorage.getItem(TOUR_KEY)) {
-      const t = setTimeout(() => setShow(true), 900)
-      return () => clearTimeout(t)
+    if (pathname !== '/dashboard') {
+      setShow(false)
+      return
     }
-  }, [])
+    if (window.innerWidth < 768) return
+    const onboardingCompleted = Boolean((session?.user as { onboardingCompleted?: boolean } | undefined)?.onboardingCompleted)
+    if (onboardingCompleted) return
+    try {
+      if (!localStorage.getItem(TOUR_KEY)) {
+        const t = setTimeout(() => {
+          if (window.innerWidth >= 768 && window.location.pathname === '/dashboard') {
+            setShow(true)
+          }
+        }, 900)
+        return () => clearTimeout(t)
+      }
+    } catch {}
+  }, [pathname, session])
 
   useEffect(() => {
     if (!show) return
     const sectionKey = STEPS[step].sectionKey
     measureAnchor(sectionKey)
 
-    const onLayoutChange = () => measureAnchor(sectionKey)
-    const navEl = document.querySelector('[data-sidebar-nav]')
-    window.addEventListener('resize', onLayoutChange)
-    navEl?.addEventListener('scroll', onLayoutChange, { passive: true })
-    return () => {
-      window.removeEventListener('resize', onLayoutChange)
-      navEl?.removeEventListener('scroll', onLayoutChange)
+    const onResize = () => {
+      if (window.innerWidth < 768) {
+        dismiss()
+        return
+      }
+      measureAnchor(sectionKey)
     }
-  }, [show, step, measureAnchor])
+    const onScroll = () => measureAnchor(sectionKey)
+    const onOutsideClick = (e: MouseEvent) => {
+      if (cardRef.current && !cardRef.current.contains(e.target as Node)) {
+        dismiss()
+      }
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') dismiss()
+    }
 
-  function dismiss() {
-    localStorage.setItem(TOUR_KEY, '1')
-    setShow(false)
-  }
+    const navEl = document.querySelector('[data-sidebar-nav]')
+    window.addEventListener('resize', onResize)
+    navEl?.addEventListener('scroll', onScroll, { passive: true })
+    document.addEventListener('mousedown', onOutsideClick)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('resize', onResize)
+      navEl?.removeEventListener('scroll', onScroll)
+      document.removeEventListener('mousedown', onOutsideClick)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [show, step, measureAnchor, dismiss])
 
   function next() {
     if (step < STEPS.length - 1) setStep((s) => s + 1)
     else dismiss()
   }
 
-  if (!show || !anchor) return null
+  if (!show || !anchor || pathname !== '/dashboard') return null
 
   const cur = STEPS[step]
   const isLast = step === STEPS.length - 1
   const cardTop = Math.min(
-    Math.max(anchor.top + anchor.height / 2, 110),
+    Math.max(anchor.top + anchor.height / 2, 160),
     typeof window !== 'undefined' ? window.innerHeight - 130 : anchor.top
   )
 
@@ -116,7 +164,7 @@ export default function NavTour() {
     <>
       {/* Sidebar section highlight anchored to real DOM rect */}
       <div
-        className="fixed z-[45] pointer-events-none rounded-md"
+        className="hidden md:block fixed z-[45] pointer-events-none rounded-md"
         style={{
           left: anchor.left,
           top: anchor.top - 2,
@@ -130,7 +178,8 @@ export default function NavTour() {
 
       {/* Tour card */}
       <div
-        className="fixed z-50 w-[272px] bg-white dark:bg-gray-900 rounded-xl shadow-xl border border-gray-200 dark:border-gray-700 overflow-hidden"
+        ref={cardRef}
+        className="hidden md:block fixed z-50 w-[272px] bg-white dark:bg-gray-900 rounded-xl shadow-xl border border-gray-200 dark:border-gray-700 overflow-hidden"
         style={{
           left: anchor.sidebarRight + 12,
           top: cardTop,
@@ -183,7 +232,7 @@ export default function NavTour() {
               {!isLast && (
                 <button
                   onClick={dismiss}
-                  className="text-xs text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
+                  className="text-xs text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 transition-colors"
                 >
                   Skip
                 </button>

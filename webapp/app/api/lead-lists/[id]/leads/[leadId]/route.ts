@@ -13,11 +13,16 @@ export async function PATCH(
 
   const { id, leadId } = await params
 
-  // Verify ownership
+  // Verify ownership of list AND that the lead belongs to this list
   const list = await prisma.leadList.findFirst({
     where: { id, userId: session.user!.id },
   })
   if (!list) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+
+  const existingLead = await prisma.lead.findFirst({
+    where: { id: leadId, leadListId: id },
+  })
+  if (!existingLead) return NextResponse.json({ error: 'Lead not found' }, { status: 404 })
 
   const body = await req.json()
 
@@ -32,9 +37,8 @@ export async function PATCH(
       patch:  body.customFields as Record<string, unknown>,
     })
     if (Object.keys(sanitized).length > 0) {
-      const existing = await prisma.lead.findUnique({ where: { id: leadId }, select: { customFields: true } })
       mergedCustomFields = {
-        ...((existing?.customFields as Record<string, unknown>) ?? {}),
+        ...((existingLead.customFields as Record<string, unknown>) ?? {}),
         ...sanitized,
       } as Prisma.InputJsonValue
     }
@@ -50,6 +54,7 @@ export async function PATCH(
       ...(body.company     !== undefined && { company:     body.company     ?? null }),
       ...(body.linkedinUrl !== undefined && { linkedinUrl: body.linkedinUrl ?? null }),
       ...(body.headline    !== undefined && { headline:    body.headline    ?? null }),
+      ...(body.status      !== undefined && { status:      body.status }),
       ...(mergedCustomFields !== undefined && { customFields: mergedCustomFields }),
     },
   })
@@ -70,6 +75,11 @@ export async function DELETE(
     where: { id, userId: session.user!.id },
   })
   if (!list) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+
+  const existingLead = await prisma.lead.findFirst({
+    where: { id: leadId, leadListId: id },
+  })
+  if (!existingLead) return NextResponse.json({ error: 'Lead not found' }, { status: 404 })
 
   await prisma.lead.delete({ where: { id: leadId } })
   return NextResponse.json({ ok: true })

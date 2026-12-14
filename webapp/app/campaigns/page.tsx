@@ -16,7 +16,10 @@ import {
   LayoutList,
   MessageSquare,
   Rocket,
+  Trash2,
 } from 'lucide-react'
+import { useConfirm } from '@/components/ConfirmDialogProvider'
+import { useToast } from '@/components/ToastProvider'
 
 interface Campaign {
   id: string
@@ -122,6 +125,16 @@ function CreateCampaignDialog({
             className="w-full px-3 py-2.5 border border-gray-300 dark:border-gray-700 rounded-lg text-sm text-gray-900 dark:text-white bg-white dark:bg-gray-800 placeholder-gray-400 dark:placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent"
           />
           {error && <p className="mt-1.5 text-xs text-red-600">{error}</p>}
+          <div className="mt-3 flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
+            <span>Need to select a sequence &amp; lead list?</span>
+            <Link
+              href="/campaigns/new"
+              onClick={onClose}
+              className="font-semibold text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
+            >
+              Full Campaign Wizard →
+            </Link>
+          </div>
           <div className="flex gap-3 mt-5">
             <button
               type="button"
@@ -155,12 +168,15 @@ function CampaignsPageContent() {
   const { status } = useSession()
   const router = useRouter()
   const searchParams = useSearchParams()
+  const confirm = useConfirm()
+  const { toast } = useToast()
   const [campaigns, setCampaigns] = useState<Campaign[]>([])
   const [loading, setLoading] = useState(true)
   const [showDialog, setShowDialog] = useState(false)
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [search, setSearch] = useState('')
   const [viewMode, setViewMode] = useState<ViewMode>('grid')
+  const [deletingId, setDeletingId] = useState<string | null>(null)
 
   useEffect(() => {
     if (searchParams.get('new') === '1') {
@@ -178,6 +194,44 @@ function CampaignsPageContent() {
     }
     setLoading(false)
   }, [])
+
+  async function deleteCampaign(c: Campaign) {
+    const ok = await confirm({
+      title: 'Delete campaign?',
+      description: `Are you sure you want to delete "${c.name}"? This action cannot be undone.`,
+      confirmLabel: 'Delete campaign',
+      variant: 'danger',
+    })
+    if (!ok) return
+
+    setDeletingId(c.id)
+    try {
+      const res = await fetch(`/api/campaigns/${c.id}`, { method: 'DELETE' })
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}))
+        toast({
+          title: 'Failed to delete campaign',
+          description: d.error ?? 'Could not delete campaign.',
+          variant: 'error',
+        })
+        return
+      }
+      setCampaigns((prev) => prev.filter((item) => item.id !== c.id))
+      toast({
+        title: 'Campaign deleted',
+        description: `"${c.name}" was removed.`,
+        variant: 'success',
+      })
+    } catch {
+      toast({
+        title: 'Network error',
+        description: 'Could not delete campaign. Please try again.',
+        variant: 'error',
+      })
+    } finally {
+      setDeletingId(null)
+    }
+  }
 
   useEffect(() => {
     if (status === 'unauthenticated') router.replace('/login')
@@ -215,7 +269,7 @@ function CampaignsPageContent() {
             <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Campaigns</h1>
             <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">Manage and launch your outreach campaigns.</p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {/* View toggle */}
             <div className="flex gap-0.5 bg-gray-100 dark:bg-gray-800 rounded-lg p-1 border border-gray-200 dark:border-gray-700">
               <button
@@ -233,6 +287,12 @@ function CampaignsPageContent() {
                 <LayoutList className="w-4 h-4" />
               </button>
             </div>
+            <Link
+              href="/campaigns/new"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-900/50 rounded-lg transition-colors"
+            >
+              Full Campaign Wizard →
+            </Link>
             <button
               onClick={() => setShowDialog(true)}
               className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-colors"
@@ -359,13 +419,23 @@ function CampaignsPageContent() {
                     )}
                   </div>
 
-                  <div className="pt-3 border-t border-gray-100 dark:border-gray-800">
+                  <div className="pt-3 border-t border-gray-100 dark:border-gray-800 flex items-center gap-2">
                     <Link
                       href={`/campaigns/${c.id}`}
-                      className="flex items-center justify-center gap-1.5 w-full text-xs font-medium text-blue-600 hover:text-blue-700 border border-blue-200 hover:border-blue-300 bg-blue-50 hover:bg-blue-100 rounded-lg py-2 transition-colors"
+                      className="flex-1 flex items-center justify-center gap-1.5 text-xs font-medium text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 border border-blue-200 dark:border-blue-800 hover:border-blue-300 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-900/50 rounded-lg py-2 transition-colors"
                     >
                       Open →
                     </Link>
+                    <button
+                      type="button"
+                      onClick={() => deleteCampaign(c)}
+                      disabled={deletingId === c.id}
+                      aria-label={`Delete ${c.name}`}
+                      title="Delete campaign"
+                      className="inline-flex items-center justify-center p-2 text-gray-400 hover:text-red-600 dark:hover:text-red-400 border border-gray-200 dark:border-gray-700 hover:border-red-200 dark:hover:border-red-800 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 </div>
               )
@@ -405,12 +475,24 @@ function CampaignsPageContent() {
                       <td className="px-4 py-3.5 text-right text-gray-700 dark:text-gray-300 tabular-nums" title="Replies">{replies}</td>
                       <td className="px-4 py-3.5 text-xs text-gray-400">{formatDate(c.createdAt)}</td>
                       <td className="px-4 py-3.5">
-                        <Link
-                          href={`/campaigns/${c.id}`}
-                          className="text-xs font-medium text-blue-600 hover:text-blue-700 hover:underline"
-                        >
-                          Open →
-                        </Link>
+                        <div className="flex items-center gap-3">
+                          <Link
+                            href={`/campaigns/${c.id}`}
+                            className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:text-blue-700 hover:underline"
+                          >
+                            Open →
+                          </Link>
+                          <button
+                            type="button"
+                            onClick={() => deleteCampaign(c)}
+                            disabled={deletingId === c.id}
+                            aria-label={`Delete ${c.name}`}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-gray-400 hover:text-red-600 dark:hover:text-red-400 transition-colors disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Delete
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   )

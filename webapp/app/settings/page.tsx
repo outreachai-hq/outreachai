@@ -3,7 +3,7 @@
 import { useState, useEffect, useLayoutEffect } from 'react'
 import Link from 'next/link'
 import { useSession, signOut } from 'next-auth/react'
-import { Copy, Check, User, Puzzle, Plus, Trash2, Mail, Bot, Eye, EyeOff, Webhook, Loader2, Terminal, Lock, Search, CheckCircle2, CalendarDays, Globe, ArrowRight, Circle } from 'lucide-react'
+import { Copy, Check, User, Puzzle, Plus, Trash2, Mail, Bot, Eye, EyeOff, Webhook, Loader2, Terminal, Lock, Search, CheckCircle2, CalendarDays, Globe, ArrowRight, Circle, Phone, TrendingUp } from 'lucide-react'
 import { cn } from '@/lib/cn'
 import { WEBHOOK_EVENTS, type WebhookEvent } from '@/lib/webhooks'
 import { SnippetsSection } from '@/components/SnippetsSection'
@@ -914,12 +914,26 @@ export default function SettingsPage() {
             Connect your email, LinkedIn, AI engine, and outreach preferences in one place.
           </p>
         </div>
-        <Link
-          href="/billing"
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition-colors"
-        >
-          Plans &amp; Billing <ArrowRight className="w-3.5 h-3.5" />
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/settings/pipeline"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 shadow-sm transition-colors"
+          >
+            <TrendingUp className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" /> Pipeline Stages
+          </Link>
+          <Link
+            href="/calls"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 shadow-sm transition-colors"
+          >
+            <Phone className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> Calls &amp; Dialer
+          </Link>
+          <Link
+            href="/billing"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition-colors"
+          >
+            Plans &amp; Billing <ArrowRight className="w-3.5 h-3.5" />
+          </Link>
+        </div>
       </div>
 
       {/* Quick Setup Cards */}
@@ -1072,6 +1086,27 @@ export default function SettingsPage() {
                 </div>
               </div>
             ))}
+            <div className="pt-2 border-t border-gray-100 dark:border-gray-800">
+              <p className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-1 px-2.5">
+                CRM &amp; Voice
+              </p>
+              <div className="space-y-0.5">
+                <Link
+                  href="/settings/pipeline"
+                  className="w-full flex items-center justify-between px-2.5 py-2 text-xs sm:text-sm rounded-xl text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 font-medium transition-colors"
+                >
+                  <span>Pipeline Stages</span>
+                  <ArrowRight className="w-3.5 h-3.5 text-gray-400" />
+                </Link>
+                <Link
+                  href="/calls"
+                  className="w-full flex items-center justify-between px-2.5 py-2 text-xs sm:text-sm rounded-xl text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 font-medium transition-colors"
+                >
+                  <span>Calls &amp; Dialer</span>
+                  <ArrowRight className="w-3.5 h-3.5 text-gray-400" />
+                </Link>
+              </div>
+            </div>
           </nav>
         </aside>
 
@@ -1540,10 +1575,10 @@ export default function SettingsPage() {
                         <p className="text-sm font-medium text-gray-900 dark:text-white">{acc.name}</p>
                         <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
                           {acc.provider === 'ses'
-                            ? <>{acc.email} · AWS SES · {(acc as any).awsRegion}</>
+                            ? <>{acc.email} · AWS SES{(acc as { awsRegion?: string }).awsRegion ? ` · ${(acc as { awsRegion?: string }).awsRegion}` : ''}</>
                             : acc.provider === 'sendgrid'
                             ? <>{acc.email} · SendGrid</>
-                            : <>{acc.email} · {acc.smtpHost}:{acc.smtpPort}</>
+                            : <>{acc.email}{acc.smtpHost ? ` · ${acc.smtpHost}:${acc.smtpPort ?? 587}` : ''}</>
                           }
                           {acc.dailyLimit !== undefined && <> · {acc.dailyLimit}/day</>}
                           {acc.warmupActive && <> · <span className="text-amber-600">warming</span></>}

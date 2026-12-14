@@ -52,7 +52,12 @@ export async function ensureUserWaOrg(userId: string) {
     const byKey = await prisma.wa_org.findUnique({ where: { apiKey: existingDecryptedKey } })
     if (byKey) {
       if (!byKey.userId) {
-        return prisma.wa_org.update({ where: { id: byKey.id }, data: { userId } })
+        try {
+          return await prisma.wa_org.update({ where: { id: byKey.id }, data: { userId } })
+        } catch {
+          const racedByUser = await prisma.wa_org.findUnique({ where: { userId: user.id } })
+          if (racedByUser) return racedByUser
+        }
       }
       return byKey
     }
@@ -60,23 +65,43 @@ export async function ensureUserWaOrg(userId: string) {
 
   const apiKey = `wa_${crypto.randomBytes(24).toString('hex')}`
   const signingKey = `whsec_${crypto.randomBytes(24).toString('hex')}`
-  const org = await prisma.wa_org.create({
-    data: {
-      userId: user.id,
-      name: user.name || user.email,
-      apiKey,
-      webhookSigningKey: signingKey,
-      active: true,
-    },
-  })
+  const createData = {
+    userId: user.id,
+    name: user.name || user.email,
+    apiKey,
+    webhookSigningKey: signingKey,
+    active: true,
+  }
 
+  let org: Awaited<ReturnType<typeof prisma.wa_org.create>> | null = null
   try {
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { waApiKey: encrypt(apiKey) },
-    })
+    if (typeof prisma.wa_org.upsert === 'function') {
+      org = await prisma.wa_org.upsert({
+        where: { userId: user.id },
+        update: {},
+        create: createData,
+      })
+    } else {
+      org = await prisma.wa_org.create({ data: createData })
+    }
   } catch {
-    // Non-fatal if ENCRYPTION_KEY is absent in unit tests
+    // Concurrent first-load requests can trigger P2002 on userId — fall back to the winning row.
+    org = await prisma.wa_org.findUnique({ where: { userId: user.id } })
+  }
+
+  if (!org) {
+    throw new Error('Failed to initialize WhatsApp organization')
+  }
+
+  if (!user.waApiKey && org.apiKey) {
+    try {
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { waApiKey: encrypt(org.apiKey) },
+      })
+    } catch {
+      // Non-fatal if ENCRYPTION_KEY is absent in unit tests
+    }
   }
 
   return org
@@ -428,14 +453,29 @@ export class WhatsappService {
 
   // ── Labels ─────────────────────────────────────────────────────────────────
   async listLabels(orgId: string) {
-    return prisma.wa_label.findMany({
+    const rows = await prisma.wa_label.findMany({
       where: { orgId },
       orderBy: { createdAt: 'desc' },
+    })
+    const seen = new Set<string>()
+    return rows.filter((row) => {
+      const key = row.name.trim().toLowerCase()
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
     })
   }
 
   async createLabel(orgId: string, name: string, color = '#25D366') {
-    return prisma.wa_label.create({ data: { orgId, name, color } })
+    const cleanName = name.trim()
+    const existingRows = await prisma.wa_label.findMany({ where: { orgId } })
+    const existing = existingRows.find(
+      (l) => l.name.trim().toLowerCase() === cleanName.toLowerCase(),
+    )
+    if (existing) {
+      return existing
+    }
+    return prisma.wa_label.create({ data: { orgId, name: cleanName, color } })
   }
 
   async deleteLabel(id: string, orgId: string) {
@@ -471,9 +511,16 @@ export class WhatsappService {
 
   // ── Webhooks & Signed Dispatch ─────────────────────────────────────────────
   async listWebhooks(orgId: string) {
-    return prisma.wa_webhook.findMany({
+    const rows = await prisma.wa_webhook.findMany({
       where: { orgId },
       orderBy: { createdAt: 'desc' },
+    })
+    const seen = new Set<string>()
+    return rows.filter((row) => {
+      const key = row.url.trim().toLowerCase()
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
     })
   }
 
@@ -484,8 +531,25 @@ export class WhatsappService {
     events: string[] = [],
     phones: string[] = ['all'],
   ) {
+    const cleanUrl = url.trim()
+    const existingRows = await prisma.wa_webhook.findMany({ where: { orgId } })
+    const existing = existingRows.find(
+      (w) => w.url.trim().toLowerCase() === cleanUrl.toLowerCase(),
+    )
+    if (existing) {
+      return prisma.wa_webhook.update({
+        where: { id: existing.id },
+        data: {
+          url: cleanUrl,
+          ...(secret !== undefined ? { secret } : {}),
+          events,
+          phones,
+          active: true,
+        },
+      })
+    }
     return prisma.wa_webhook.create({
-      data: { orgId, url, secret: secret ?? null, events, phones, active: true },
+      data: { orgId, url: cleanUrl, secret: secret ?? null, events, phones, active: true },
     })
   }
 
@@ -611,15 +675,37 @@ export class WhatsappService {
   }
 
   async listKnowledgeBase(orgId: string) {
-    return prisma.wa_knowledge_base.findMany({
+    const rows = await prisma.wa_knowledge_base.findMany({
       where: { orgId },
       orderBy: { createdAt: 'desc' },
+    })
+    const seen = new Set<string>()
+    return rows.filter((row) => {
+      const key = row.question.trim().toLowerCase()
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
     })
   }
 
   async createFaq(orgId: string, question: string, answer: string) {
+    const cleanQuestion = question.trim()
+    const cleanAnswer = answer.trim()
+    const existingRows = await prisma.wa_knowledge_base.findMany({ where: { orgId } })
+    const existing = existingRows.find(
+      (f) => f.question.trim().toLowerCase() === cleanQuestion.toLowerCase(),
+    )
+    if (existing) {
+      if (existing.answer !== cleanAnswer && typeof prisma.wa_knowledge_base.update === 'function') {
+        return prisma.wa_knowledge_base.update({
+          where: { contextId: existing.contextId },
+          data: { answer: cleanAnswer, status: 'active' },
+        })
+      }
+      return existing
+    }
     return prisma.wa_knowledge_base.create({
-      data: { orgId, type: 'faq', question, answer, status: 'active' },
+      data: { orgId, type: 'faq', question: cleanQuestion, answer: cleanAnswer, status: 'active' },
     })
   }
 

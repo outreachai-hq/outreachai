@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
+import { ensureDemoUserProvisioned } from '@/lib/judgeSandbox'
+
+const DEMO_SLUGS = new Set(['booked-demo', 'demo'])
 
 // Public — no auth required.
 // GET /api/meetings/[slug] — returns meeting page info for a slug.
@@ -9,10 +12,20 @@ export async function GET(
 ) {
   const { slug } = await params
 
-  const page = await prisma.meetingPage.findUnique({
+  let page = await prisma.meetingPage.findUnique({
     where: { slug },
     include: { user: { select: { name: true } } },
   })
+
+  if ((!page || !page.active) && DEMO_SLUGS.has(slug)) {
+    const demoUser = await ensureDemoUserProvisioned().catch(() => null)
+    if (demoUser) {
+      page = await prisma.meetingPage.findUnique({
+        where: { userId: demoUser.id },
+        include: { user: { select: { name: true } } },
+      })
+    }
+  }
 
   if (!page || !page.active) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 })

@@ -37,60 +37,59 @@ async function handleRequest(
   req: NextRequest,
   ctx: { params: Promise<{ slug?: string[] }> },
 ): Promise<Response> {
-  const { slug = [] } = await ctx.params
-  const route = '/' + slug.join('/')
-  const method = req.method.toUpperCase()
-
-  // ── 0. Public Capability-Token Media Vault Serving (/media/:id/:token) ─────
-  if ((method === 'GET' || method === 'HEAD') && slug[0] === 'media' && slug[1] && slug[2]) {
-    const asset = await getMediaAssetByToken(slug[1], slug[2])
-    if (!asset) return fail('Media asset not found', 404)
-    const buf = Buffer.from(asset.dataBase64, 'base64')
-    const headers: Record<string, string> = {
-      'Content-Type': asset.mimeType || 'application/octet-stream',
-      'Content-Length': String(buf.byteLength),
-      'Cache-Control': 'public, max-age=31536000, immutable',
-      'Content-Disposition': `inline; filename="${asset.fileName.replace(/"/g, '')}"`,
-    }
-    if (method === 'HEAD') {
-      return new NextResponse(null, { status: 200, headers })
-    }
-    return new NextResponse(new Uint8Array(buf), { status: 200, headers })
-  }
-
-  // Lazy bootstrap embedded Baileys sessions on first Node server request (skipped when 24/7 worker is online)
-  void sessionService.bootstrap().catch(() => {})
-
-  // ── 1. Public Health Check ─────────────────────────────────────────────────
-  if (method === 'GET' && route === '/health') {
-    const [all, workerStatus] = await Promise.all([
-      Promise.resolve(sessionService.getAllPhones()),
-      getActiveWorkerStatus(),
-    ])
-    const connected = workerStatus.online
-      ? workerStatus.worker?.connectedPhones ?? 0
-      : all.filter((p) => p.is_ready).length
-    return NextResponse.json({
-      status: 'healthy',
-      phones_total: Math.max(all.length, connected),
-      phones_connected: connected,
-      worker_online: workerStatus.online,
-      worker_mode: workerStatus.mode,
-      memory_mb: Math.round(process.memoryUsage().rss / 1024 / 1024),
-      uptime_s: Math.round(process.uptime()),
-    })
-  }
-
-  // ── 2. Authenticate via Bearer WA API Key OR Logged-In Session ─────────────
-  const isSse = method === 'GET' && route === '/api/events'
-  const resolved = await resolveWaOrgFromRequest(req, { allowQueryToken: isSse })
-  if (!resolved) {
-    return fail('WhatsApp API key or active user session required', 401)
-  }
-  const { org, userId } = resolved
-  const orgId = org.id
-
   try {
+    const { slug = [] } = await ctx.params
+    const route = '/' + slug.join('/')
+    const method = req.method.toUpperCase()
+
+    // ── 0. Public Capability-Token Media Vault Serving (/media/:id/:token) ─────
+    if ((method === 'GET' || method === 'HEAD') && slug[0] === 'media' && slug[1] && slug[2]) {
+      const asset = await getMediaAssetByToken(slug[1], slug[2])
+      if (!asset) return fail('Media asset not found', 404)
+      const buf = Buffer.from(asset.dataBase64, 'base64')
+      const headers: Record<string, string> = {
+        'Content-Type': asset.mimeType || 'application/octet-stream',
+        'Content-Length': String(buf.byteLength),
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'Content-Disposition': `inline; filename="${asset.fileName.replace(/"/g, '')}"`,
+      }
+      if (method === 'HEAD') {
+        return new NextResponse(null, { status: 200, headers })
+      }
+      return new NextResponse(new Uint8Array(buf), { status: 200, headers })
+    }
+
+    // Lazy bootstrap embedded Baileys sessions on first Node server request (skipped when 24/7 worker is online)
+    void sessionService.bootstrap().catch(() => {})
+
+    // ── 1. Public Health Check ─────────────────────────────────────────────────
+    if (method === 'GET' && route === '/health') {
+      const [all, workerStatus] = await Promise.all([
+        Promise.resolve(sessionService.getAllPhones()),
+        getActiveWorkerStatus(),
+      ])
+      const connected = workerStatus.online
+        ? workerStatus.worker?.connectedPhones ?? 0
+        : all.filter((p) => p.is_ready).length
+      return NextResponse.json({
+        status: 'healthy',
+        phones_total: Math.max(all.length, connected),
+        phones_connected: connected,
+        worker_online: workerStatus.online,
+        worker_mode: workerStatus.mode,
+        memory_mb: Math.round(process.memoryUsage().rss / 1024 / 1024),
+        uptime_s: Math.round(process.uptime()),
+      })
+    }
+
+    // ── 2. Authenticate via Bearer WA API Key OR Logged-In Session ─────────────
+    const isSse = method === 'GET' && route === '/api/events'
+    const resolved = await resolveWaOrgFromRequest(req, { allowQueryToken: isSse })
+    if (!resolved) {
+      return fail('WhatsApp API key or active user session required', 401)
+    }
+    const { org, userId } = resolved
+    const orgId = org.id
     // ── Worker Heartbeat Status & Media Vault Upload ─────────────────────────
     if (method === 'GET' && route === '/worker-status') {
       const workerStatus = await getActiveWorkerStatus()

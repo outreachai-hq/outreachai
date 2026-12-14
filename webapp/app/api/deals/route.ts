@@ -33,10 +33,10 @@ export async function GET(req: NextRequest) {
 
   const [contacts, companies] = await Promise.all([
     contactIds.length > 0
-      ? prisma.contact.findMany({ where: { id: { in: contactIds } }, select: { id: true, name: true } })
+      ? prisma.contact.findMany({ where: { id: { in: contactIds }, userId }, select: { id: true, name: true } })
       : [],
     companyIds.length > 0
-      ? prisma.company.findMany({ where: { id: { in: companyIds } }, select: { id: true, name: true, domain: true } })
+      ? prisma.company.findMany({ where: { id: { in: companyIds }, userId }, select: { id: true, name: true, domain: true } })
       : [],
   ])
 
@@ -71,17 +71,42 @@ export async function POST(req: NextRequest) {
   const stage = await prisma.pipelineStage.findFirst({ where: { id: stageId, pipelineId } })
   if (!stage) return NextResponse.json({ error: 'Stage not found' }, { status: 404 })
 
+  // Validate contactId / companyId belong to current tenant
+  let validContact: { id: string; name: string } | null = null
+  if (contactId) {
+    validContact = await prisma.contact.findFirst({
+      where: { id: contactId, userId },
+      select: { id: true, name: true },
+    })
+    if (!validContact) {
+      return NextResponse.json({ error: 'Contact not found' }, { status: 400 })
+    }
+  }
+
+  let validCompany: { id: string; name: string; domain: string | null } | null = null
+  if (companyId) {
+    validCompany = await prisma.company.findFirst({
+      where: { id: companyId, userId },
+      select: { id: true, name: true, domain: true },
+    })
+    if (!validCompany) {
+      return NextResponse.json({ error: 'Company not found' }, { status: 400 })
+    }
+  }
+
+  const parsedValue = value !== undefined && value !== null && value !== '' ? parseFloat(String(value)) : null
+
   const deal = await prisma.deal.create({
     data: {
       userId,
       pipelineId,
       stageId,
       title: title.trim(),
-      value: value ? parseFloat(value) : null,
+      value: parsedValue !== null && !Number.isNaN(parsedValue) ? parsedValue : null,
       currency: currency ?? 'USD',
       closeDate: closeDate ? new Date(closeDate) : null,
-      contactId: contactId ?? null,
-      companyId: companyId ?? null,
+      contactId: validContact ? validContact.id : null,
+      companyId: validCompany ? validCompany.id : null,
       description: description ?? null,
       probability: stage.probability,
     },
@@ -103,5 +128,11 @@ export async function POST(req: NextRequest) {
     dealId: deal.id, pipelineId: deal.pipelineId, stageId: deal.stageId,
   }).catch(() => {})
 
-  return NextResponse.json({ deal }, { status: 201 })
+  return NextResponse.json({
+    deal: {
+      ...deal,
+      contact: validContact,
+      company: validCompany,
+    },
+  }, { status: 201 })
 }

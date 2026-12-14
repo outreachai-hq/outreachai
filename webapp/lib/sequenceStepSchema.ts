@@ -19,12 +19,22 @@ const waitStep = baseStep.extend({
   type: z.literal('wait'),
 })
 
+const emailVariantSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  subject: z.string(),
+  message: z.string(),
+  weight: z.number().min(0).max(100),
+})
+
 const emailStep = baseStep.extend({
   type: z.literal('email'),
   subject: z.string().min(1, 'Email subject is required'),
   message: z.string().min(1, 'Email body is required'),
   emailAccountId: z.string().optional().nullable(),
   markAsManual: z.boolean().optional(),
+  abEnabled: z.boolean().optional(),
+  variants: z.array(emailVariantSchema).optional(),
 })
 
 const linkedInVisit = baseStep.extend({
@@ -65,6 +75,12 @@ const conditionStep = baseStep.extend({
   ifFalseStepId:  z.string().min(1),
 })
 
+const callTaskStep = baseStep.extend({
+  type: z.literal('call_task'),
+  title: z.string().max(200).optional().default('Call prospect'),
+  notes: z.string().max(4000).optional().default(''),
+})
+
 export const sequenceStep = z.discriminatedUnion('type', [
   waitStep,
   emailStep,
@@ -74,7 +90,10 @@ export const sequenceStep = z.discriminatedUnion('type', [
   linkedInWaitAccepted,
   conditionStep,
   whatsappMessage,
+  callTaskStep,
 ])
+
+export const sequenceStepSchema = sequenceStep
 
 export const sequenceSteps = z.array(sequenceStep)
 

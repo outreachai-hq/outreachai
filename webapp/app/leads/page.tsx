@@ -111,7 +111,7 @@ export default function LeadsPage() {
 
       {/* New List inline form */}
       {showForm && (
-        <div className="bg-white dark:bg-gray-900 rounded-xl border border-blue-200 shadow-sm p-4 sm:p-5 mb-6">
+        <div className="bg-white dark:bg-gray-900 rounded-xl border border-blue-200 dark:border-blue-800 shadow-sm p-4 sm:p-5 mb-6">
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-base font-semibold text-gray-900 dark:text-white">New Lead List</h2>
             <button onClick={() => setShowForm(false)} className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300">
@@ -212,7 +212,7 @@ export default function LeadsPage() {
                 </div>
                 <button
                   onClick={() => deleteList(l.id)}
-                  className="p-1.5 text-gray-300 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors flex-shrink-0"
+                  className="p-1.5 text-gray-300 dark:text-gray-500 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors flex-shrink-0"
                   title="Delete list"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
@@ -238,8 +238,8 @@ export default function LeadsPage() {
                   View Leads
                 </Link>
                 <Link
-                  href={`/leads/${l.id}?import=1`}
-                  className="flex-1 text-center text-xs font-medium bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg py-1.5 transition-colors"
+                  href={`/leads/${l.id}/import`}
+                  className="flex-1 text-center text-xs font-medium bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 dark:bg-blue-900/30 dark:hover:bg-blue-900/50 dark:text-blue-300 dark:border-blue-800 rounded-lg py-1.5 transition-colors"
                 >
                   Import CSV
                 </Link>

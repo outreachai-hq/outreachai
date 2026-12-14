@@ -229,7 +229,7 @@ export default function CompaniesPage() {
                       </Link>
                       {c.websiteUrl && (
                         <a
-                          href={c.websiteUrl}
+                          href={c.websiteUrl.startsWith('http') ? c.websiteUrl : `https://${c.websiteUrl}`}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"

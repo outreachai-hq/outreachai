@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { HelpPanel } from '@/components/HelpPanel'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
-import { Shield, AlertTriangle, CheckCircle2, XCircle, Zap, Mail, Bell, Trash2, Plus } from 'lucide-react'
+import { Shield, AlertTriangle, CheckCircle2, XCircle, Zap, Mail, Bell, Trash2, Plus, Search, Loader2, Globe } from 'lucide-react'
 
 interface DomainRecord {
   domain: string
@@ -12,9 +12,24 @@ interface DomainRecord {
   spf: boolean
   dkim: boolean
   dmarc: boolean
+  mx?: boolean
+  dkimSelector?: string | null
   score: number
   warmupDay?: number
   dailyLimit?: number
+}
+
+interface CheckedDomainResult {
+  domain: string
+  spf: boolean
+  dkim: boolean
+  dmarc: boolean
+  mx: boolean
+  dkimSelector?: string | null
+  spfRecord?: string | null
+  dmarcRecord?: string | null
+  mxRecords?: string[]
+  score: number
 }
 
 interface DeliverabilityAlert {
@@ -106,6 +121,34 @@ export default function DeliverabilityPage() {
   const [newAlert, setNewAlert] = useState({ metric: 'bounce_rate', condition: 'above', threshold: '5' })
   const [alertSaving, setAlertSaving] = useState(false)
 
+  // Live domain DNS checker state
+  const [domainInput, setDomainInput] = useState('')
+  const [checkingDomain, setCheckingDomain] = useState(false)
+  const [checkedDomain, setCheckedDomain] = useState<CheckedDomainResult | null>(null)
+  const [domainCheckError, setDomainCheckError] = useState<string | null>(null)
+
+  async function runDomainCheck(targetDomain?: string) {
+    const query = (targetDomain ?? domainInput).trim()
+    if (!query) return
+    if (targetDomain !== undefined) setDomainInput(targetDomain)
+    setCheckingDomain(true)
+    setDomainCheckError(null)
+    try {
+      const res = await fetch(`/api/deliverability?domain=${encodeURIComponent(query)}`)
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setDomainCheckError(json.error ?? 'Failed to check domain DNS.')
+        setCheckedDomain(null)
+      } else if (json.checkedDomain) {
+        setCheckedDomain(json.checkedDomain)
+      }
+    } catch {
+      setDomainCheckError('Network error while checking domain DNS.')
+    } finally {
+      setCheckingDomain(false)
+    }
+  }
+
   const fetchData = useCallback(async () => {
     setLoading(true)
     try {
@@ -193,6 +236,125 @@ export default function DeliverabilityPage() {
         </div>
       </div>
 
+      {/* Live Domain DNS Checker */}
+      <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-4 sm:p-6 mb-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <h2 className="text-sm font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+            <Globe className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+            Check Any Domain DNS (SPF / DKIM / DMARC / MX)
+          </h2>
+          <div className="flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
+            <span>Quick test:</span>
+            <button
+              type="button"
+              onClick={() => runDomainCheck('outreachai.in')}
+              disabled={checkingDomain}
+              className="px-2.5 py-0.5 rounded-full font-medium text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 hover:bg-blue-100 dark:hover:bg-blue-900 transition-colors disabled:opacity-50"
+            >
+              outreachai.in
+            </button>
+          </div>
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            runDomainCheck()
+          }}
+          className="flex flex-col sm:flex-row gap-2.5"
+        >
+          <div className="relative flex-1">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+            <input
+              type="text"
+              value={domainInput}
+              onChange={(e) => {
+                setDomainInput(e.target.value)
+                setDomainCheckError(null)
+              }}
+              placeholder="Enter domain or email (e.g. outreachai.in)"
+              className="w-full pl-9 pr-3 py-2 text-sm border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={checkingDomain || !domainInput.trim()}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 rounded-lg transition-colors"
+          >
+            {checkingDomain ? <Loader2 className="w-4 h-4 animate-spin" /> : <Shield className="w-4 h-4" />}
+            {checkingDomain ? 'Checking DNS…' : 'Check DNS'}
+          </button>
+        </form>
+
+        {domainCheckError && (
+          <p className="mt-2.5 text-xs text-red-600 dark:text-red-400">{domainCheckError}</p>
+        )}
+
+        {checkedDomain && (
+          <div className="mt-4 pt-4 border-t border-gray-100 dark:border-gray-800">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-bold text-gray-900 dark:text-white">
+                  {checkedDomain.domain}
+                </span>
+                <span className={`text-xs font-semibold px-2 py-0.5 rounded-full border ${scoreBorderColor(checkedDomain.score)} ${scoreColor(checkedDomain.score)}`}>
+                  Score: {checkedDomain.score}/100 · {scoreLabel(checkedDomain.score)}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCheckedDomain(null)}
+                className="text-xs text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
+              >
+                Clear
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              {[
+                {
+                  name: 'SPF',
+                  ok: checkedDomain.spf,
+                  sub: checkedDomain.spfRecord ? 'v=spf1 configured' : 'Missing SPF TXT',
+                },
+                {
+                  name: 'DKIM',
+                  ok: checkedDomain.dkim,
+                  sub: checkedDomain.dkimSelector ? `${checkedDomain.dkimSelector}._domainkey` : 'No selector found',
+                },
+                {
+                  name: 'DMARC',
+                  ok: checkedDomain.dmarc,
+                  sub: checkedDomain.dmarcRecord ? 'v=DMARC1 active' : 'Missing _dmarc TXT',
+                },
+                {
+                  name: 'MX',
+                  ok: checkedDomain.mx,
+                  sub: checkedDomain.mxRecords?.[0] ?? (checkedDomain.mx ? 'MX configured' : 'No MX record'),
+                },
+              ].map((rec) => (
+                <div
+                  key={rec.name}
+                  className={`rounded-lg border p-3 ${
+                    rec.ok
+                      ? 'bg-green-50/60 dark:bg-green-950/30 border-green-200 dark:border-green-800/70'
+                      : 'bg-red-50/60 dark:bg-red-950/30 border-red-200 dark:border-red-800/70'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-gray-900 dark:text-white">{rec.name}</span>
+                    <CheckMark value={rec.ok} />
+                  </div>
+                  <p className="mt-1 text-[11px] text-gray-500 dark:text-gray-400 truncate" title={rec.sub}>
+                    {rec.sub}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6 sm:mb-8">
         {/* Overall health score */}
         <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-4 sm:p-6 flex flex-col items-center justify-center gap-3">
@@ -274,6 +436,7 @@ export default function DeliverabilityPage() {
                   <th className="text-center text-xs font-semibold text-gray-500 dark:text-gray-400 px-4 py-3">SPF</th>
                   <th className="text-center text-xs font-semibold text-gray-500 dark:text-gray-400 px-4 py-3">DKIM</th>
                   <th className="text-center text-xs font-semibold text-gray-500 dark:text-gray-400 px-4 py-3">DMARC</th>
+                  <th className="text-center text-xs font-semibold text-gray-500 dark:text-gray-400 px-4 py-3">MX</th>
                   <th className="text-left text-xs font-semibold text-gray-500 dark:text-gray-400 px-4 py-3">Score</th>
                   <th className="text-left text-xs font-semibold text-gray-500 dark:text-gray-400 px-4 py-3">Warmup</th>
                   <th className="text-left text-xs font-semibold text-gray-500 dark:text-gray-400 px-4 py-3">Daily limit</th>
@@ -292,6 +455,9 @@ export default function DeliverabilityPage() {
                     </td>
                     <td className="px-4 py-3 text-center">
                       <div className="flex justify-center"><CheckMark value={d.dmarc} /></div>
+                    </td>
+                    <td className="px-4 py-3 text-center">
+                      <div className="flex justify-center"><CheckMark value={Boolean(d.mx)} /></div>
                     </td>
                     <td className="px-4 py-3">
                       <span className={`font-semibold text-sm ${scoreColor(d.score)}`}>{d.score}</span>

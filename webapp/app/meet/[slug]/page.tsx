@@ -1,8 +1,13 @@
 'use client'
 
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import { useParams } from 'next/navigation'
 import { ChevronLeft, ChevronRight, Loader2, Check, User, Clock, Calendar } from 'lucide-react'
+import {
+  MAX_BOOKING_DAYS_AHEAD,
+  candidateSlotsForDate,
+  localDateInTz,
+} from '@/lib/meetingSlots'
 
 interface MeetingPageData {
   id: string
@@ -25,7 +30,6 @@ interface Slot {
 
 type Step = 'pick' | 'form' | 'confirmed'
 
-const DAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const
 const MONTH_NAMES = [
   'January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December',
@@ -57,6 +61,39 @@ function toDateString(year: number, month: number, day: number): string {
   return `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
 }
 
+function hasFutureSlotForDate(page: MeetingPageData, dateStr: string, nowMs: number = Date.now()): boolean {
+  const candidates = candidateSlotsForDate(page, dateStr)
+  if (candidates.length === 0) return false
+  const earliest = nowMs + Math.max(0, page.bufferMins ?? 0) * 60_000
+  const latest = nowMs + MAX_BOOKING_DAYS_AHEAD * 86_400_000
+  return candidates.some((s) => {
+    const start = s.startAt.getTime()
+    return start > earliest && start <= latest
+  })
+}
+
+function findNextAvailableDateStr(
+  page: MeetingPageData,
+  startFromDateStr?: string,
+  skipFirst = false,
+): string | null {
+  const now = new Date()
+  const nowMs = now.getTime()
+  const baseStr = startFromDateStr ?? localDateInTz(now, page.timezone)
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(baseStr)
+  if (!match) return null
+  const baseUtc = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+
+  for (let offset = skipFirst ? 1 : 0; offset <= MAX_BOOKING_DAYS_AHEAD; offset++) {
+    const d = new Date(baseUtc + offset * 86_400_000)
+    const candidateStr = toDateString(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())
+    if (hasFutureSlotForDate(page, candidateStr, nowMs)) {
+      return candidateStr
+    }
+  }
+  return null
+}
+
 export default function MeetSlugPage() {
   const params = useParams()
   const slug = params.slug as string
@@ -66,7 +103,7 @@ export default function MeetSlugPage() {
   const [loading, setLoading] = useState(true)
 
   // Calendar state
-  const today = new Date()
+  const [today] = useState(() => new Date())
   const [calYear, setCalYear] = useState(today.getFullYear())
   const [calMonth, setCalMonth] = useState(today.getMonth())
   const [selectedDate, setSelectedDate] = useState<string | null>(null)
@@ -75,6 +112,7 @@ export default function MeetSlugPage() {
   const [slots, setSlots] = useState<Slot[]>([])
   const [slotsLoading, setSlotsLoading] = useState(false)
   const [selectedSlot, setSelectedSlot] = useState<Slot | null>(null)
+  const autoSelectedRef = useRef(false)
 
   // Form
   const [step, setStep] = useState<Step>('pick')
@@ -98,40 +136,72 @@ export default function MeetSlugPage() {
     if (p) setGuestPhone(p)
   }, [])
 
-  // Load meeting page
-  useEffect(() => {
-    fetch(`/api/meetings/${slug}`)
-      .then((r) => {
-        if (!r.ok) { setNotFound(true); return null }
-        return r.json()
-      })
-      .then((d) => { if (d) setPageData(d) })
-      .catch(() => setNotFound(true))
-      .finally(() => setLoading(false))
-  }, [slug])
-
-  // Load slots when date is selected
+  // Load slots for a given date using canonical pageData.slug (supports /meet/booked-demo & /meet/demo aliases)
   const loadSlots = useCallback(
-    async (date: string) => {
+    async (date: string, targetSlug: string): Promise<Slot[]> => {
       setSlotsLoading(true)
       setSlots([])
       try {
-        const r = await fetch(`/api/meetings/${slug}/slots?date=${date}`)
+        const r = await fetch(`/api/meetings/${targetSlug}/slots?date=${date}`)
         if (r.ok) {
           const d = await r.json()
-          setSlots(d.slots ?? [])
+          const fetched: Slot[] = d.slots ?? []
+          setSlots(fetched)
+          return fetched
         }
+        return []
       } finally {
         setSlotsLoading(false)
       }
     },
-    [slug],
+    [],
   )
+
+  // Load meeting page and auto-select the first available date
+  useEffect(() => {
+    autoSelectedRef.current = false
+    fetch(`/api/meetings/${slug}`)
+      .then((r) => {
+        if (!r.ok) {
+          setNotFound(true)
+          return null
+        }
+        return r.json()
+      })
+      .then(async (d: MeetingPageData | null) => {
+        if (!d) return
+        setPageData(d)
+        if (!autoSelectedRef.current) {
+          autoSelectedRef.current = true
+          const firstAvail = findNextAvailableDateStr(d)
+          if (firstAvail) {
+            const [y, m] = firstAvail.split('-').map(Number)
+            setCalYear(y)
+            setCalMonth(m - 1)
+            setSelectedDate(firstAvail)
+            const initialSlots = await loadSlots(firstAvail, d.slug)
+            // If all slots on the first candidate day are already booked, advance to the next available day
+            if (initialSlots.length === 0) {
+              const fallbackAvail = findNextAvailableDateStr(d, firstAvail, true)
+              if (fallbackAvail) {
+                const [fy, fm] = fallbackAvail.split('-').map(Number)
+                setCalYear(fy)
+                setCalMonth(fm - 1)
+                setSelectedDate(fallbackAvail)
+                await loadSlots(fallbackAvail, d.slug)
+              }
+            }
+          }
+        }
+      })
+      .catch(() => setNotFound(true))
+      .finally(() => setLoading(false))
+  }, [slug, loadSlots])
 
   function handleDateClick(date: string) {
     setSelectedDate(date)
     setSelectedSlot(null)
-    loadSlots(date)
+    void loadSlots(date, pageData?.slug || slug)
   }
 
   function handleSlotClick(slot: Slot) {
@@ -150,7 +220,8 @@ export default function MeetSlugPage() {
         typeof window !== 'undefined'
           ? new URLSearchParams(window.location.search).get('r')
           : null
-      const res = await fetch(`/api/meetings/${slug}/book`, {
+      const targetSlug = pageData?.slug || slug
+      const res = await fetch(`/api/meetings/${targetSlug}/book`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -163,7 +234,7 @@ export default function MeetSlugPage() {
         }),
       })
       if (!res.ok) {
-        const d = await res.json()
+        const d = await res.json().catch(() => ({}))
         setFormError(d.error ?? 'Failed to book. Please try again.')
         return
       }
@@ -188,12 +259,8 @@ export default function MeetSlugPage() {
 
   function isDayAvailable(year: number, month: number, day: number): boolean {
     if (!pageData) return false
-    const date = new Date(year, month, day)
-    const todayMidnight = new Date(today.getFullYear(), today.getMonth(), today.getDate())
-    if (date < todayMidnight) return false
-    const dayKey = DAY_KEYS[date.getDay()]
-    const ranges = pageData.weeklyHours[dayKey] ?? []
-    return ranges.length > 0
+    const dateStr = toDateString(year, month, day)
+    return hasFutureSlotForDate(pageData, dateStr)
   }
 
   if (loading) {
@@ -234,7 +301,7 @@ export default function MeetSlugPage() {
               </h1>
               <p className="text-sm text-gray-500 flex items-center gap-1">
                 <Clock className="w-3.5 h-3.5" />
-                {pageData.duration}-minute meeting
+                {pageData.duration}-minute meeting ({pageData.timezone})
               </p>
             </div>
           </div>
@@ -251,9 +318,14 @@ export default function MeetSlugPage() {
             <div className="flex items-center justify-between mb-4">
               <button
                 onClick={() => {
-                  if (calMonth === 0) { setCalYear(y => y - 1); setCalMonth(11) }
-                  else setCalMonth(m => m - 1)
+                  if (calMonth === 0) {
+                    setCalYear((y) => y - 1)
+                    setCalMonth(11)
+                  } else {
+                    setCalMonth((m) => m - 1)
+                  }
                 }}
+                aria-label="Previous month"
                 className="p-1.5 rounded-lg hover:bg-gray-100 text-gray-500 transition-colors"
               >
                 <ChevronLeft className="w-4 h-4" />
@@ -263,9 +335,14 @@ export default function MeetSlugPage() {
               </span>
               <button
                 onClick={() => {
-                  if (calMonth === 11) { setCalYear(y => y + 1); setCalMonth(0) }
-                  else setCalMonth(m => m + 1)
+                  if (calMonth === 11) {
+                    setCalYear((y) => y + 1)
+                    setCalMonth(0)
+                  } else {
+                    setCalMonth((m) => m + 1)
+                  }
                 }}
+                aria-label="Next month"
                 className="p-1.5 rounded-lg hover:bg-gray-100 text-gray-500 transition-colors"
               >
                 <ChevronRight className="w-4 h-4" />
@@ -333,7 +410,7 @@ export default function MeetSlugPage() {
                     No available slots for this day.
                   </p>
                 ) : (
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                     {slots.map((slot) => (
                       <button
                         key={slot.startAt}

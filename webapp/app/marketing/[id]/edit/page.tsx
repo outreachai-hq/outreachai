@@ -4,9 +4,10 @@ import { useState, useEffect, use } from 'react'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { ArrowLeft, Save, Send, Loader2, FlaskConical, Code2 } from 'lucide-react'
+import { ArrowLeft, Save, Send, Loader2, FlaskConical, Code2, Trash2 } from 'lucide-react'
 import { RichTextEditor } from '@/components/RichTextEditor'
 import { useConfirm } from '@/components/ConfirmDialogProvider'
+import { useToast } from '@/components/ToastProvider'
 
 interface MarketingCampaign {
   id: string
@@ -42,6 +43,7 @@ export default function MarketingEditorPage({ params }: { params: Promise<{ id: 
   const { status } = useSession()
   const router = useRouter()
   const confirm = useConfirm()
+  const { toast } = useToast()
 
   const [campaign, setCampaign] = useState<MarketingCampaign | null>(null)
   const [loading, setLoading] = useState(true)
@@ -60,6 +62,7 @@ export default function MarketingEditorPage({ params }: { params: Promise<{ id: 
 
   const [saving, setSaving] = useState(false)
   const [sending, setSending] = useState(false)
+  const [deleting, setDeleting] = useState(false)
   const [saveMsg, setSaveMsg] = useState('')
   const [sendMsg, setSendMsg] = useState('')
   const [sendError, setSendError] = useState('')
@@ -156,35 +159,78 @@ export default function MarketingEditorPage({ params }: { params: Promise<{ id: 
   }
 
   async function handleTest() {
-    setSending(true)
+    setTesting(true)
     setTestMsg('')
     setTestError('')
 
-    const res = await fetch(`/api/marketing/campaigns/test`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ campaignId: id }),
-    })
-    setSending(false)
+    try {
+      const res = await fetch(`/api/marketing/campaigns/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ campaignId: id }),
+      })
 
-    if (res.ok) {
-      const data = await res.json()
-      setTestMsg(`✅ Test email sent to ${data.recipient}`)
-      setTimeout(() => setTestMsg(''), 5000)
-    } else {
-      const data = await res.json().catch(() => ({}))
-      setTestError(data.error ?? 'Failed to send test email.')
+      if (res.ok) {
+        const data = await res.json()
+        setTestMsg(`✅ Test email sent to ${data.recipient}`)
+        setTimeout(() => setTestMsg(''), 5000)
+      } else {
+        const data = await res.json().catch(() => ({}))
+        setTestError(data.error ?? 'Failed to send test email.')
+      }
+    } catch {
+      setTestError('Network error while sending test email.')
+    } finally {
+      setTesting(false)
     }
   }
 
+  async function handleDelete() {
+    if (!campaign || deleting) return
+    const ok = await confirm({
+      title: 'Delete marketing campaign?',
+      description: `Are you sure you want to delete "${campaign.name}"? This action cannot be undone.`,
+      confirmLabel: 'Delete campaign',
+      variant: 'danger',
+    })
+    if (!ok) return
+
+    setDeleting(true)
+    try {
+      const res = await fetch(`/api/marketing/campaigns/${id}`, { method: 'DELETE' })
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}))
+        toast({
+          title: 'Cannot delete campaign',
+          description: d.error ?? 'Failed to delete campaign.',
+          variant: 'error',
+        })
+        setDeleting(false)
+        return
+      }
+      toast({
+        title: 'Campaign deleted',
+        description: `"${campaign.name}" was removed.`,
+        variant: 'success',
+      })
+      router.push('/marketing')
+    } catch {
+      toast({
+        title: 'Network error',
+        description: 'Could not delete campaign.',
+        variant: 'error',
+      })
+      setDeleting(false)
+    }
+  }
 
   if (status === 'loading' || loading) {
-    return <div className="p-8 text-center text-gray-400 text-sm">Loading…</div>
+    return <div className="p-4 md:p-8 text-center text-gray-400 text-sm">Loading…</div>
   }
 
   if (notFound || !campaign) {
     return (
-      <div className="p-8 text-center">
+      <div className="p-4 md:p-8 text-center">
         <p className="text-gray-500 dark:text-gray-400">Campaign not found.</p>
         <Link href="/marketing" className="mt-3 inline-block text-sm text-blue-600 hover:underline">
           Back to Marketing
@@ -200,28 +246,41 @@ export default function MarketingEditorPage({ params }: { params: Promise<{ id: 
   const statusLabel = STATUS_LABEL[campaign.status] ?? campaign.status
 
   return (
-    <div className="flex flex-col h-full min-h-screen">
+    <div className="flex flex-col min-h-screen lg:h-full">
       {/* Top bar */}
-      <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 flex items-center gap-4 flex-shrink-0">
-        <Link
-          href="/marketing"
-          className="inline-flex items-center gap-1.5 text-sm text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 transition-colors"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          Marketing
-        </Link>
-        <div className="flex-1 flex items-center gap-3 min-w-0">
-          <h1 className="text-base font-semibold text-gray-900 dark:text-white truncate">{campaign.name}</h1>
-          <span className={`flex-shrink-0 inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium capitalize ${STATUS_STYLES[campaign.status] ?? 'bg-gray-100 text-gray-600'}`}>
-            {statusLabel}
-          </span>
+      <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 flex flex-wrap items-center justify-between gap-3 flex-shrink-0">
+        <div className="flex items-center gap-3 min-w-0 flex-1">
+          <Link
+            href="/marketing"
+            className="inline-flex items-center gap-1.5 text-sm text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 transition-colors flex-shrink-0"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span className="hidden sm:inline">Marketing</span>
+          </Link>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <h1 className="text-base font-semibold text-gray-900 dark:text-white truncate">{campaign.name}</h1>
+            <span className={`flex-shrink-0 inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium capitalize ${STATUS_STYLES[campaign.status] ?? 'bg-gray-100 text-gray-600'}`}>
+              {statusLabel}
+            </span>
+          </div>
         </div>
+        {!isImmutable && (
+          <button
+            type="button"
+            onClick={handleDelete}
+            disabled={deleting}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-600 dark:text-red-400 border border-red-200 dark:border-red-800 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors disabled:opacity-50"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            {deleting ? 'Deleting…' : 'Delete'}
+          </button>
+        )}
       </div>
 
-      {/* Two-pane editor */}
-      <div className="flex flex-1 overflow-hidden">
+      {/* Responsive two-pane editor */}
+      <div className="flex flex-col lg:flex-row flex-1 lg:overflow-hidden">
         {/* Left pane */}
-        <div className="w-1/2 flex flex-col p-6 overflow-y-auto border-r border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950">
+        <div className="w-full lg:w-1/2 flex flex-col p-4 sm:p-6 lg:overflow-y-auto border-b lg:border-b-0 lg:border-r border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950">
           <div className="space-y-4 flex-1">
             <div>
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5">
@@ -371,41 +430,40 @@ export default function MarketingEditorPage({ params }: { params: Promise<{ id: 
         </div>
 
         {/* Right pane — preview */}
-        <div className="w-1/2 flex flex-col p-6 bg-gray-50 dark:bg-gray-900 overflow-y-auto">
+        <div className="w-full lg:w-1/2 flex flex-col p-4 sm:p-6 bg-gray-50 dark:bg-gray-900 lg:overflow-y-auto">
           <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Preview</p>
           <iframe
             srcDoc={htmlBody}
             title="Email preview"
-            className="w-full flex-1 border border-gray-200 dark:border-gray-700 rounded-xl bg-white"
-            style={{ minHeight: '500px' }}
+            className="w-full flex-1 border border-gray-200 dark:border-gray-700 rounded-xl bg-white min-h-[360px] lg:min-h-[500px]"
             sandbox="allow-same-origin"
           />
         </div>
       </div>
 
-      {/* Bottom bar */}
-      <div className="px-6 py-4 border-t border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 flex items-center justify-between gap-4 flex-shrink-0">
-        <div className="flex items-center gap-3">
+      {/* Sticky responsive bottom bar with mobile bottom-nav clearance */}
+      <div className="sticky bottom-0 z-20 px-4 sm:px-6 py-3 sm:py-4 pb-20 md:pb-4 border-t border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 flex flex-wrap items-center justify-between gap-3 flex-shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
           <button
             onClick={handleSave}
             disabled={saving || isImmutable}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 border border-gray-300 dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+            className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 border border-gray-300 dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
           >
             {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
             {saving ? 'Saving…' : 'Save Draft'}
           </button>
-          {saveMsg && <span className="text-sm text-gray-500 dark:text-gray-400">{saveMsg}</span>}
+          {saveMsg && <span className="text-xs sm:text-sm text-gray-500 dark:text-gray-400">{saveMsg}</span>}
         </div>
 
-        <div className="flex items-center gap-3">
-          {sendMsg && <span className="text-sm text-emerald-600 dark:text-emerald-400 font-medium">{sendMsg}</span>}
-          {sendError && <span className="text-sm text-red-600 dark:text-red-400">{sendError}</span>}
-          {testMsg && <span className="text-sm text-green-600 dark:text-green-400">{testMsg}</span>}
-          {testError && <span className="text-sm text-red-600 dark:text-red-400">{testError}</span>}
+        <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
+          {sendMsg && <span className="text-xs sm:text-sm text-emerald-600 dark:text-emerald-400 font-medium">{sendMsg}</span>}
+          {sendError && <span className="text-xs sm:text-sm text-red-600 dark:text-red-400">{sendError}</span>}
+          {testMsg && <span className="text-xs sm:text-sm text-green-600 dark:text-green-400">{testMsg}</span>}
+          {testError && <span className="text-xs sm:text-sm text-red-600 dark:text-red-400">{testError}</span>}
           {(campaign.status === 'sent' || campaign.status === 'ab_testing') ? (
             <Link
               href={`/marketing/${id}/stats`}
-              className="inline-flex items-center gap-2 px-5 py-2 text-sm font-semibold bg-green-600 hover:bg-green-700 text-white rounded-lg transition-colors"
+              className="inline-flex items-center gap-2 px-4 sm:px-5 py-2 text-sm font-semibold bg-green-600 hover:bg-green-700 text-white rounded-lg transition-colors"
             >
               View Stats →
             </Link>
@@ -414,27 +472,27 @@ export default function MarketingEditorPage({ params }: { params: Promise<{ id: 
               <button
                 onClick={handleTest}
                 disabled={testing}
-                className="inline-flex items-center gap-2 px-4 py-2 bg-blue-50 dark:bg-blue-950 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-800 rounded-lg hover:bg-blue-100 dark:hover:bg-blue-900 font-medium transition-colors disabled:opacity-60"
+                className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 text-sm bg-blue-50 dark:bg-blue-950 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-800 rounded-lg hover:bg-blue-100 dark:hover:bg-blue-900 font-medium transition-colors disabled:opacity-60"
               >
-                <FlaskConical className="w-4 h-4" />
+                {testing ? <Loader2 className="w-4 h-4 animate-spin" /> : <FlaskConical className="w-4 h-4" />}
                 {testing ? 'Testing…' : 'Test Email'}
               </button>
               <button
                 onClick={handleSend}
-              disabled={sending || isImmutable}
-              className="inline-flex items-center gap-2 px-5 py-2 text-sm font-semibold bg-green-600 hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg transition-colors"
-            >
-              {sending ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  {abEnabled ? 'Starting A/B Test…' : 'Sending…'}
-                </>
-              ) : (
-                <>
-                  {abEnabled ? <FlaskConical className="w-4 h-4" /> : <Send className="w-4 h-4" />}
-                  {abEnabled ? 'Start A/B Test' : 'Send Now'}
-                </>
-              )}
+                disabled={sending || isImmutable}
+                className="inline-flex items-center gap-2 px-4 sm:px-5 py-2 text-sm font-semibold bg-green-600 hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg transition-colors"
+              >
+                {sending ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    {abEnabled ? 'Starting A/B Test…' : 'Sending…'}
+                  </>
+                ) : (
+                  <>
+                    {abEnabled ? <FlaskConical className="w-4 h-4" /> : <Send className="w-4 h-4" />}
+                    {abEnabled ? 'Start A/B Test' : 'Send Now'}
+                  </>
+                )}
               </button>
             </>
           )}

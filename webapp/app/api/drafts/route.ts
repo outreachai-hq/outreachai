@@ -4,7 +4,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 
-const ALLOWED_CHANNELS = new Set(['email', 'linkedin', 'sms'])
+const ALLOWED_CHANNELS = new Set(['email', 'linkedin', 'sms', 'whatsapp'])
 const ALLOWED_STATUSES = new Set(['pending', 'edited', 'approved', 'sent', 'rejected', 'expired'])
 
 export async function GET(req: NextRequest) {
@@ -47,7 +47,7 @@ export async function GET(req: NextRequest) {
     leadIds.length > 0 && prisma.lead?.findMany
       ? prisma.lead.findMany({
           where: { id: { in: leadIds }, leadList: { userId: session.user.id } },
-          select: { id: true, firstName: true, lastName: true, email: true, company: true, linkedinUrl: true },
+          select: { id: true, firstName: true, lastName: true, email: true, phone: true, company: true, linkedinUrl: true },
         })
       : Promise.resolve([]),
     contactIds.length > 0 && prisma.contact?.findMany
@@ -59,7 +59,7 @@ export async function GET(req: NextRequest) {
     conversationIds.length > 0 && prisma.conversation?.findMany
       ? prisma.conversation.findMany({
           where: { id: { in: conversationIds }, userId: session.user.id },
-          select: { id: true, participantName: true, participantEmail: true, participantUrl: true, channel: true },
+          select: { id: true, participantName: true, participantEmail: true, participantUrl: true, smsPhone: true, channel: true },
         })
       : Promise.resolve([]),
     campaignIds.length > 0 && prisma.campaign?.findMany
@@ -88,6 +88,7 @@ export async function GET(req: NextRequest) {
     let recipient: {
       name: string
       email?: string | null
+      phone?: string | null
       company?: string | null
       linkedinUrl?: string | null
     } | null = null
@@ -95,8 +96,9 @@ export async function GET(req: NextRequest) {
     if (lead) {
       const fullName = [lead.firstName, lead.lastName].filter(Boolean).join(' ').trim()
       recipient = {
-        name: fullName || contact?.name || conversation?.participantName || lead.email || 'Unknown lead',
+        name: fullName || contact?.name || conversation?.participantName || lead.email || lead.phone || 'Unknown lead',
         email: lead.email ?? contact?.email ?? conversation?.participantEmail ?? null,
+        phone: lead.phone ?? conversation?.smsPhone ?? null,
         company: lead.company ?? contact?.company ?? null,
         linkedinUrl: lead.linkedinUrl ?? contact?.linkedinUrl ?? convLinkedinUrl,
       }
@@ -104,6 +106,7 @@ export async function GET(req: NextRequest) {
       recipient = {
         name: contact.name,
         email: contact.email ?? conversation?.participantEmail ?? null,
+        phone: conversation?.smsPhone ?? null,
         company: contact.company ?? null,
         linkedinUrl: contact.linkedinUrl ?? convLinkedinUrl,
       }
@@ -111,6 +114,7 @@ export async function GET(req: NextRequest) {
       recipient = {
         name: conversation.participantName,
         email: conversation.participantEmail ?? null,
+        phone: conversation.smsPhone ?? null,
         company: null,
         linkedinUrl: convLinkedinUrl,
       }
