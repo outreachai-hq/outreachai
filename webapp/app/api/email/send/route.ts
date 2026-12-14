@@ -1,10 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getUserId } from '@/lib/getUserId'
-import { safeDecrypt } from '@/lib/encryption'
 import { isWithinSendWindow, parseSendWindow } from '@/lib/timezone'
 import { applyVars } from '@/lib/sequenceRunner'
-import nodemailer from 'nodemailer'
+import { sendViaAccount } from '@/lib/email/transport'
 
 const RATE_LIMIT = 10
 const WINDOW_MS  = 60_000
@@ -38,7 +37,7 @@ export async function POST(req: NextRequest) {
   if (!await checkRateLimit(userId))
     return NextResponse.json({ error: 'Rate limit: max 10 emails per minute' }, { status: 429 })
 
-  const body = await req.json()
+  const body = await req.json().catch(() => ({}))
   const { emailAccountId, to, subject, bodyText, vars = {}, contactId, campaignId } = body
 
   if (!emailAccountId || !to || !subject || !bodyText)
@@ -60,12 +59,13 @@ export async function POST(req: NextRequest) {
 
   const account = await prisma.emailAccount.findFirst({ where: { id: emailAccountId, userId } })
   if (!account) return NextResponse.json({ error: 'Email account not found' }, { status: 404 })
-  if (!account.smtpHost || !account.smtpUser || !account.smtpPass)
+  // SES, SendGrid and the 1-Click relay need no SMTP host; plain SMTP accounts do.
+  const usesApiTransport = ['ses', 'sendgrid', 'resend'].includes(account.provider)
+  if (!usesApiTransport && (!account.smtpHost || !account.smtpUser || !account.smtpPass))
     return NextResponse.json({ error: 'SMTP not configured on this account' }, { status: 400 })
 
   const finalSubject = applyVars(subject, vars)
   const finalBody    = applyVars(bodyText, vars)
-  const smtpPass     = safeDecrypt(account.smtpPass)
 
   // Create EmailMessage FIRST to get trackingId for the pixel
   const msg = await prisma.emailMessage.create({
@@ -75,21 +75,13 @@ export async function POST(req: NextRequest) {
   const appUrl  = process.env.NEXT_PUBLIC_APP_URL ?? ''
   const htmlBody = appUrl ? buildHtml(finalBody, msg.trackingId, appUrl) : undefined
 
-  const transporter = nodemailer.createTransport({
-    host:      account.smtpHost,
-    port:      account.smtpPort ?? 587,
-    secure:    (account.smtpPort ?? 587) === 465,
-    auth:      { user: account.smtpUser, pass: smtpPass ?? '' },
-    ignoreTLS: account.smtpPort === 1025,
-  })
-
   try {
-    await transporter.sendMail({
-      from:    `"${account.name}" <${account.email}>`,
+    // One transport for every provider (SMTP, SES, SendGrid, 1-Click relay).
+    await sendViaAccount(account, {
       to,
       subject: finalSubject,
-      text:    finalBody,
-      ...(htmlBody ? { html: htmlBody } : {}),
+      text: finalBody,
+      html: htmlBody ?? finalBody.replace(/\n/g, '<br>'),
     })
   } catch (err: unknown) {
     // Roll back the premature EmailMessage record on SMTP failure

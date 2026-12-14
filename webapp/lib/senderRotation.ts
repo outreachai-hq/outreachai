@@ -41,6 +41,7 @@ const eligibleWhere = {
     { smtpHost: { not: null } },       // SMTP / Gmail
     { provider: 'ses' as string },     // AWS SES
     { provider: 'sendgrid' as string}, // SendGrid
+    { provider: 'resend' as string },  // 1-Click verified relay (sends via server Resend key)
   ],
 }
 

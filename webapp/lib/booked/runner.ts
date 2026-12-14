@@ -433,6 +433,9 @@ async function executeEffect(
   return true
 }
 
+// Free enrichment takes ~3.5 s per lead (website + search lookups); run a few in parallel.
+const ENRICH_CONCURRENCY = 5
+
 export async function topUpAgentLeads(agentId: string, deadlineMs: number) {
   if (!isBookedEnabled() || Date.now() >= deadlineMs) return { researched: 0, skipped: 0 }
 
@@ -497,22 +500,39 @@ export async function topUpAgentLeads(agentId: string, deadlineMs: number) {
     targetRegion: agent.targetRegion,
     targetKeywords: agent.targetKeywords,
   }
-  const shards = buildQueryShards(agent.targetRole, agent.targetRegion, 4)
+  // Rotate through up to 30 query shards, starting at a different one each tick:
+  // re-running the same 4 queries returned the same people, so the pool dried up
+  // after the first tick.
+  const allShards = buildQueryShards(agent.targetRole, agent.targetRegion, 30)
+  const offset = existingRuns.length % allShards.length
+  const shards = [...allShards.slice(offset), ...allShards.slice(0, offset)]
   let researched = 0
   let skipped = 0
 
+  type Candidate = {
+    canonicalUrl: string | null
+    fullName: string
+    firstName: string
+    lastName: string | null
+    company: string | null
+    finalHeadline: string | null
+    about: string | null
+    snippet: string | null
+    score: number
+    enrichment: Awaited<ReturnType<typeof enrichLeadFree>> | null
+  }
+
   for (const shard of shards) {
-    if (researched >= remainingQuota || Date.now() >= deadlineMs - 2000) break
+    if (researched >= remainingQuota || Date.now() >= deadlineMs - 4000) break
     const searchQuery = [agent.targetRole, agent.targetRegion, ...agent.targetKeywords, shard]
       .filter(Boolean)
       .join(' ')
 
-    const exaResults = await searchExaForLeads(searchQuery, Math.min(20, remainingQuota * 3)).catch(
-      () => [],
-    )
+    const exaResults = await searchExaForLeads(searchQuery, 20).catch(() => [])
 
+    // Cheap filters first (dedupe + ICP score), no network.
+    const candidates: Candidate[] = []
     for (const r of exaResults) {
-      if (researched >= remainingQuota || Date.now() >= deadlineMs - 1500) break
       const canonicalUrl = r.url ? normalizeProfileUrl(r.url) : null
       if (canonicalUrl && seenUrls.has(canonicalUrl)) {
         skipped++
@@ -539,102 +559,125 @@ export async function topUpAgentLeads(agentId: string, deadlineMs: number) {
 
       const fullName = cleanProspectText(titleParts[0]) || 'Unknown'
       const nameParts = fullName.split(/\s+/).filter(Boolean)
-      const firstName = cleanProspectText(nameParts[0], 100) || 'Unknown'
-      const lastName = cleanProspectText(nameParts.slice(1).join(' '), 150)
-
-      // Enrich BEFORE creating an AgentRun or billing $0.05 (Decision #4: never bill for predicted emails)
-      const enrichment = await enrichLeadFree({
+      candidates.push({
+        canonicalUrl,
         fullName,
-        company: profile.company,
-        headline: finalHeadline,
-        linkedinAbout: about,
-        linkedinSnippet: snippet,
+        firstName: cleanProspectText(nameParts[0], 100) || 'Unknown',
+        lastName: cleanProspectText(nameParts.slice(1).join(' '), 150),
+        company: cleanProspectText(profile.company, 200),
+        finalHeadline,
+        about,
+        snippet,
+        score: scoring.totalScore,
+        enrichment: null,
       })
+    }
 
-      if (!enrichment.email || enrichment.isPredicted) {
-        skipped++
-        continue
-      }
-      const normEmail = enrichment.email.trim().toLowerCase()
-      if (excludedEmails.has(normEmail)) {
-        skipped++
-        continue
-      }
-      excludedEmails.add(normEmail)
-      if (await isAlreadyContactedOrSuppressed(normEmail)) {
-        skipped++
-        continue
-      }
+    // Enrichment (~3.5 s each) runs ENRICH_CONCURRENCY at a time; charging stays sequential.
+    for (let i = 0; i < candidates.length; i += ENRICH_CONCURRENCY) {
+      if (researched >= remainingQuota || Date.now() >= deadlineMs - 4000) break
+      const batch = candidates.slice(i, i + ENRICH_CONCURRENCY)
+      await Promise.all(
+        batch.map(async (c) => {
+          // Enrich BEFORE creating an AgentRun or billing $0.05 (Decision #4: never bill for predicted emails)
+          c.enrichment = await enrichLeadFree({
+            fullName: c.fullName,
+            company: c.company,
+            headline: c.finalHeadline,
+            linkedinAbout: c.about,
+            linkedinSnippet: c.snippet,
+          }).catch(() => null)
+        }),
+      )
 
-      let lead = canonicalUrl
-        ? await prisma.lead.findFirst({ where: { leadListId: leadList.id, linkedinUrl: canonicalUrl } })
-        : null
-      if (!lead) {
-        lead = await prisma.lead.create({
+      for (const c of batch) {
+        if (researched >= remainingQuota) break
+        const enrichment = c.enrichment
+        if (!enrichment?.email || enrichment.isPredicted) {
+          skipped++
+          continue
+        }
+        const normEmail = enrichment.email.trim().toLowerCase()
+        if (excludedEmails.has(normEmail)) {
+          skipped++
+          continue
+        }
+        excludedEmails.add(normEmail)
+        if (await isAlreadyContactedOrSuppressed(normEmail)) {
+          skipped++
+          continue
+        }
+
+        let lead = c.canonicalUrl
+          ? await prisma.lead.findFirst({ where: { leadListId: leadList.id, linkedinUrl: c.canonicalUrl } })
+          : null
+        if (!lead) {
+          lead = await prisma.lead.create({
+            data: {
+              leadListId: leadList.id,
+              firstName: c.firstName,
+              lastName: c.lastName,
+              email: normEmail,
+              phone: enrichment.phone,
+              company: c.company,
+              headline: c.finalHeadline,
+              linkedinUrl: c.canonicalUrl,
+              linkedinHeadline: c.finalHeadline,
+              linkedinAbout: c.about,
+              linkedinSnippet: cleanProspectText(c.snippet, 500),
+              score: c.score,
+              status: 'pending',
+              enrichedAt: new Date(),
+              enrichmentSource: enrichment.source ? `free-${enrichment.source}` : 'agent-reach-exa',
+              customFields: {
+                _enrichment: {
+                  emails: enrichment.allEmailsFound,
+                  phones: enrichment.allPhonesFound,
+                  websiteUrl: enrichment.websiteUrl,
+                  emailType: enrichment.emailType,
+                  isPredicted: false,
+                  source: enrichment.source,
+                  confidence: enrichment.confidence,
+                  enrichedAt: new Date().toISOString(),
+                },
+              } as Prisma.InputJsonValue,
+            },
+          })
+        }
+
+        const run = await prisma.agentRun.create({
           data: {
-            leadListId: leadList.id,
-            firstName,
-            lastName,
-            email: normEmail,
-            phone: enrichment.phone,
-            company: cleanProspectText(profile.company, 200),
-            headline: finalHeadline,
-            linkedinUrl: canonicalUrl,
-            linkedinHeadline: finalHeadline,
-            linkedinAbout: about,
-            linkedinSnippet: cleanProspectText(snippet, 500),
-            score: scoring.totalScore,
-            status: 'pending',
-            enrichedAt: new Date(),
-            enrichmentSource: enrichment.source ? `free-${enrichment.source}` : 'agent-reach-exa',
-            customFields: {
-              _enrichment: {
-                emails: enrichment.allEmailsFound,
-                phones: enrichment.allPhonesFound,
-                websiteUrl: enrichment.websiteUrl,
-                emailType: enrichment.emailType,
-                isPredicted: false,
-                source: enrichment.source,
-                confidence: enrichment.confidence,
-                enrichedAt: new Date().toISOString(),
-              },
-            } as Prisma.InputJsonValue,
+            agentId: agent.id,
+            leadId: lead.id,
+            status: 'active',
+            currentStep: 'draft',
+            nextActionAt: new Date(),
           },
         })
+
+        const charge = await chargeOutcome(agent.userId, run.id, 'lead_researched')
+        if (!charge.ok) {
+          await prisma.agentRun.delete({ where: { id: run.id } }).catch(() => {})
+          await pauseAgent(agent.id, agent.userId, 'out_of_credits', 'Insufficient credits during research')
+          return { researched, skipped }
+        }
+
+        await prisma.bookedAgent.update({
+          where: { id: agent.id },
+          data: {
+            leadsResearched: { increment: 1 },
+            totalSpent: { increment: PRICE_CENTS.lead_researched / 100 },
+          },
+        })
+        await prisma.agentEvent.create({
+          data: {
+            agentRunId: run.id,
+            type: 'charged_lead_researched',
+            payload: { score: c.score, email: normEmail, source: enrichment.source },
+          },
+        })
+        researched++
       }
-
-      const run = await prisma.agentRun.create({
-        data: {
-          agentId: agent.id,
-          leadId: lead.id,
-          status: 'active',
-          currentStep: 'draft',
-          nextActionAt: new Date(),
-        },
-      })
-
-      const charge = await chargeOutcome(agent.userId, run.id, 'lead_researched')
-      if (!charge.ok) {
-        await prisma.agentRun.delete({ where: { id: run.id } }).catch(() => {})
-        await pauseAgent(agent.id, agent.userId, 'out_of_credits', 'Insufficient credits during research')
-        return { researched, skipped }
-      }
-
-      await prisma.bookedAgent.update({
-        where: { id: agent.id },
-        data: {
-          leadsResearched: { increment: 1 },
-          totalSpent: { increment: PRICE_CENTS.lead_researched / 100 },
-        },
-      })
-      await prisma.agentEvent.create({
-        data: {
-          agentRunId: run.id,
-          type: 'charged_lead_researched',
-          payload: { score: scoring.totalScore, email: normEmail, source: enrichment.source },
-        },
-      })
-      researched++
     }
   }
 
@@ -767,6 +810,11 @@ export async function sendAgentEmailForRun(opts: {
     })
   } catch (err) {
     await prisma.emailMessage.delete({ where: { id: msg.id } }).catch(() => {})
+    // Name the mailbox: a user with several mailboxes otherwise can't tell that the
+    // agent is still sending from an old one.
+    if (err instanceof Error && !err.message.includes(account.email)) {
+      err.message = `Sending from ${account.email} failed: ${err.message}`
+    }
     throw err
   }
 

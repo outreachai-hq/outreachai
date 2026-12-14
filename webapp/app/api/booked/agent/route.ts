@@ -11,7 +11,11 @@ import {
 import { checkEmailAccountHealth } from '@/lib/booked/healthCheck'
 import { pollAllConfiguredImapAccounts } from '@/lib/booked/replyPoller'
 import { isBookedEnabled, tickAgent } from '@/lib/booked/runner'
+import { startOfTodayInTz } from '@/lib/timezone'
 import { applyContactEscrowToLead, isRunContactUnlocked } from '@/lib/booked/contactEscrow'
+
+// Run Now does lead research + sends inside one request.
+export const maxDuration = 60
 
 const FUNNEL_STEPS = [
   'research',
@@ -384,6 +388,21 @@ export async function PATCH(req: NextRequest) {
   const body = await req.json().catch(() => ({}))
   const action = typeof body.action === 'string' ? body.action : null
 
+  if (action === 'set_sender') {
+    const emailAccountId = typeof body.emailAccountId === 'string' ? body.emailAccountId : ''
+    const account = emailAccountId
+      ? await prisma.emailAccount.findFirst({ where: { id: emailAccountId, userId }, select: { id: true } })
+      : null
+    if (!account) {
+      return NextResponse.json({ error: 'Pick one of your connected mailboxes' }, { status: 400 })
+    }
+    const updated = await prisma.bookedAgent.update({
+      where: { id: agent.id },
+      data: { emailAccountId: account.id },
+    })
+    return NextResponse.json({ agent: updated })
+  }
+
   if (action === 'pause') {
     const updated = await prisma.bookedAgent.update({
       where: { id: agent.id },
@@ -420,10 +439,23 @@ export async function PATCH(req: NextRequest) {
     if (!isBookedEnabled()) {
       return NextResponse.json({ error: 'Booked service is globally paused (BOOKED_ENABLED=false)' }, { status: 503 })
     }
+    const startedAt = Date.now()
     const imapPoll = await pollAllConfiguredImapAccounts(userId).catch(() => [])
-    const tick = await tickAgent(agent.id, Date.now() + 25_000)
+    // ~40 s of research inside the 60 s function limit (was ~15 s, i.e. 3–5 leads per click).
+    const tick = await tickAgent(agent.id, startedAt + 52_000)
     const freshAgent = await prisma.bookedAgent.findUnique({ where: { id: agent.id } })
-    return NextResponse.json({ ok: true, imapPoll, tick, agent: freshAgent })
+    const createdToday = await prisma.agentRun.count({
+      where: { agentId: agent.id, createdAt: { gte: startOfTodayInTz(agent.timezone) } },
+    })
+    return NextResponse.json({
+      ok: true,
+      imapPoll,
+      tick,
+      agent: freshAgent,
+      // Lets the page keep clicking "Run Now" for the user until today's target is met.
+      leadsToday: createdToday,
+      dailyTarget: agent.dailyNewLeads,
+    })
   }
 
   return NextResponse.json({ error: 'Unsupported PATCH action' }, { status: 400 })
