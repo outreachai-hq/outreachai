@@ -101,6 +101,16 @@ export async function POST(req: NextRequest) {
     })
   }
 
+  // Delete/cancel all pending / awaiting_phone WhatsApp meeting reminders for this booking
+  await Promise.resolve(
+    prisma.wa_scheduled_message?.deleteMany?.({
+      where: {
+        bookingId: booking.id,
+        status: { in: ['pending', 'awaiting_phone'] },
+      },
+    }),
+  ).catch(() => {})
+
   if (booking.agentRunId) {
     const run = await prisma.agentRun.findUnique({
       where: { id: booking.agentRunId },

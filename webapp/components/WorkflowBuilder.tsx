@@ -37,6 +37,8 @@ interface WorkflowBuilderProps {
 }
 
 const CONDITION_FIELDS = [
+  { value: 'body', label: 'Message body' },
+  { value: 'phone', label: 'Phone number' },
   { value: 'lead.score', label: 'Lead score' },
   { value: 'lead.status', label: 'Lead status' },
   { value: 'lead.email', label: 'Lead email' },

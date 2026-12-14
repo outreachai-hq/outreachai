@@ -10,6 +10,7 @@
 // That keeps URLs like `https://example.com/path` from opening the picker.
 
 import { useEffect, useRef, useState, useCallback, type KeyboardEvent, type RefObject } from 'react'
+import { useSession } from 'next-auth/react'
 
 type Snippet = {
   id: string
@@ -20,20 +21,59 @@ type Snippet = {
 
 type ActiveToken = { start: number; end: number; query: string }
 
-// Cached across hook instances so the picker doesn't refetch every time the
-// user opens a new reply on the same page.
+const DEFAULT_STARTER_SNIPPETS: Snippet[] = [
+  {
+    id: 'starter_intro',
+    key: 'intro',
+    label: 'Quick Intro Walkthrough',
+    body: 'Hi {{firstName}}! Saw your work at {{company}} — open to a quick 15-min walkthrough this week?',
+  },
+  {
+    id: 'starter_booking',
+    key: 'booking',
+    label: 'Share Booking Link',
+    body: 'Happy to connect! Grab any 20-min slot that suits you best here: https://outreachai.in/booked',
+  },
+  {
+    id: 'starter_followup',
+    key: 'followup',
+    label: 'Friendly Follow-Up',
+    body: 'Hi {{firstName}}, circling back briefly — should I hold a slot for Thursday afternoon or circle back next month?',
+  },
+]
+
+// Cached across hook instances for the active user so the picker doesn't refetch
+// every time the user opens a new reply on the same page, while invalidating
+// cleanly whenever the authenticated user changes.
+let snippetCacheUserKey: string | null = null
 let snippetCache: Snippet[] | null = null
 let snippetCachePromise: Promise<Snippet[]> | null = null
 
-async function loadSnippets(): Promise<Snippet[]> {
+export function invalidateSnippetCache() {
+  snippetCacheUserKey = null
+  snippetCache = null
+  snippetCachePromise = null
+}
+
+async function loadSnippets(userKey: string): Promise<Snippet[]> {
+  if (snippetCacheUserKey !== userKey) {
+    snippetCacheUserKey = userKey
+    snippetCache = null
+    snippetCachePromise = null
+  }
   if (snippetCache) return snippetCache
   if (snippetCachePromise) return snippetCachePromise
   snippetCachePromise = fetch('/api/snippets')
     .then((r) => (r.ok ? r.json() : { snippets: [] }))
     .then((d) => {
-      snippetCache = (d.snippets ?? []) as Snippet[]
-      return snippetCache
+      const custom = Array.isArray(d.snippets) ? (d.snippets as Snippet[]) : []
+      const resolved = custom.length > 0 ? custom : DEFAULT_STARTER_SNIPPETS
+      if (snippetCacheUserKey === userKey) {
+        snippetCache = resolved
+      }
+      return resolved
     })
+    .catch(() => DEFAULT_STARTER_SNIPPETS)
     .finally(() => { snippetCachePromise = null })
   return snippetCachePromise
 }
@@ -42,17 +82,29 @@ export function useSnippetPicker(opts: {
   textareaRef: RefObject<HTMLTextAreaElement | null>
   value: string
   onChange: (next: string) => void
+  transformSnippetBody?: (body: string) => string
 }) {
-  const { textareaRef, value, onChange } = opts
-  const [snippets, setSnippets] = useState<Snippet[]>(() => snippetCache ?? [])
+  const { textareaRef, value, onChange, transformSnippetBody } = opts
+  const session = useSession()
+  const userKey = session?.data?.user?.id || session?.data?.user?.email || 'guest'
+
+  const [snippets, setSnippets] = useState<Snippet[]>(() =>
+    snippetCacheUserKey === userKey && snippetCache ? snippetCache : DEFAULT_STARTER_SNIPPETS,
+  )
   const [active, setActive] = useState<ActiveToken | null>(null)
   const [selectedIdx, setSelectedIdx] = useState(0)
   const activeRef = useRef<ActiveToken | null>(null)
   useEffect(() => { activeRef.current = active }, [active])
 
   useEffect(() => {
-    loadSnippets().then((s) => setSnippets(s))
-  }, [])
+    let cancelled = false
+    loadSnippets(userKey).then((s) => {
+      if (!cancelled) setSnippets(s)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [userKey])
 
   // Re-evaluate the cursor position whenever the value or cursor changes.
   const reevaluate = useCallback(() => {
@@ -88,18 +140,19 @@ export function useSnippetPicker(opts: {
     const ta = textareaRef.current
     const tok = activeRef.current
     if (!ta || !tok) return
+    const resolvedBody = transformSnippetBody ? transformSnippetBody(snippet.body) : snippet.body
     const before = ta.value.slice(0, tok.start)
     const after = ta.value.slice(tok.end)
-    const next = before + snippet.body + after
+    const next = before + resolvedBody + after
     onChange(next)
     setActive(null)
     // Move caret to end of inserted body
     requestAnimationFrame(() => {
-      const pos = tok.start + snippet.body.length
+      const pos = tok.start + resolvedBody.length
       ta.setSelectionRange(pos, pos)
       ta.focus()
     })
-  }, [textareaRef, onChange])
+  }, [textareaRef, onChange, transformSnippetBody])
 
   const handleKeyDown = useCallback((e: KeyboardEvent<HTMLTextAreaElement>) => {
     const tok = activeRef.current

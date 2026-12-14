@@ -17,6 +17,7 @@ import { createUnsubscribeToken } from './booked/tokens'
 type ApproveOptions = {
   draft:  DraftMessage
   userId: string
+  requireLiveWhatsAppSocket?: boolean
 }
 
 export class ApproveSendError extends Error {
@@ -93,7 +94,14 @@ async function resolveLinkedinProfileId(draft: DraftMessage, userId: string): Pr
  */
 export async function internalApproveAndSend(
   opts: ApproveOptions,
-): Promise<{ sentMessageId: string; ok?: boolean; sent?: boolean; channel?: string }> {
+): Promise<{
+  sentMessageId: string
+  ok?: boolean
+  sent?: boolean
+  channel?: string
+  waMeUrl?: string
+  fallbackMode?: 'socket' | 'wa_me'
+}> {
   const { draft, userId } = opts
 
   if (draft.channel === 'email') {
@@ -273,71 +281,91 @@ export async function internalApproveAndSend(
       }
     }
 
-    if (!phone) {
-      // Final fallback: check any recent WhatsApp conversation for this user if linked
-      const fallbackConv = await prisma.conversation
-        .findFirst({
-          where: { userId, channel: 'whatsapp', smsPhone: { not: null } },
-          select: { id: true, smsPhone: true, participantName: true },
-          orderBy: { lastMessageAt: 'desc' },
-        })
-        .catch(() => null)
-      if (fallbackConv && !draft.leadId && !draft.contactId) {
-        if (!targetConvId) targetConvId = fallbackConv.id
-        if (fallbackConv.smsPhone?.trim()) phone = fallbackConv.smsPhone.trim()
-        if (!participantName && fallbackConv.participantName) participantName = fallbackConv.participantName
+    if (!phone && draft.agentRunId) {
+      const run = await Promise.resolve(
+        prisma.agentRun?.findFirst?.({
+          where: { id: draft.agentRunId, agent: { userId } },
+          select: { lead: { select: { firstName: true, lastName: true, phone: true } } },
+        }),
+      ).catch(() => null)
+      if (run?.lead) {
+        if (!participantName) {
+          participantName =
+            [run.lead.firstName, run.lead.lastName].filter(Boolean).join(' ').trim() || null
+        }
+        if (run.lead.phone?.trim()) phone = run.lead.phone.trim()
       }
+    }
+
+    const { normalizeWhatsAppDigits, recordManualWaMeSend, sendWhatsAppSmart } = await import(
+      '@/lib/whatsapp/sendHelper'
+    )
+    const { ensureUserWaOrg } = await import('@/lib/whatsapp/whatsappService')
+
+    const cleanPhone = normalizeWhatsAppDigits(phone)
+    if (!cleanPhone) {
+      throw new ApproveSendError(400, 'No recipient phone number linked to this WhatsApp draft')
+    }
+
+    const org = await ensureUserWaOrg(userId).catch(() => null)
+    const optedOut = await Promise.resolve(
+      prisma.wa_opt_out?.findFirst?.({
+        where: {
+          OR: [
+            ...(org?.id ? [{ orgId: org.id, phone: cleanPhone }] : []),
+            { userId, phone: cleanPhone },
+          ],
+        },
+        select: { id: true },
+      }),
+    ).catch(() => null)
+    if (optedOut) {
+      throw new ApproveSendError(400, 'Recipient opted out via STOP')
     }
 
     let sentMessageId = `wa_${draft.id}`
     let recordedInInbox = false
+    let waMeUrl: string | undefined = undefined
+    let fallbackMode: 'socket' | 'wa_me' = 'wa_me'
 
-    if (phone) {
-      try {
-        const waMod = await import('@/lib/whatsapp')
-        const waSvc = await import('@/lib/whatsapp/whatsappService')
-        const customSend = (waSvc as Record<string, unknown>).sendWhatsAppMessage as
-          | ((opts: { userId: string; toPhone: string; message: string }) => Promise<{ ok?: boolean; messageId?: string }>)
-          | undefined
+    const smart = await sendWhatsAppSmart({
+      userId,
+      toPhone: cleanPhone,
+      message: draft.body,
+    })
 
-        if (typeof customSend === 'function') {
-          const sentRes = await customSend({ userId, toPhone: phone, message: draft.body })
-          if (sentRes?.messageId) sentMessageId = sentRes.messageId
-        } else {
-          const smart = await waMod.sendWhatsAppSmart({
-            userId,
-            toPhone: phone,
-            message: draft.body,
-          })
-          if (smart.ok) {
-            sentMessageId = smart.messageId
-          } else {
-            // Serverless / wa.me mode active — gracefully persist without throwing 400
-            const manual = await waMod
-              .recordManualWaMeSend({
-                userId,
-                toPhone: phone,
-                leadName: participantName,
-                message: draft.body,
-              })
-              .catch(() => null)
-            if (manual?.messageId) {
-              sentMessageId = manual.messageId
-              recordedInInbox = true
-            }
-          }
-        }
-      } catch {
-        // Non-fatal in serverless/test mode — fall through to Conversation/Message persistence below
+    if (smart.ok) {
+      sentMessageId = smart.messageId
+      recordedInInbox = true
+      fallbackMode = 'socket'
+      waMeUrl = undefined
+    } else {
+      if (opts.requireLiveWhatsAppSocket) {
+        throw new ApproveSendError(
+          503,
+          'No live WhatsApp socket connected — leaving draft pending for 1-click send',
+        )
+      }
+      fallbackMode = 'wa_me'
+      waMeUrl = smart.waMeUrl
+      const manual = await recordManualWaMeSend({
+        userId,
+        toPhone: cleanPhone,
+        leadName: participantName,
+        message: draft.body,
+      }).catch(() => null)
+      if (manual?.messageId) {
+        sentMessageId = manual.messageId
+        recordedInInbox = true
       }
     }
 
-    // Ensure an outbound Message is recorded on the Conversation in Unified Inbox
+    // Fallback persistence only if recordManualWaMeSend / sessionService mirroring was mocked out
     if (!recordedInInbox) {
       try {
-        if (!targetConvId && phone) {
+        if (!targetConvId) {
           const existingConv = await prisma.conversation.findFirst({
-            where: { userId, channel: 'whatsapp', smsPhone: phone },
+            where: { userId, channel: 'whatsapp', smsPhone: cleanPhone },
             select: { id: true },
           })
           if (existingConv) {
@@ -347,8 +375,8 @@ export async function internalApproveAndSend(
               data: {
                 userId,
                 channel: 'whatsapp',
-                smsPhone: phone,
-                participantName: participantName || phone,
+                smsPhone: cleanPhone,
+                participantName: participantName || `+${cleanPhone}`,
                 leadId: draft.leadId,
                 contactId: draft.contactId,
                 campaignId: draft.campaignId,
@@ -393,16 +421,53 @@ export async function internalApproveAndSend(
       },
     })
 
+    if (draft.agentRunId) {
+      await prisma.agentRun
+        .updateMany({
+          where: { id: draft.agentRunId, currentStep: 'awaiting_approval' },
+          data: {
+            status: 'active',
+            currentStep: 'waiting_reply',
+            nextActionAt: addWorkingDays(now, 3),
+            attempts: 0,
+            error: null,
+          },
+        })
+        .catch(() => {})
+      await prisma.agentEvent
+        .create({
+          data: {
+            agentRunId: draft.agentRunId,
+            type: 'whatsapp_sent',
+            payload: {
+              to: cleanPhone,
+              mode: fallbackMode === 'socket' ? 'baileys_embedded' : 'wa_me',
+              messageId: sentMessageId,
+              via: 'outreach_queue',
+              message: draft.body.slice(0, 500),
+            },
+          },
+        })
+        .catch(() => {})
+    }
+
     if (draft.leadId) {
       Activity.whatsappSent({
         userId,
         leadId: draft.leadId,
         campaignId: draft.campaignId ?? undefined,
-        phone: phone ?? 'whatsapp',
+        phone: cleanPhone,
       }).catch(() => {})
     }
 
-    return { ok: true, sent: true, channel: 'whatsapp', sentMessageId }
+    return {
+      ok: true,
+      sent: true,
+      channel: 'whatsapp',
+      sentMessageId,
+      waMeUrl: smart.ok ? undefined : smart.waMeUrl,
+      fallbackMode,
+    }
   }
 
   throw new ApproveSendError(400, `Channel "${draft.channel}" not yet supported for approve-send`)

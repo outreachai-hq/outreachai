@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import QRCode from 'qrcode'
 import { auth } from '@/lib/auth'
-import { ensureUserWaOrg, sessionService } from '@/lib/whatsapp'
+import { ensureUserWaOrg, getActiveWorkerStatus, sessionService } from '@/lib/whatsapp'
 
 export async function GET(req: NextRequest) {
   const session = await auth()
@@ -13,8 +13,14 @@ export async function GET(req: NextRequest) {
   const org = await ensureUserWaOrg(session.user.id)
   const raw = await sessionService.getQrCodeAsync(phone, org.id)
   if (!raw) {
+    const workerStatus = await getActiveWorkerStatus().catch(() => ({ online: false }))
     return NextResponse.json(
-      { error: 'QR not ready yet — click Restart if running in a persistent Docker/Node server.' },
+      {
+        error: workerStatus.online
+          ? 'QR code is still generating — wait 2 seconds and click Refresh QR (or Restart).'
+          : 'Live QR & 8-Digit Pairing require the 24/7 Baileys Worker (npm run worker:whatsapp) to hold a persistent WebSocket. Without a worker, OutreachAI automatically uses Serverless wa.me Instant Send.',
+        workerOnline: workerStatus.online,
+      },
       { status: 404 },
     )
   }

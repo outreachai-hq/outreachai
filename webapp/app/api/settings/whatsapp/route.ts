@@ -1,8 +1,9 @@
+import crypto from 'crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/lib/auth'
 import { encrypt, safeDecrypt } from '@/lib/encryption'
 import { prisma } from '@/lib/prisma'
-import { ensureUserWaOrg } from '@/lib/whatsapp'
+import { ensureUserWaOrg, sessionService } from '@/lib/whatsapp'
 
 function maskKey(plainOrEncrypted: string | null, isPlain = false): string | null {
   if (!plainOrEncrypted) return null
@@ -41,9 +42,20 @@ export async function POST(req: NextRequest) {
 
   if (regenerateApiKey) {
     const org = await ensureUserWaOrg(session.user.id)
-    const { whatsappService } = await import('@/lib/whatsapp')
-    await whatsappService.regenerateSigningKey(org.id)
-    return NextResponse.json({ ok: true })
+    const freshApiKey = `wa_${crypto.randomBytes(24).toString('hex')}`
+    await prisma.wa_org.update({
+      where: { id: org.id },
+      data: { apiKey: freshApiKey },
+    })
+    await prisma.user.update({
+      where: { id: session.user.id },
+      data: { waApiKey: encrypt(freshApiKey) },
+    })
+    return NextResponse.json({
+      ok: true,
+      apiKey: freshApiKey,
+      waApiKey: maskKey(freshApiKey, true),
+    })
   }
 
   const data: Record<string, string | null> = {}
@@ -61,6 +73,22 @@ export async function POST(req: NextRequest) {
 export async function DELETE() {
   const session = await auth()
   if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const org = await ensureUserWaOrg(session.user.id)
+  const [dbPhones, mergedPhones] = await Promise.all([
+    prisma.wa_phone
+      .findMany({ where: { orgId: org.id }, select: { phoneId: true } })
+      .catch(() => []),
+    sessionService.getAllPhonesMerged(org.id).catch(() => []),
+  ])
+  const phoneIds = new Set<string>([
+    ...dbPhones.map((p) => p.phoneId),
+    ...mergedPhones.map((p) => p.phone_id),
+  ])
+  for (const phoneId of phoneIds) {
+    await sessionService.deletePhone(phoneId, org.id)
+  }
+  await prisma.wa_phone.deleteMany({ where: { orgId: org.id } }).catch(() => {})
 
   await prisma.user.update({
     where: { id: session.user.id },

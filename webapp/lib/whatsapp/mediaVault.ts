@@ -1,7 +1,16 @@
 import crypto from 'crypto'
 import { prisma } from '@/lib/prisma'
+import { safeDecrypt } from '@/lib/encryption'
 
 export const MAX_MEDIA_VAULT_BYTES = 4 * 1024 * 1024 // 4 MB (serverless-safe)
+
+export class MediaVaultTooLargeError extends Error {
+  readonly statusCode = 413
+  constructor(message = 'Media file exceeds 4 MB vault limit (use an external URL for larger files)') {
+    super(message)
+    this.name = 'MediaVaultTooLargeError'
+  }
+}
 
 export type WaMediaKind = 'document' | 'image' | 'ptt' | 'audio' | 'video'
 
@@ -53,7 +62,7 @@ export async function storeMediaAsset(opts: {
     throw new Error('Media buffer is empty')
   }
   if (opts.buffer.byteLength > MAX_MEDIA_VAULT_BYTES) {
-    throw new Error('Media file exceeds 4 MB vault limit (use an external URL for larger files)')
+    throw new MediaVaultTooLargeError()
   }
 
   const mimeType = (opts.mimeType || 'application/octet-stream').trim()
@@ -131,6 +140,7 @@ export async function resolveVaultBufferFromUrl(url: string): Promise<{
   mimeType: string
   fileName: string
   mediaType: string
+  durationSec: number | null
 } | null> {
   const match = url.match(/\/api\/v2\/wa\/media\/([^/?#]+)\/([^/?#]+)/)
   if (!match) return null
@@ -142,22 +152,71 @@ export async function resolveVaultBufferFromUrl(url: string): Promise<{
     mimeType: asset.mimeType,
     fileName: asset.fileName,
     mediaType: asset.mediaType,
+    durationSec: asset.durationSec ?? null,
+  }
+}
+
+async function resolveTranscriptionApiKeys(
+  optsOrOrgId?: string | { orgId?: string | null; userId?: string | null } | null,
+): Promise<{ openAiKeys: string[]; geminiKeys: string[] }> {
+  let orgId: string | null = null
+  let userId: string | null = null
+
+  if (typeof optsOrOrgId === 'string') {
+    orgId = optsOrOrgId
+  } else if (optsOrOrgId && typeof optsOrOrgId === 'object') {
+    orgId = optsOrOrgId.orgId ?? null
+    userId = optsOrOrgId.userId ?? null
+  }
+
+  if (!userId && orgId) {
+    const org = await prisma.wa_org
+      .findUnique({ where: { id: orgId }, select: { userId: true } })
+      .catch(() => null)
+    userId = org?.userId ?? null
+  }
+
+  let userOpenAi = ''
+  let userGemini = ''
+  const lookupUserId = userId || (typeof optsOrOrgId === 'string' ? optsOrOrgId : null)
+  if (lookupUserId) {
+    const user = await Promise.resolve(
+      prisma.user.findUnique({
+        where: { id: lookupUserId },
+        select: { aiKeyOpenai: true, aiKeyGemini: true },
+      }),
+    ).catch(() => null)
+    userOpenAi = (safeDecrypt(user?.aiKeyOpenai) || '').trim()
+    userGemini = (safeDecrypt(user?.aiKeyGemini) || '').trim()
+  }
+
+  const envOpenAi = (process.env.OPENAI_API_KEY || '').trim()
+  const envGemini = (process.env.GEMINI_API_KEY || '').trim()
+
+  const dedupeValid = (keys: string[]) =>
+    keys.filter((k, i, arr) => Boolean(k) && k !== 'placeholder' && arr.indexOf(k) === i)
+
+  return {
+    openAiKeys: dedupeValid([userOpenAi, envOpenAi]),
+    geminiKeys: dedupeValid([userGemini, envGemini]),
   }
 }
 
 /**
  * Auto-transcribes an inbound WhatsApp voice note (`ptt` / `audio`) using OpenAI Whisper
- * or Google Gemini Multimodal Audio when configured in environment variables.
+ * or Google Gemini Multimodal Audio — checking both the user's BYOK `aiKeyOpenai` / `aiKeyGemini`
+ * (decrypted via `safeDecrypt`) and server environment variables.
  */
 export async function transcribeInboundVoiceNote(
   buffer: Buffer,
   mimeType = 'audio/ogg',
+  opts?: string | { orgId?: string | null; userId?: string | null } | null,
 ): Promise<string | null> {
   const cleanMime = mimeType.split(';')[0].trim() || 'audio/ogg'
+  const { openAiKeys, geminiKeys } = await resolveTranscriptionApiKeys(opts)
 
-  // 1. Try OpenAI Whisper (`OPENAI_API_KEY`)
-  const openAiKey = process.env.OPENAI_API_KEY?.trim()
-  if (openAiKey) {
+  // 1. Try OpenAI Whisper (user BYOK aiKeyOpenai -> OPENAI_API_KEY)
+  for (const openAiKey of openAiKeys) {
     try {
       const ext = cleanMime.includes('mp4') ? 'm4a' : cleanMime.includes('webm') ? 'webm' : 'ogg'
       const form = new FormData()
@@ -179,9 +238,8 @@ export async function transcribeInboundVoiceNote(
     } catch {}
   }
 
-  // 2. Try Google Gemini Multimodal Audio (`GEMINI_API_KEY`)
-  const geminiKey = process.env.GEMINI_API_KEY?.trim()
-  if (geminiKey) {
+  // 2. Try Google Gemini Multimodal Audio (user BYOK aiKeyGemini -> GEMINI_API_KEY)
+  for (const geminiKey of geminiKeys) {
     try {
       const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,

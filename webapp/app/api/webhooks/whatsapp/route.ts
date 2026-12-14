@@ -23,7 +23,7 @@ function phonesMatch(a: string, b: string): boolean {
 }
 
 function verifySignature(body: string, secret: string, header: string | null): boolean {
-  if (!secret || !header) return !secret // allow through if no secret configured
+  if (!secret || !header) return false
   const expected = crypto.createHmac('sha256', secret).update(body).digest('hex')
   const normalizedHeader = header.replace(/^sha256=/i, '').trim()
   if (expected.length !== normalizedHeader.length) return false
@@ -70,9 +70,18 @@ export async function POST(req: NextRequest) {
   const user = users.find(u => phonesMatch(u.waPhone ?? '', orgPhoneDigits))
   if (!user) return NextResponse.json({ ok: true }) // no matching user, silently OK
 
-  // Verify HMAC signature
-  const secret = user.waWebhookSecret ? (safeDecrypt(user.waWebhookSecret) ?? '') : ''
-  const sig = req.headers.get('x-periskope-signature')
+  // Verify HMAC signature (fail closed when secret or signature header is missing)
+  let secret = user.waWebhookSecret ? (safeDecrypt(user.waWebhookSecret) ?? '') : ''
+  if (!secret) {
+    const org = await Promise.resolve(
+      prisma.wa_org?.findUnique?.({
+        where: { userId: user.id },
+        select: { webhookSigningKey: true, railsWebhookSecret: true },
+      }),
+    ).catch(() => null)
+    secret = org?.webhookSigningKey || org?.railsWebhookSecret || ''
+  }
+  const sig = req.headers.get('x-periskope-signature') || req.headers.get('x-hub-signature-256')
   if (!verifySignature(rawBody, secret, sig)) {
     return NextResponse.json({ error: 'Invalid signature' }, { status: 401 })
   }
@@ -94,25 +103,31 @@ export async function POST(req: NextRequest) {
   if (!chatId) return NextResponse.json({ ok: true })
 
   const senderPhone = jidToPhone(chatId)
+  if (!senderPhone) return NextResponse.json({ ok: true })
 
   // Trigger autonomous Booked reply loop, meeting CONFIRM/RESCHEDULE, and STOP opt-out even if no CampaignLead matches
+  let inboundKind: string | null = null
   if (body?.trim()) {
-    import('@/lib/booked/whatsappReplyHandler')
-      .then(({ handleInboundWhatsAppMessage }) =>
-        handleInboundWhatsAppMessage({
-          userId: user.id,
-          fromPhone: senderPhone,
-          body,
-        }),
-      )
-      .catch(() => {})
+    try {
+      const { handleInboundWhatsAppMessage } = await import('@/lib/booked/whatsappReplyHandler')
+      const inboundRes = await handleInboundWhatsAppMessage({
+        userId: user.id,
+        fromPhone: senderPhone,
+        body,
+      })
+      inboundKind = inboundRes.handledKind
+    } catch {}
   }
 
   // Find the lead by phone number
   const leads = await prisma.lead.findMany({
     where: { phone: { not: null }, leadList: { userId: user.id } },
     select: {
-      id: true, phone: true, firstName: true,
+      id: true,
+      phone: true,
+      firstName: true,
+      lastName: true,
+      email: true,
       campaignLeads: {
         where: { status: { in: ['pending', 'in_progress'] }, campaign: { status: 'active', userId: user.id } },
         select: { id: true, campaign: { select: { id: true } } },
@@ -121,27 +136,27 @@ export async function POST(req: NextRequest) {
     },
   })
 
-  const lead = leads.find(l => phonesMatch(l.phone ?? '', senderPhone))
-  if (!lead) return NextResponse.json({ ok: true })
+  const matchedLead = leads.find(l => phonesMatch(l.phone ?? '', senderPhone))
+  if (!matchedLead) return NextResponse.json({ ok: true })
 
   // Log activity
-  Activity.whatsappReplied({ userId: user.id, leadId: lead.id, phone: senderPhone }).catch(() => {})
+  await Activity.whatsappReplied({ userId: user.id, leadId: matchedLead.id, phone: senderPhone }).catch(() => {})
 
-  // Auto-stop any active campaign leads for this lead
-  const activeCl = lead.campaignLeads?.[0]
-  if (activeCl) {
+  // Auto-stop any active campaign leads for this lead (unless STOP opt-out already marked unsubscribed)
+  const activeCl = matchedLead.campaignLeads?.[0]
+  if (activeCl && inboundKind !== 'opt_out') {
     await prisma.campaignLead.update({
       where: { id: activeCl.id },
       data: { status: 'replied', autoStopped: true, stoppedReason: 'reply', nextActionAt: null },
     }).catch(() => {})
-    Activity.statusChanged({
+    await Activity.statusChanged({
       userId: user.id,
-      leadId: lead.id,
+      leadId: matchedLead.id,
       from: 'pending',
       to: 'replied',
     }).catch(() => {})
-    runWorkflowsForEvent('lead.replied', user.id, {
-      leadId: lead.id, campaignId: activeCl.campaign.id,
+    await runWorkflowsForEvent('lead.replied', user.id, {
+      leadId: matchedLead.id, campaignId: activeCl.campaign.id,
     }).catch(() => {})
   }
 
@@ -157,21 +172,23 @@ export async function POST(req: NextRequest) {
   if (conversation) {
     await prisma.conversation.update({
       where: { id: conversation.id },
-      data: { lastMessageAt: now, lastSenderIsMe: false, unread: true },
+      data: {
+        lastMessageAt: now,
+        lastSenderIsMe: false,
+        unread: true,
+        ...(matchedLead.email ? { participantEmail: matchedLead.email } : {}),
+      },
     })
   } else {
-    const leadFull = await prisma.lead.findUnique({
-      where: { id: lead.id },
-      select: { firstName: true, lastName: true },
-    })
     conversation = await prisma.conversation.create({
       data: {
         userId: user.id,
-        leadId: lead.id,
+        leadId: matchedLead.id,
         channel: 'whatsapp',
         smsPhone: senderPhone,
-        participantName: [leadFull?.firstName, leadFull?.lastName].filter(Boolean).join(' ') || senderPhone,
-        participantEmail: senderPhone,
+        participantName:
+          [matchedLead.firstName, matchedLead.lastName].filter(Boolean).join(' ') || `+${senderPhone}`,
+        participantEmail: matchedLead.email ?? null,
         lastMessageAt: now,
         lastSenderIsMe: false,
         unread: true,
@@ -191,10 +208,10 @@ export async function POST(req: NextRequest) {
     }).catch(() => {})
   }
 
-  runWorkflowsForEvent('conversation.reply_received', user.id, {
+  await runWorkflowsForEvent('conversation.reply_received', user.id, {
     conversationId: conversation.id,
     channel: 'whatsapp',
-    leadId: lead.id,
+    leadId: matchedLead.id,
   }).catch(() => {})
 
   return NextResponse.json({ ok: true })

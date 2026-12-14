@@ -147,11 +147,24 @@ export async function dispatchWaScheduledJob(
       })
       return { queued: true }
     } catch {
-      // Fall through — sessionService interval & /api/cron/whatsapp-tick will execute due DB rows
+      // Fall through — /api/cron/whatsapp-tick & 24/7 worker sweep will execute due DB rows
     }
   }
   if (delayMs === 0) {
     void executeWaScheduledJob(job).catch(() => {})
   }
   return { queued: false }
+}
+
+export async function removeWaScheduledJob(id: string): Promise<void> {
+  const queues = getWaQueues()
+  if (!queues) return
+  try {
+    const job = await queues.scheduledQueue.getJob(`sched_${id}`)
+    if (job) {
+      await job.remove()
+    }
+  } catch {
+    // Non-fatal if job already ran or removed
+  }
 }

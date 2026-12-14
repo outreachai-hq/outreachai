@@ -1375,6 +1375,7 @@ model wa_org {
   broadcasts         wa_broadcast[]
   workerCommands     wa_worker_command[]
   mediaAssets        wa_media_asset[]
+  optOuts            wa_opt_out[]
 
   @@map("wa_orgs")
 }
@@ -1420,7 +1421,7 @@ model wa_phone {
 model wa_chat {
   id                   String            @id @default(uuid())
   orgId                String            @map("org_id")
-  chatId               String            @unique @map("chat_id")
+  chatId               String            @map("chat_id")
   orgPhone             String            @map("org_phone")
   chatName             String?           @map("chat_name")
   chatType             String            @default("user") @map("chat_type")
@@ -1445,7 +1446,9 @@ model wa_chat {
   metadata             wa_chat_metadata?
   payload              wa_chat_payload?
 
+  @@unique([orgId, chatId])
   @@index([orgId])
+  @@index([chatId])
   @@index([orgPhone])
   @@index([updatedAt])
   @@index([isArchived])
@@ -1594,7 +1597,8 @@ model wa_message_flag {
 
 model wa_chat_metadata {
   id                String   @id @default(uuid())
-  chatId            String   @unique @map("chat_id")
+  orgId             String   @map("org_id")
+  chatId            String   @map("chat_id")
   customProperties  Json?    @map("custom_properties")
   hubspotMetadata   Json?    @map("hubspot_metadata")
   zohocrmMetadata   Json?    @map("zohocrm_metadata")
@@ -1605,8 +1609,9 @@ model wa_chat_metadata {
   createdAt         DateTime @default(now()) @map("created_at")
   updatedAt         DateTime @updatedAt @map("updated_at")
 
-  chat              wa_chat  @relation(fields: [chatId], references: [chatId], onDelete: Cascade)
+  chat              wa_chat  @relation(fields: [orgId, chatId], references: [orgId, chatId], onDelete: Cascade)
 
+  @@unique([orgId, chatId])
   @@map("wa_chat_metadata")
 }
 
@@ -1633,17 +1638,19 @@ model wa_chat_payload {
 }
 
 model wa_contact {
-  jid        String   @id
+  id         String   @id @default(cuid())
+  jid        String
   name       String?
   phone      String?
   orgPhone   String?  @map("org_phone")
-  orgId      String?  @map("org_id")
+  orgId      String   @map("org_id")
   pushname   String?
   isBusiness Boolean? @map("is_business")
   updatedAt  DateTime @updatedAt @map("updated_at")
 
-  org        wa_org?  @relation(fields: [orgId], references: [id], onDelete: SetNull)
+  org        wa_org   @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
+  @@unique([orgId, jid])
   @@index([phone])
   @@index([orgId])
   @@map("wa_contacts")
@@ -1673,6 +1680,7 @@ model wa_chat_label {
   label     wa_label @relation(fields: [labelId], references: [id], onDelete: Cascade)
 
   @@id([chatId, labelId])
+  @@index([orgId, chatId])
   @@map("wa_chat_labels")
 }
 
@@ -1768,6 +1776,7 @@ model wa_scheduled_message {
   orgId         String    @map("org_id")
   chatId        String    @map("chat_id")
   orgPhone      String    @map("org_phone")
+  bookingId     String?   @map("booking_id")
   message       String    @db.Text
   mediaUrl      String?   @map("media_url")
   mediaType     String?   @map("media_type")
@@ -1782,7 +1791,24 @@ model wa_scheduled_message {
 
   @@index([status])
   @@index([orgId])
+  @@index([bookingId])
   @@map("wa_scheduled_messages")
+}
+
+model wa_opt_out {
+  id        String   @id @default(cuid())
+  orgId     String   @map("org_id")
+  userId    String   @map("user_id")
+  phone     String
+  reason    String?  @default("STOP")
+  source    String?  @default("inbound_stop")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  org       wa_org   @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@unique([orgId, phone])
+  @@index([userId, phone])
+  @@map("wa_opt_outs")
 }
 
 model wa_broadcast {

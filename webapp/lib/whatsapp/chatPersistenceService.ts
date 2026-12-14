@@ -13,7 +13,7 @@ export interface PaginatedResult<T> {
 /**
  * Native OutreachAI WhatsApp Chat Persistence Service.
  * 1:1 port of mf-engine-v2's `wa_chat_persistence` repository + service layer,
- * running directly against OutreachAI's PostgreSQL database with zero external API calls.
+ * running directly against OutreachAI's PostgreSQL database with strict multi-tenant `orgId` isolation.
  */
 class WaChatPersistenceService {
   // ── CHAT OPERATIONS ────────────────────────────────────────────────────────
@@ -29,7 +29,12 @@ class WaChatPersistenceService {
     assigned_to?: string | null
   }) {
     return prisma.wa_chat.upsert({
-      where: { chatId: input.chat_id },
+      where: {
+        orgId_chatId: {
+          orgId: input.org_id,
+          chatId: input.chat_id,
+        },
+      },
       create: {
         orgId: input.org_id,
         chatId: input.chat_id,
@@ -51,10 +56,35 @@ class WaChatPersistenceService {
     })
   }
 
-  async getChat(idOrChatId: string) {
-    const byId = await prisma.wa_chat.findUnique({ where: { id: idOrChatId } })
-    if (byId) return byId
-    return prisma.wa_chat.findUnique({ where: { chatId: idOrChatId } })
+  async getChat(orgId: string, idOrChatId: string) {
+    const byComposite = await prisma.wa_chat
+      .findUnique({
+        where: {
+          orgId_chatId: {
+            orgId,
+            chatId: idOrChatId,
+          },
+        },
+      })
+      .catch(() => null)
+    if (byComposite) {
+      if (byComposite.orgId && byComposite.orgId !== orgId) return null
+      return byComposite
+    }
+
+    const byFirst = await prisma.wa_chat
+      .findFirst({
+        where: {
+          orgId,
+          OR: [{ id: idOrChatId }, { chatId: idOrChatId }],
+        },
+      })
+      .catch(() => null)
+    if (byFirst) {
+      if (byFirst.orgId && byFirst.orgId !== orgId) return null
+      return byFirst
+    }
+    return null
   }
 
   async listChats(
@@ -101,6 +131,7 @@ class WaChatPersistenceService {
   }
 
   async updateChat(
+    orgId: string,
     idOrChatId: string,
     patch: {
       chat_name?: string | null
@@ -111,10 +142,15 @@ class WaChatPersistenceService {
       invite_link?: string | null
     },
   ) {
-    const existing = await this.getChat(idOrChatId)
+    const existing = await this.getChat(orgId, idOrChatId)
     if (!existing) throw new Error('Chat not found')
     return prisma.wa_chat.update({
-      where: { id: existing.id },
+      where: {
+        orgId_chatId: {
+          orgId,
+          chatId: existing.chatId,
+        },
+      },
       data: {
         ...(patch.chat_name !== undefined ? { chatName: patch.chat_name } : {}),
         ...(patch.status !== undefined ? { status: patch.status } : {}),
@@ -126,25 +162,69 @@ class WaChatPersistenceService {
     })
   }
 
-  async archiveChat(idOrChatId: string, isArchived = true) {
-    const existing = await this.getChat(idOrChatId)
+  async archiveChat(orgId: string, idOrChatId: string, isArchived = true) {
+    const existing = await this.getChat(orgId, idOrChatId)
     if (!existing) throw new Error('Chat not found')
     return prisma.wa_chat.update({
-      where: { id: existing.id },
+      where: {
+        orgId_chatId: {
+          orgId,
+          chatId: existing.chatId,
+        },
+      },
       data: { isArchived },
     })
   }
 
-  async muteChat(idOrChatId: string, isMuted = true) {
-    const existing = await this.getChat(idOrChatId)
+  async muteChat(orgId: string, idOrChatId: string, isMuted = true) {
+    const existing = await this.getChat(orgId, idOrChatId)
     if (!existing) throw new Error('Chat not found')
     return prisma.wa_chat.update({
-      where: { id: existing.id },
+      where: {
+        orgId_chatId: {
+          orgId,
+          chatId: existing.chatId,
+        },
+      },
       data: { isMuted },
     })
   }
 
+  async deleteChat(orgId: string, idOrChatId: string) {
+    const existing = await this.getChat(orgId, idOrChatId)
+    if (!existing) throw new Error('Chat not found')
+
+    await Promise.all([
+      prisma.wa_chat_label
+        .deleteMany({ where: { orgId, chatId: existing.chatId } })
+        .catch(() => {}),
+      prisma.wa_message
+        .updateMany({ where: { orgId, chatId: existing.chatId }, data: { isDeleted: true } })
+        .catch(() => {}),
+    ])
+    await prisma.wa_chat.deleteMany({ where: { id: existing.id, orgId } })
+    return { success: true, id: existing.id, chatId: existing.chatId }
+  }
+
   // ── MESSAGE OPERATIONS ─────────────────────────────────────────────────────
+  private async updateScopedMessageRow(
+    msg: { id: string; orgId: string | null; chatId: string },
+    orgId: string,
+    data: Prisma.wa_messageUpdateInput & Prisma.wa_messageUpdateManyMutationInput,
+  ) {
+    if (typeof prisma.wa_message.update === 'function') {
+      return prisma.wa_message.update({
+        where: { id: msg.id },
+        data,
+      })
+    }
+    await prisma.wa_message.updateMany({
+      where: { id: msg.id, orgId },
+      data,
+    })
+    return { ...msg, ...data }
+  }
+
   async createMessage(input: {
     org_id: string
     chat_id: string
@@ -167,6 +247,13 @@ class WaChatPersistenceService {
     const uid = input.unique_id || input.message_id || crypto.randomUUID()
     const mid = input.message_id || uid
     const ts = input.timestamp ? new Date(input.timestamp) : new Date()
+
+    const existingMsg = await prisma.wa_message
+      .findUnique({ where: { uniqueId: uid } })
+      .catch(() => null)
+    if (existingMsg && existingMsg.orgId && existingMsg.orgId !== input.org_id) {
+      throw new Error('Message not found')
+    }
 
     await this.createChat({
       org_id: input.org_id,
@@ -203,15 +290,35 @@ class WaChatPersistenceService {
     })
   }
 
-  async getMessage(idOrUniqueId: string) {
-    const byId = await prisma.wa_message.findUnique({ where: { id: idOrUniqueId } })
-    if (byId) return byId
-    const byUnique = await prisma.wa_message.findUnique({ where: { uniqueId: idOrUniqueId } })
-    if (byUnique) return byUnique
-    return prisma.wa_message.findUnique({ where: { messageId: idOrUniqueId } })
+  async getMessage(orgId: string, idOrUniqueId: string) {
+    const byFirst = await prisma.wa_message
+      .findFirst({
+        where: {
+          orgId,
+          OR: [
+            { id: idOrUniqueId },
+            { uniqueId: idOrUniqueId },
+            { messageId: idOrUniqueId },
+          ],
+        },
+      })
+      .catch(() => null)
+    if (byFirst) {
+      if (byFirst.orgId && byFirst.orgId !== orgId) return null
+      return byFirst
+    }
+
+    const byUnique = await prisma.wa_message
+      .findUnique({ where: { uniqueId: idOrUniqueId } })
+      .catch(() => null)
+    if (byUnique && byUnique.orgId === orgId) {
+      return byUnique
+    }
+    return null
   }
 
   async listChatMessages(
+    orgId: string,
     chatId: string,
     filters?: {
       page?: number
@@ -220,11 +327,18 @@ class WaChatPersistenceService {
       from_me?: boolean
     },
   ) {
+    const chat = await this.getChat(orgId, chatId)
+    if (!chat) throw new Error('Chat not found')
+
     const page = Math.max(1, Number(filters?.page || 1))
     const limit = Math.min(200, Math.max(1, Number(filters?.limit || 50)))
     const skip = (page - 1) * limit
 
-    const where: Prisma.wa_messageWhereInput = { chatId }
+    const where: Prisma.wa_messageWhereInput = {
+      orgId,
+      chatId: chat.chatId,
+      isDeleted: false,
+    }
     if (filters?.message_type) where.messageType = filters.message_type
     if (filters?.from_me !== undefined) where.fromMe = filters.from_me
 
@@ -247,13 +361,10 @@ class WaChatPersistenceService {
     }
   }
 
-  async updateMessageAck(idOrUniqueId: string, ack: number) {
-    const msg = await this.getMessage(idOrUniqueId)
+  async updateMessageAck(orgId: string, idOrUniqueId: string, ack: number) {
+    const msg = await this.getMessage(orgId, idOrUniqueId)
     if (!msg) throw new Error('Message not found')
-    const updated = await prisma.wa_message.update({
-      where: { id: msg.id },
-      data: { ack },
-    })
+    const updated = await this.updateScopedMessageRow(msg, orgId, { ack })
 
     if (ack >= 3 && msg.orgId) {
       prisma.wa_org
@@ -262,9 +373,9 @@ class WaChatPersistenceService {
           if (!org?.userId) return
           return import('@/lib/workflowEngine').then(({ runWorkflowsForEvent }) =>
             runWorkflowsForEvent('whatsapp.message_read', org.userId!, {
-              messageId: updated.id,
-              chatId: updated.chatId,
-              phone: updated.chatId.replace(/@.+$/, ''),
+              messageId: msg.id,
+              chatId: msg.chatId,
+              phone: msg.chatId.replace(/@.+$/, ''),
             }),
           )
         })
@@ -274,24 +385,26 @@ class WaChatPersistenceService {
     return updated
   }
 
-  async deleteMessage(idOrUniqueId: string) {
-    const msg = await this.getMessage(idOrUniqueId)
+  async ackMessage(orgId: string, idOrUniqueId: string, ack: number) {
+    return this.updateMessageAck(orgId, idOrUniqueId, ack)
+  }
+
+  async deleteMessage(orgId: string, idOrUniqueId: string) {
+    const msg = await this.getMessage(orgId, idOrUniqueId)
     if (!msg) throw new Error('Message not found')
-    return prisma.wa_message.update({
-      where: { id: msg.id },
-      data: { isDeleted: true },
-    })
+    return this.updateScopedMessageRow(msg, orgId, { isDeleted: true })
   }
 
   // ── DELIVERY RECEIPTS ──────────────────────────────────────────────────────
   async upsertDelivery(
+    orgId: string,
     idOrUniqueId: string,
     recipientPhone: string,
     status: string,
     deliveredAt?: string | Date | null,
     readAt?: string | Date | null,
   ) {
-    const msg = await this.getMessage(idOrUniqueId)
+    const msg = await this.getMessage(orgId, idOrUniqueId)
     if (!msg) throw new Error('Message not found')
     return prisma.wa_message_delivery.upsert({
       where: {
@@ -317,20 +430,17 @@ class WaChatPersistenceService {
     })
   }
 
-  async getDeliveryInfo(idOrUniqueId: string) {
-    const msg = await this.getMessage(idOrUniqueId)
-    if (!msg) return []
+  async getDeliveryInfo(orgId: string, idOrUniqueId: string) {
+    const msg = await this.getMessage(orgId, idOrUniqueId)
+    if (!msg) throw new Error('Message not found')
     return prisma.wa_message_delivery.findMany({ where: { messageId: msg.id } })
   }
 
   // ── REACTIONS ──────────────────────────────────────────────────────────────
-  async addReaction(idOrUniqueId: string, reactedByPhone: string, emoji: string) {
-    const msg = await this.getMessage(idOrUniqueId)
+  async addReaction(orgId: string, idOrUniqueId: string, reactedByPhone: string, emoji: string) {
+    const msg = await this.getMessage(orgId, idOrUniqueId)
     if (!msg) throw new Error('Message not found')
-    await prisma.wa_message.update({
-      where: { id: msg.id },
-      data: { hasReaction: true },
-    })
+    await this.updateScopedMessageRow(msg, orgId, { hasReaction: true })
     return prisma.wa_message_reaction.upsert({
       where: {
         messageId_reactedByPhone_emoji: {
@@ -348,9 +458,9 @@ class WaChatPersistenceService {
     })
   }
 
-  async removeReaction(idOrUniqueId: string, reactedByPhone: string, emoji: string) {
-    const msg = await this.getMessage(idOrUniqueId)
-    if (!msg) return null
+  async removeReaction(orgId: string, idOrUniqueId: string, reactedByPhone: string, emoji: string) {
+    const msg = await this.getMessage(orgId, idOrUniqueId)
+    if (!msg) throw new Error('Message not found')
     return prisma.wa_message_reaction
       .delete({
         where: {
@@ -364,9 +474,9 @@ class WaChatPersistenceService {
       .catch(() => null)
   }
 
-  async getReactions(idOrUniqueId: string) {
-    const msg = await this.getMessage(idOrUniqueId)
-    if (!msg) return { reactions: [], summary: {} as Record<string, number> }
+  async getReactions(orgId: string, idOrUniqueId: string) {
+    const msg = await this.getMessage(orgId, idOrUniqueId)
+    if (!msg) throw new Error('Message not found')
     const reactions = await prisma.wa_message_reaction.findMany({ where: { messageId: msg.id } })
     const summary: Record<string, number> = {}
     for (const r of reactions) {
@@ -377,6 +487,7 @@ class WaChatPersistenceService {
 
   // ── ATTACHMENTS ────────────────────────────────────────────────────────────
   async addAttachment(
+    orgId: string,
     idOrUniqueId: string,
     input: {
       filename?: string | null
@@ -391,7 +502,7 @@ class WaChatPersistenceService {
       local_path?: string | null
     },
   ) {
-    const msg = await this.getMessage(idOrUniqueId)
+    const msg = await this.getMessage(orgId, idOrUniqueId)
     if (!msg) throw new Error('Message not found')
     return prisma.wa_message_attachment.create({
       data: {
@@ -410,14 +521,15 @@ class WaChatPersistenceService {
     })
   }
 
-  async getAttachments(idOrUniqueId: string) {
-    const msg = await this.getMessage(idOrUniqueId)
-    if (!msg) return []
+  async getAttachments(orgId: string, idOrUniqueId: string) {
+    const msg = await this.getMessage(orgId, idOrUniqueId)
+    if (!msg) throw new Error('Message not found')
     return prisma.wa_message_attachment.findMany({ where: { messageId: msg.id } })
   }
 
   // ── FLAGS ──────────────────────────────────────────────────────────────────
   async flagMessage(
+    orgId: string,
     idOrUniqueId: string,
     input: {
       flag_type: string
@@ -426,7 +538,7 @@ class WaChatPersistenceService {
       notes?: string | null
     },
   ) {
-    const msg = await this.getMessage(idOrUniqueId)
+    const msg = await this.getMessage(orgId, idOrUniqueId)
     if (!msg) throw new Error('Message not found')
     const flag = await prisma.wa_message_flag.create({
       data: {
@@ -439,20 +551,37 @@ class WaChatPersistenceService {
     })
     await prisma.wa_chat
       .update({
-        where: { chatId: msg.chatId },
+        where: {
+          orgId_chatId: {
+            orgId,
+            chatId: msg.chatId,
+          },
+        },
         data: { flagCount: { increment: 1 } },
       })
       .catch(() => {})
     return flag
   }
 
-  async getFlags(idOrUniqueId: string) {
-    const msg = await this.getMessage(idOrUniqueId)
-    if (!msg) return []
+  async getFlags(orgId: string, idOrUniqueId: string) {
+    const msg = await this.getMessage(orgId, idOrUniqueId)
+    if (!msg) throw new Error('Message not found')
     return prisma.wa_message_flag.findMany({ where: { messageId: msg.id } })
   }
 
-  async resolveFlag(flagId: string, resolvedBy?: string | null) {
+  async resolveFlag(orgId: string, flagId: string, resolvedBy?: string | null) {
+    const matching = await prisma.wa_message_flag.findMany({
+      where: {
+        id: flagId,
+        message: { orgId },
+      },
+      include: { message: true },
+      take: 1,
+    })
+    const existing = matching[0]
+    if (!existing || (existing.message?.orgId && existing.message.orgId !== orgId)) {
+      throw new Error('Flag not found')
+    }
     return prisma.wa_message_flag.update({
       where: { id: flagId },
       data: {
@@ -513,10 +642,11 @@ class WaChatPersistenceService {
       return res.count
     })
 
-    return { count: created }
+    return { count: typeof created === 'number' ? created : items.length }
   }
 
   async bulkUpdateDelivery(
+    orgId: string,
     updates: Array<{
       message_id: string
       recipient_phone: string
@@ -525,18 +655,42 @@ class WaChatPersistenceService {
       read_at?: string | Date | null
     }>,
   ) {
-    const count = await prisma.$transaction(async (tx) => {
-      let updated = 0
-      for (const u of updates.slice(0, 1000)) {
-        await tx.wa_message_delivery.upsert({
+    const sliced = updates.slice(0, 1000)
+    const candidateIds = Array.from(new Set(sliced.map((u) => u.message_id)))
+    const ownedMessages = await prisma.wa_message.findMany({
+      where: {
+        orgId,
+        OR: [
+          { id: { in: candidateIds } },
+          { uniqueId: { in: candidateIds } },
+          { messageId: { in: candidateIds } },
+        ],
+      },
+      select: { id: true, uniqueId: true, messageId: true, orgId: true },
+    })
+
+    const idLookup = new Map<string, string>()
+    for (const m of ownedMessages) {
+      if (m.orgId && m.orgId !== orgId) continue
+      idLookup.set(m.id, m.id)
+      idLookup.set(m.uniqueId, m.id)
+      idLookup.set(m.messageId, m.id)
+    }
+
+    const ops: Array<ReturnType<typeof prisma.wa_message_delivery.upsert>> = []
+    for (const u of sliced) {
+      const resolvedMsgId = idLookup.get(u.message_id)
+      if (!resolvedMsgId) continue
+      ops.push(
+        prisma.wa_message_delivery.upsert({
           where: {
             messageId_recipientPhone: {
-              messageId: u.message_id,
+              messageId: resolvedMsgId,
               recipientPhone: u.recipient_phone,
             },
           },
           create: {
-            messageId: u.message_id,
+            messageId: resolvedMsgId,
             recipientPhone: u.recipient_phone,
             status: u.status,
             deliveredAt: u.delivered_at ? new Date(u.delivered_at) : null,
@@ -551,19 +705,21 @@ class WaChatPersistenceService {
               ? { readAt: u.read_at ? new Date(u.read_at) : null }
               : {}),
           },
-        })
-        updated++
-      }
-      return updated
-    })
+        }),
+      )
+    }
 
-    return { count }
+    if (ops.length > 0) {
+      await prisma.$transaction(ops)
+    }
+
+    return { count: ops.length }
   }
 
   // ── CHAT MEMBERS ───────────────────────────────────────────────────────────
-  async getChatMembers(idOrChatId: string) {
-    const chat = await this.getChat(idOrChatId)
-    if (!chat) return []
+  async getChatMembers(orgId: string, idOrChatId: string) {
+    const chat = await this.getChat(orgId, idOrChatId)
+    if (!chat) throw new Error('Chat not found')
     return prisma.wa_chat_member.findMany({
       where: { chatId: chat.id },
       orderBy: [{ isAdmin: 'desc' }, { joinedAt: 'asc' }],
@@ -571,6 +727,7 @@ class WaChatPersistenceService {
   }
 
   async upsertChatMember(
+    orgId: string,
     idOrChatId: string,
     input: {
       contact_id: string
@@ -580,7 +737,7 @@ class WaChatPersistenceService {
       is_super_admin?: boolean
     },
   ) {
-    const chat = await this.getChat(idOrChatId)
+    const chat = await this.getChat(orgId, idOrChatId)
     if (!chat) throw new Error('Chat not found')
     return prisma.wa_chat_member.upsert({
       where: {
@@ -607,9 +764,9 @@ class WaChatPersistenceService {
     })
   }
 
-  async removeChatMember(idOrChatId: string, contactId: string) {
-    const chat = await this.getChat(idOrChatId)
-    if (!chat) return { ok: false }
+  async removeChatMember(orgId: string, idOrChatId: string, contactId: string) {
+    const chat = await this.getChat(orgId, idOrChatId)
+    if (!chat) throw new Error('Chat not found')
     await prisma.wa_chat_member.updateMany({
       where: { chatId: chat.id, contactId },
       data: { leftAt: new Date() },
@@ -618,13 +775,27 @@ class WaChatPersistenceService {
   }
 
   // ── CHAT METADATA & RAW PAYLOADS ───────────────────────────────────────────
-  async getChatMetadata(idOrChatId: string) {
-    const chat = await this.getChat(idOrChatId)
-    if (!chat) return null
-    return prisma.wa_chat_metadata.findUnique({ where: { chatId: chat.chatId } })
+  async getChatMetadata(orgId: string, idOrChatId: string) {
+    const chat = await this.getChat(orgId, idOrChatId)
+    if (!chat) throw new Error('Chat not found')
+    const meta = await prisma.wa_chat_metadata.findUnique({
+      where: {
+        orgId_chatId: {
+          orgId,
+          chatId: chat.chatId,
+        },
+      },
+    })
+    if (meta && meta.orgId && meta.orgId !== orgId) return null
+    return meta
+  }
+
+  async getMetadata(orgId: string, idOrChatId: string) {
+    return this.getChatMetadata(orgId, idOrChatId)
   }
 
   async upsertChatMetadata(
+    orgId: string,
     idOrChatId: string,
     data: {
       custom_properties?: Prisma.InputJsonValue
@@ -636,11 +807,17 @@ class WaChatPersistenceService {
       ai_metadata?: Prisma.InputJsonValue
     },
   ) {
-    const chat = await this.getChat(idOrChatId)
+    const chat = await this.getChat(orgId, idOrChatId)
     if (!chat) throw new Error('Chat not found')
     return prisma.wa_chat_metadata.upsert({
-      where: { chatId: chat.chatId },
+      where: {
+        orgId_chatId: {
+          orgId,
+          chatId: chat.chatId,
+        },
+      },
       create: {
+        orgId,
         chatId: chat.chatId,
         customProperties: data.custom_properties ?? Prisma.JsonNull,
         hubspotMetadata: data.hubspot_metadata ?? Prisma.JsonNull,
@@ -662,14 +839,26 @@ class WaChatPersistenceService {
     })
   }
 
-  async getMessagePayload(idOrUniqueId: string) {
-    const msg = await this.getMessage(idOrUniqueId)
-    if (!msg) return null
+  async upsertMetadata(
+    orgId: string,
+    idOrChatId: string,
+    data: Parameters<WaChatPersistenceService['upsertChatMetadata']>[2],
+  ) {
+    return this.upsertChatMetadata(orgId, idOrChatId, data)
+  }
+
+  async getMessagePayload(orgId: string, idOrUniqueId: string) {
+    const msg = await this.getMessage(orgId, idOrUniqueId)
+    if (!msg) throw new Error('Message not found')
     return prisma.wa_message_payload.findUnique({ where: { messageId: msg.id } })
   }
 
-  async upsertMessagePayload(idOrUniqueId: string, rawPayload: Prisma.InputJsonValue) {
-    const msg = await this.getMessage(idOrUniqueId)
+  async getPayload(orgId: string, idOrUniqueId: string) {
+    return this.getMessagePayload(orgId, idOrUniqueId)
+  }
+
+  async upsertMessagePayload(orgId: string, idOrUniqueId: string, rawPayload: Prisma.InputJsonValue) {
+    const msg = await this.getMessage(orgId, idOrUniqueId)
     if (!msg) throw new Error('Message not found')
     return prisma.wa_message_payload.upsert({
       where: { messageId: msg.id },
@@ -678,14 +867,18 @@ class WaChatPersistenceService {
     })
   }
 
-  async getChatPayload(idOrChatId: string) {
-    const chat = await this.getChat(idOrChatId)
-    if (!chat) return null
+  async upsertPayload(orgId: string, idOrUniqueId: string, rawPayload: Prisma.InputJsonValue) {
+    return this.upsertMessagePayload(orgId, idOrUniqueId, rawPayload)
+  }
+
+  async getChatPayload(orgId: string, idOrChatId: string) {
+    const chat = await this.getChat(orgId, idOrChatId)
+    if (!chat) throw new Error('Chat not found')
     return prisma.wa_chat_payload.findUnique({ where: { chatId: chat.id } })
   }
 
-  async upsertChatPayload(idOrChatId: string, rawPayload: Prisma.InputJsonValue) {
-    const chat = await this.getChat(idOrChatId)
+  async upsertChatPayload(orgId: string, idOrChatId: string, rawPayload: Prisma.InputJsonValue) {
+    const chat = await this.getChat(orgId, idOrChatId)
     if (!chat) throw new Error('Chat not found')
     return prisma.wa_chat_payload.upsert({
       where: { chatId: chat.id },

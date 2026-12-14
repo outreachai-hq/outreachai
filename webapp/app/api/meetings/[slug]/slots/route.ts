@@ -6,6 +6,8 @@ import {
   formatSlotLabel,
 } from '@/lib/meetingSlots'
 
+const DEMO_SLUGS = new Set(['booked-demo', 'demo'])
+
 // Public — no auth required.
 // GET /api/meetings/[slug]/slots?date=YYYY-MM-DD
 // Returns available slots for a date, interpreted in the page's own timezone
@@ -21,7 +23,14 @@ export async function GET(
     return NextResponse.json({ error: 'date query param required (YYYY-MM-DD)' }, { status: 400 })
   }
 
-  const page = await prisma.meetingPage.findUnique({ where: { slug } })
+  let page = await prisma.meetingPage.findUnique({ where: { slug } })
+  if ((!page || !page.active) && DEMO_SLUGS.has(slug)) {
+    const { ensureDemoUserProvisioned } = await import('@/lib/judgeSandbox')
+    const demoUser = await ensureDemoUserProvisioned().catch(() => null)
+    if (demoUser) {
+      page = await prisma.meetingPage.findUnique({ where: { userId: demoUser.id } })
+    }
+  }
   if (!page || !page.active) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }

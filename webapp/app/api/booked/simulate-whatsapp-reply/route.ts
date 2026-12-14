@@ -50,8 +50,18 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'AgentRun not found' }, { status: 404 })
   }
 
-  const digits =
-    normalizeWhatsAppDigits(body.phone || run.lead.phone) || '919876543210'
+  const rawBodyPhone = typeof body.phone === 'string' ? body.phone.trim() : ''
+  const bodyDigits = rawBodyPhone ? normalizeWhatsAppDigits(rawBodyPhone) : null
+  const leadDigits = normalizeWhatsAppDigits(run.lead.phone)
+  const digits = bodyDigits || leadDigits || '919876543210'
+
+  const phoneMatchesLead =
+    !rawBodyPhone ||
+    Boolean(
+      bodyDigits &&
+        leadDigits &&
+        (bodyDigits === leadDigits || bodyDigits.slice(-10) === leadDigits.slice(-10)),
+    )
 
   // Ensure lead has phone persisted + run is active in waiting_reply if needed so simulation works seamlessly
   if (!run.lead.phone) {
@@ -99,6 +109,12 @@ export async function POST(req: NextRequest) {
     replyText = 'Yes, sounds very interesting! Send over your calendar link for Tuesday.'
   }
 
+  const resolvedSenderName = phoneMatchesLead
+    ? `${run.lead.firstName} ${run.lead.lastName ?? ''}`.trim()
+    : typeof body.senderName === 'string' && body.senderName.trim()
+      ? body.senderName.trim()
+      : null
+
   const msgId = `sim_in_${Date.now()}`
   await persistWaMessageRecord({
     unique_id: msgId,
@@ -107,7 +123,7 @@ export async function POST(req: NextRequest) {
     org_id: org.id,
     org_phone: 'inbound',
     sender_phone: `${digits}@s.whatsapp.net`,
-    sender_name: `${run.lead.firstName} ${run.lead.lastName ?? ''}`.trim(),
+    sender_name: resolvedSenderName,
     body: replyText,
     message_type: inboundMediaUrl ? 'ptt' : 'chat',
     duration: null,

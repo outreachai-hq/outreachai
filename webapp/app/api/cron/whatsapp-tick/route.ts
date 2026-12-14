@@ -1,3 +1,4 @@
+import crypto from 'crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { cleanEnvSecret } from '@/lib/cleanEnvSecret'
@@ -7,9 +8,15 @@ export const dynamic = 'force-dynamic'
 
 async function handleCron(req: NextRequest) {
   const cronSecret = cleanEnvSecret(process.env.CRON_SECRET)
+  if (!cronSecret && process.env.NODE_ENV === 'production') {
+    return NextResponse.json({ error: 'CRON_SECRET is not configured' }, { status: 503 })
+  }
+
   if (cronSecret) {
-    const authHeader = req.headers.get('authorization')
-    if (authHeader !== `Bearer ${cronSecret}`) {
+    const authHeader = req.headers.get('authorization') ?? ''
+    const expected = Buffer.from(`Bearer ${cronSecret}`, 'utf8')
+    const provided = Buffer.from(authHeader, 'utf8')
+    if (expected.length !== provided.length || !crypto.timingSafeEqual(expected, provided)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
   }
@@ -18,23 +25,31 @@ async function handleCron(req: NextRequest) {
 
   // 1. Execute due scheduled WhatsApp messages
   const dueScheduled = await prisma.wa_scheduled_message.findMany({
-    where: { status: 'pending', scheduledAt: { lte: now } },
+    where: {
+      status: { in: ['pending', 'awaiting_phone'] },
+      scheduledAt: { lte: now },
+    },
     take: 25,
     orderBy: { scheduledAt: 'asc' },
   })
 
   let scheduledSent = 0
+  let scheduledDeferred = 0
   let scheduledFailed = 0
   for (const s of dueScheduled) {
     try {
-      await executeWaScheduledJob({
+      const outcome = await executeWaScheduledJob({
         id: s.id,
         orgId: s.orgId,
         chatId: s.chatId,
         orgPhone: s.orgPhone,
         message: s.message,
       })
-      scheduledSent++
+      if (outcome?.status === 'sent') {
+        scheduledSent++
+      } else {
+        scheduledDeferred++
+      }
     } catch {
       scheduledFailed++
     }
@@ -68,13 +83,15 @@ async function handleCron(req: NextRequest) {
       })
       webhooksDelivered++
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Retry failed'
+      const isBlockedUrl = /invalid outbound url/i.test(errMsg)
       const nextAttempts = r.attempts + 1
       await prisma.wa_webhook_retry.update({
         where: { id: r.id },
         data: {
           attempts: nextAttempts,
-          status: nextAttempts >= 5 ? 'dead' : 'pending',
-          lastError: err instanceof Error ? err.message : 'Retry failed',
+          status: isBlockedUrl || nextAttempts >= 5 ? 'dead' : 'pending',
+          lastError: errMsg,
           nextRetry: new Date(Date.now() + Math.pow(2, nextAttempts) * 30_000),
         },
       })
@@ -93,6 +110,7 @@ async function handleCron(req: NextRequest) {
     ok: true,
     scheduledProcessed: dueScheduled.length,
     scheduledSent,
+    scheduledDeferred,
     scheduledFailed,
     webhookRetriesProcessed: dueRetries.length,
     webhooksDelivered,

@@ -27,10 +27,12 @@ import { prisma } from '@/lib/prisma'
 import { ensureWhatsAppWorkersStarted, executeWaWebhookJob } from '@/lib/queues/whatsapp.worker'
 import {
   acquirePhoneSocketLease,
+  reclaimStaleWorkerCommands,
   sessionService,
   waBroadcastService,
   WORKER_HEARTBEAT_INTERVAL_MS,
   WORKER_LEASE_TTL_MS,
+  WORKER_STALE_COMMAND_MS,
 } from '@/lib/whatsapp'
 
 let processedCommands = 0
@@ -40,6 +42,20 @@ const startedAt = new Date()
 async function pulseHeartbeat() {
   const now = new Date()
   const leaseExpiresAt = new Date(now.getTime() + WORKER_LEASE_TTL_MS)
+
+  // Renew per-phone single-leader socket leases first and evict any displaced socket
+  const currentPhones = sessionService.getAllPhones()
+  for (const p of currentPhones) {
+    const renewed = await acquirePhoneSocketLease(
+      p.phone_id,
+      workerId,
+      WORKER_LEASE_TTL_MS,
+    ).catch(() => false)
+    if (!renewed) {
+      sessionService.evictDisplacedSession(p.phone_id)
+    }
+  }
+
   const allPhones = sessionService.getAllPhones()
   const connectedCount = allPhones.filter((p) => p.is_ready).length
 
@@ -69,11 +85,6 @@ async function pulseHeartbeat() {
     .catch((err) => {
       console.error('[wa-worker] heartbeat error:', err instanceof Error ? err.message : err)
     })
-
-  // Renew per-phone single-leader socket leases for active sessions
-  for (const p of allPhones) {
-    await acquirePhoneSocketLease(p.phone_id, workerId, WORKER_LEASE_TTL_MS).catch(() => {})
-  }
 }
 
 async function executeSingleCommand(row: {
@@ -142,6 +153,7 @@ async function executeSingleCommand(row: {
         typeof payload.caption === 'string' ? payload.caption : undefined,
         typeof payload.filename === 'string' ? payload.filename : undefined,
         row.orgId,
+        typeof payload.durationSec === 'number' ? payload.durationSec : null,
       )
       return res
     }
@@ -155,6 +167,9 @@ async function drainPendingCommands() {
   if (drainingCommands || shuttingDown) return
   drainingCommands = true
   try {
+    // Reclaim any stale commands stuck in `processing` > 60s from crashed worker instances
+    await reclaimStaleWorkerCommands(WORKER_STALE_COMMAND_MS)
+
     const pending = await prisma.wa_worker_command.findMany({
       where: { status: 'pending' },
       orderBy: { createdAt: 'asc' },
@@ -225,13 +240,15 @@ async function retryDueWebhooks() {
         data: { status: 'delivered', lastError: null },
       })
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Retry failed'
+      const isBlockedUrl = /invalid outbound url/i.test(errMsg)
       const nextAttempts = r.attempts + 1
       await prisma.wa_webhook_retry.update({
         where: { id: r.id },
         data: {
           attempts: nextAttempts,
-          status: nextAttempts >= 5 ? 'dead' : 'pending',
-          lastError: err instanceof Error ? err.message : 'Retry failed',
+          status: isBlockedUrl || nextAttempts >= 5 ? 'dead' : 'pending',
+          lastError: errMsg,
           nextRetry: new Date(Date.now() + Math.pow(2, nextAttempts) * 30_000),
         },
       })
@@ -305,13 +322,13 @@ async function main() {
     void runScheduledAndBroadcastSweep()
   }, 15_000)
 
-  // Clean up old completed commands > 24h periodically
+  // Clean up old completed/failed/cancelled commands > 24h periodically
   const gcTimer = setInterval(() => {
     const cutoff = new Date(Date.now() - 24 * 3600_000)
     void prisma.wa_worker_command
       .deleteMany({
         where: {
-          status: { in: ['completed', 'failed'] },
+          status: { in: ['completed', 'failed', 'cancelled'] },
           createdAt: { lt: cutoff },
         },
       })

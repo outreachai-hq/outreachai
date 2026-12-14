@@ -67,14 +67,6 @@ export async function loadPostgresAuthState(phoneId: string): Promise<{
     })
   }
 
-  const readKey = async <T>(keyName: string): Promise<T | null> => {
-    const row = await prisma.wa_auth_state
-      .findUnique({ where: { phoneId_keyName: { phoneId, keyName } } })
-      .catch(() => null)
-    if (!row) return null
-    return decodePayload<T>(row.payload)
-  }
-
   const state: AuthenticationState = {
     creds,
     keys: {
@@ -106,15 +98,34 @@ export async function loadPostgresAuthState(phoneId: string): Promise<{
         return result
       },
       set: async (data: SignalDataSet) => {
-        const tasks: Promise<unknown>[] = []
+        const ops: Array<
+          | ReturnType<typeof prisma.wa_auth_state.upsert>
+          | ReturnType<typeof prisma.wa_auth_state.deleteMany>
+        > = []
+
         for (const category of Object.keys(data) as Array<keyof SignalDataSet>) {
           const entries = data[category]
           if (!entries) continue
           for (const [id, value] of Object.entries(entries)) {
-            tasks.push(writeKey(`${category}-${id}`, value))
+            const keyName = `${category}-${id}`
+            if (value === null || value === undefined) {
+              ops.push(prisma.wa_auth_state.deleteMany({ where: { phoneId, keyName } }))
+            } else {
+              const payload = encodePayload(value)
+              ops.push(
+                prisma.wa_auth_state.upsert({
+                  where: { phoneId_keyName: { phoneId, keyName } },
+                  create: { phoneId, keyName, payload },
+                  update: { payload },
+                }),
+              )
+            }
           }
         }
-        await Promise.all(tasks)
+
+        if (ops.length > 0) {
+          await prisma.$transaction(ops)
+        }
       },
     },
   }

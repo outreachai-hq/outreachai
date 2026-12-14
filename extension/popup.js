@@ -2,13 +2,23 @@ const API_BASE = 'https://outreachai.in'
 
 function el(id) { return document.getElementById(id) }
 
+function bindDashboardLinks(rawBaseUrl) {
+  const baseUrl = (rawBaseUrl || API_BASE).replace(/\/$/, '')
+  if (el('open-dashboard-link')) {
+    el('open-dashboard-link').href = `${baseUrl}/leads/linkedin-finder`
+  }
+  if (el('open-wa-hub-link')) {
+    el('open-wa-hub-link').href = `${baseUrl}/whatsapp`
+  }
+}
+
 document.addEventListener('DOMContentLoaded', () => {
+  let activeProspect = { leadName: '', company: '' }
+
   chrome.storage.local.get(['aiProvider', 'aiApiKey', 'dashToken', 'dashEmail', 'dashPlan', 'dashUrl'], (res) => {
     if (res.aiProvider && el('ai-provider')) el('ai-provider').value = res.aiProvider
     if (res.aiApiKey && el('ai-key')) el('ai-key').value = res.aiApiKey
-    if (res.dashUrl && el('open-dashboard-link')) {
-      el('open-dashboard-link').href = `${res.dashUrl.replace(/\/$/, '')}/leads/linkedin-finder`
-    }
+    bindDashboardLinks(res.dashUrl)
 
     if (res.dashToken) {
       showConnected(res.dashEmail, res.dashPlan)
@@ -17,9 +27,7 @@ document.addEventListener('DOMContentLoaded', () => {
       chrome.runtime.sendMessage({ type: 'AUTO_CONNECT_CHECK' }, (autoRes) => {
         if (autoRes?.connected) {
           chrome.storage.local.get(['dashEmail', 'dashPlan', 'dashUrl'], (fresh) => {
-            if (fresh.dashUrl && el('open-dashboard-link')) {
-              el('open-dashboard-link').href = `${fresh.dashUrl.replace(/\/$/, '')}/leads/linkedin-finder`
-            }
+            bindDashboardLinks(fresh.dashUrl)
             showConnected(fresh.dashEmail, fresh.dashPlan)
           })
         } else {
@@ -31,9 +39,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== 'local') return
+    if (changes.dashUrl) {
+      bindDashboardLinks(changes.dashUrl.newValue)
+    }
     if (changes.dashToken) {
       if (changes.dashToken.newValue) {
-        chrome.storage.local.get(['dashEmail', 'dashPlan'], (res) => showConnected(res.dashEmail, res.dashPlan))
+        chrome.storage.local.get(['dashEmail', 'dashPlan', 'dashUrl'], (res) => {
+          bindDashboardLinks(res.dashUrl)
+          showConnected(res.dashEmail, res.dashPlan)
+        })
       } else {
         showLogin()
       }
@@ -128,13 +142,17 @@ document.addEventListener('DOMContentLoaded', () => {
     chrome.runtime.sendMessage({ type: 'STOP_LINKEDIN_AUTOPILOT' })
   })
 
-  // Auto-populate LinkedIn prospect name/phone if active tab is on LinkedIn
+  // Auto-populate LinkedIn prospect name/company/phone if active tab is on LinkedIn
   try {
     chrome.tabs?.query?.({ active: true, currentWindow: true }, (tabs) => {
       const tab = tabs?.[0]
       if (!tab?.id || !tab.url?.includes('linkedin.com')) return
       chrome.tabs.sendMessage(tab.id, { type: 'GET_LINKEDIN_PROSPECT_INFO' }, (info) => {
         if (!info) return
+        activeProspect = {
+          leadName: String(info.fullName || info.firstName || '').trim(),
+          company: String(info.company || '').trim(),
+        }
         if (info.phone && el('wa-phone-input') && !el('wa-phone-input').value) {
           el('wa-phone-input').value = info.phone
         }
@@ -162,6 +180,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     chrome.storage.local.get(['dashToken', 'dashUrl'], async (store) => {
       const base = (store.dashUrl || API_BASE).replace(/\/$/, '')
+      bindDashboardLinks(base)
       if (btn) { btn.disabled = true; btn.textContent = 'Sending…' }
       try {
         const res = await fetch(`${base}/api/extension/whatsapp`, {
@@ -170,7 +189,12 @@ document.addEventListener('DOMContentLoaded', () => {
             'Content-Type': 'application/json',
             ...(store.dashToken ? { Authorization: `Bearer ${store.dashToken}` } : {}),
           },
-          body: JSON.stringify({ toPhone: phone, message }),
+          body: JSON.stringify({
+            toPhone: phone,
+            message,
+            ...(activeProspect.leadName ? { leadName: activeProspect.leadName } : {}),
+            ...(activeProspect.company ? { company: activeProspect.company } : {}),
+          }),
         })
         const json = await res.json().catch(() => ({}))
         const payload = json?.data
@@ -187,15 +211,26 @@ document.addEventListener('DOMContentLoaded', () => {
             statusEl.style.display = 'block'
           }
         } else {
-          const digits = phone.replace(/\D/g, '')
-          if (digits.length >= 7) {
-            chrome.tabs?.create?.({ url: `https://wa.me/${digits}?text=${encodeURIComponent(message)}` })
+          const apiErr = json?.error || `Failed to send WhatsApp (HTTP ${res.status})`
+          if (statusEl) {
+            statusEl.textContent = `⚠️ ${apiErr}`
+            statusEl.style.color = '#dc2626'
+            statusEl.style.display = 'block'
           }
         }
-      } catch {
+      } catch (err) {
         const digits = phone.replace(/\D/g, '')
-        if (digits.length >= 7) {
+        if (digits.length >= 7 && digits.length <= 15) {
           chrome.tabs?.create?.({ url: `https://wa.me/${digits}?text=${encodeURIComponent(message)}` })
+          if (statusEl) {
+            statusEl.textContent = '⚠️ Dashboard unreachable — opened directly in WhatsApp.'
+            statusEl.style.color = '#d97706'
+            statusEl.style.display = 'block'
+          }
+        } else if (statusEl) {
+          statusEl.textContent = `⚠️ ${err?.message || 'Could not reach OutreachAI dashboard'}`
+          statusEl.style.color = '#dc2626'
+          statusEl.style.display = 'block'
         }
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = '💬 Send WhatsApp & Log Inbox' }

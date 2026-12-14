@@ -3,6 +3,9 @@ import type { NextRequest } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { encrypt, safeDecrypt } from '@/lib/encryption'
 import { generateText } from '@/lib/ai'
+import { assertSafeOutboundUrl, UnsafeOutboundUrlError } from './urlSafety'
+
+export { assertSafeOutboundUrl, UnsafeOutboundUrlError }
 
 export interface EnrichedWaMessage {
   unique_id: string
@@ -27,6 +30,53 @@ export interface EnrichedWaMessage {
     delivered: Record<string, string>
     read: Record<string, string>
   }
+}
+
+const FAQ_STOPWORDS = new Set([
+  'a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'can', 'could', 'do', 'does',
+  'for', 'from', 'get', 'got', 'has', 'have', 'he', 'hello', 'hey', 'hi', 'how',
+  'i', 'if', 'in', 'into', 'is', 'it', 'its', 'me', 'my', 'no', 'not', 'of', 'on',
+  'or', 'our', 'please', 'should', 'so', 'some', 'tell', 'that', 'the', 'their',
+  'them', 'there', 'these', 'they', 'this', 'to', 'up', 'us', 'was', 'we', 'what',
+  'when', 'where', 'which', 'who', 'why', 'will', 'with', 'would', 'you', 'your',
+  'wa', 'qa',
+])
+
+function stemFaqToken(word: string): string {
+  if (word.length > 5 && word.endsWith('ies')) return `${word.slice(0, -3)}y`
+  if (word.length > 5 && word.endsWith('ing')) return word.slice(0, -3)
+  if (word.length > 4 && word.endsWith('ed')) return word.slice(0, -2)
+  if (word.length > 4 && word.endsWith('s') && !word.endsWith('ss')) return word.slice(0, -1)
+  return word
+}
+
+function tokenizeFaqText(text: string): string[] {
+  const withoutBracketTags = text.replace(/\[[^\]]*\]/g, ' ').toLowerCase()
+  const raw = withoutBracketTags.match(/[a-z0-9]{2,}/g) || []
+  const filtered = raw.filter((t) => !FAQ_STOPWORDS.has(t))
+  const source = filtered.length > 0 ? filtered : raw
+  return Array.from(new Set(source.map(stemFaqToken)))
+}
+
+function formatScheduledWaMeUrl(
+  chatId: string,
+  message: string,
+  media?: { mediaUrl?: string | null; mediaType?: string | null; mediaFilename?: string | null },
+): string {
+  const digits = chatId.replace(/@.+$/, '').replace(/\D/g, '')
+  if (digits.length < 7 || digits.length > 15) return ''
+  let fullText = message || ''
+  if (media?.mediaUrl) {
+    const label =
+      media.mediaType === 'ptt'
+        ? '🎙️ Voice Note'
+        : media.mediaType === 'image'
+          ? '🖼️ Image'
+          : '📄 Attachment'
+    const suffix = `${label}${media.mediaFilename ? ` (${media.mediaFilename})` : ''}: ${media.mediaUrl}`
+    fullText = fullText.trim() ? `${fullText.trim()}\n\n${suffix}` : suffix
+  }
+  return `https://wa.me/${digits}?text=${encodeURIComponent(fullText)}`
 }
 
 /**
@@ -108,23 +158,45 @@ export async function ensureUserWaOrg(userId: string) {
 }
 
 /**
- * Resolves the active `wa_org` from either:
- * 1. `Authorization: Bearer <waApiKey>` (or `?token=` for SSE), OR
- * 2. The authenticated NextAuth `auth()` user session.
+ * Resolves the active `wa_org` from:
+ * 1. `Authorization: Bearer <waApiKey>` OR `x-api-key: <waApiKey>` (or `?token=` for SSE), OR
+ * 2. The authenticated NextAuth `auth()` user session ONLY when no explicit API key header/token was supplied.
+ *
+ * CRITICAL: If `Authorization` or `x-api-key` header is explicitly present and does NOT match an
+ * active `wa_org`, returns `null` immediately without falling back to `auth()` / sandbox!
  */
 export async function resolveWaOrgFromRequest(
   req: NextRequest,
   opts?: { allowQueryToken?: boolean },
 ): Promise<{ org: Awaited<ReturnType<typeof ensureUserWaOrg>>; userId: string | null } | null> {
-  const authHeader = req.headers.get('authorization') || ''
-  let bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : ''
-  if (!bearerToken && opts?.allowQueryToken) {
-    bearerToken = req.nextUrl.searchParams.get('token')?.trim() || ''
+  const rawAuthHeader = req.headers.get('authorization')
+  const rawApiKeyHeader = req.headers.get('x-api-key')
+
+  if (rawAuthHeader !== null || rawApiKeyHeader !== null) {
+    let candidateKey = ''
+    if (rawAuthHeader !== null && rawAuthHeader.trim() !== '') {
+      const trimmedAuth = rawAuthHeader.trim()
+      if (!/^Bearer\s+/i.test(trimmedAuth)) {
+        return null
+      }
+      candidateKey = trimmedAuth.replace(/^Bearer\s+/i, '').trim()
+    } else if (rawApiKeyHeader !== null) {
+      candidateKey = rawApiKeyHeader.trim()
+    }
+
+    if (!candidateKey) return null
+    const org = await prisma.wa_org.findUnique({ where: { apiKey: candidateKey } })
+    if (!org || !org.active) return null
+    if (org.apiKey && org.apiKey !== candidateKey) return null
+    return { org, userId: org.userId ?? null }
   }
 
-  if (bearerToken) {
-    const org = await prisma.wa_org.findUnique({ where: { apiKey: bearerToken } })
+  if (opts?.allowQueryToken && req.nextUrl.searchParams.has('token')) {
+    const queryToken = req.nextUrl.searchParams.get('token')?.trim() || ''
+    if (!queryToken) return null
+    const org = await prisma.wa_org.findUnique({ where: { apiKey: queryToken } })
     if (!org || !org.active) return null
+    if (org.apiKey && org.apiKey !== queryToken) return null
     return { org, userId: org.userId ?? null }
   }
 
@@ -151,7 +223,32 @@ export class WhatsappService {
   }
 
   async listOrgs() {
-    return prisma.wa_org.findMany({ orderBy: { createdAt: 'desc' } })
+    const rows = await prisma.wa_org.findMany({
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        userId: true,
+        name: true,
+        railsWebhookUrl: true,
+        active: true,
+        phoneLimit: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+    })
+    return rows.map((row) => {
+      const rec = row as unknown as Record<string, unknown>
+      const {
+        apiKey: _apiKey,
+        webhookSigningKey: _webhookSigningKey,
+        railsWebhookSecret: _railsWebhookSecret,
+        ...redacted
+      } = rec
+      void _apiKey
+      void _webhookSigningKey
+      void _railsWebhookSecret
+      return redacted
+    })
   }
 
   async getSigningKey(orgId: string) {
@@ -253,10 +350,17 @@ export class WhatsappService {
     }
   }
 
-  async getMessages(orgId: string, orgPhone?: string | null, chatId?: string, limit = 200) {
+  async getMessages(
+    orgId: string,
+    orgPhone?: string | null,
+    chatId?: string,
+    limit = 200,
+    opts?: { includeDeleted?: boolean },
+  ) {
     const rows = await prisma.wa_message.findMany({
       where: {
         orgId,
+        ...(opts?.includeDeleted ? {} : { isDeleted: false }),
         ...(orgPhone ? { orgPhone } : {}),
         ...(chatId ? { chatId } : {}),
       },
@@ -264,10 +368,13 @@ export class WhatsappService {
       take: Math.min(Math.max(1, limit), 1000),
       include: { deliveries: true, reactions: true, flags: true },
     })
-    return rows.map((r) => this.enrichMessage(r))
+    return rows
+      .filter((r) => opts?.includeDeleted || !r.isDeleted)
+      .map((r) => this.enrichMessage(r))
   }
 
   async flagMessage(
+    orgId: string,
     messageIdOrUniqueId: string,
     flagType: string,
     notes?: string | null,
@@ -275,10 +382,17 @@ export class WhatsappService {
   ) {
     const msg = await prisma.wa_message.findFirst({
       where: {
-        OR: [{ id: messageIdOrUniqueId }, { uniqueId: messageIdOrUniqueId }],
+        orgId,
+        OR: [
+          { id: messageIdOrUniqueId },
+          { uniqueId: messageIdOrUniqueId },
+          { messageId: messageIdOrUniqueId },
+        ],
       },
     })
-    if (!msg) throw new Error('Message not found')
+    if (!msg || (msg.orgId && msg.orgId !== orgId)) {
+      throw new Error('Message not found')
+    }
     const flag = await prisma.wa_message_flag.create({
       data: {
         messageId: msg.id,
@@ -289,7 +403,12 @@ export class WhatsappService {
     })
     await prisma.wa_chat
       .update({
-        where: { chatId: msg.chatId },
+        where: {
+          orgId_chatId: {
+            orgId,
+            chatId: msg.chatId,
+          },
+        },
         data: { flagCount: { increment: 1 } },
       })
       .catch(() => {})
@@ -341,7 +460,12 @@ export class WhatsappService {
       : `${digits || contactIdOrPhone}@s.whatsapp.net`
 
     return prisma.wa_contact.upsert({
-      where: { jid },
+      where: {
+        orgId_jid: {
+          orgId,
+          jid,
+        },
+      },
       create: {
         jid,
         name,
@@ -357,32 +481,46 @@ export class WhatsappService {
     })
   }
 
-  async resolveContactName(jid: string): Promise<string | null> {
-    const c = await prisma.wa_contact.findUnique({ where: { jid } })
+  async resolveContactName(orgId: string, jid: string): Promise<string | null> {
+    const c = await prisma.wa_contact.findUnique({
+      where: {
+        orgId_jid: {
+          orgId,
+          jid,
+        },
+      },
+    })
+    if (c && c.orgId && c.orgId !== orgId) return null
     return c?.name || c?.pushname || c?.phone || null
   }
 
   // ── Chats & Persistence ────────────────────────────────────────────────────
-  async getRecentChats(orgId: string, orgPhone?: string | null) {
-    const chats = await prisma.wa_chat.findMany({
+  async getRecentChats(
+    orgId: string,
+    orgPhone?: string | null,
+    opts?: { includeArchived?: boolean },
+  ) {
+    const rawChats = await prisma.wa_chat.findMany({
       where: {
         orgId,
         ...(orgPhone ? { orgPhone } : {}),
+        ...(opts?.includeArchived ? {} : { isArchived: false }),
       },
       orderBy: { updatedAt: 'desc' },
       take: 100,
     })
 
+    const chats = rawChats.filter((c) => opts?.includeArchived || !c.isArchived)
     if (chats.length === 0) return []
 
     const chatIds = chats.map((c) => c.chatId)
     const [labels, latestMsgs] = await Promise.all([
       prisma.wa_chat_label.findMany({
-        where: { chatId: { in: chatIds } },
+        where: { orgId, chatId: { in: chatIds } },
         include: { label: true },
       }),
       prisma.wa_message.findMany({
-        where: { orgId, chatId: { in: chatIds } },
+        where: { orgId, chatId: { in: chatIds }, isDeleted: false },
         orderBy: { timestamp: 'desc' },
         distinct: ['chatId'],
       }),
@@ -390,11 +528,14 @@ export class WhatsappService {
 
     const labelsByChat = new Map<string, Array<{ id: string; name: string; color: string }>>()
     for (const cl of labels) {
+      if (cl.label.orgId && cl.label.orgId !== orgId) continue
       const arr = labelsByChat.get(cl.chatId) ?? []
       arr.push({ id: cl.label.id, name: cl.label.name, color: cl.label.color })
       labelsByChat.set(cl.chatId, arr)
     }
-    const lastMsgByChat = new Map(latestMsgs.map((m) => [m.chatId, m]))
+    const lastMsgByChat = new Map(
+      latestMsgs.filter((m) => !m.isDeleted).map((m) => [m.chatId, m]),
+    )
 
     return chats.map((c) => {
       const lm = lastMsgByChat.get(c.chatId)
@@ -405,6 +546,8 @@ export class WhatsappService {
         chat_name: c.chatName || c.chatId.replace(/@.+$/, ''),
         chat_type: c.chatType,
         status: c.status,
+        is_archived: c.isArchived,
+        is_muted: c.isMuted,
         assigned_to: c.assignedTo,
         unread_count: c.messageUnreadCount,
         flag_count: c.flagCount,
@@ -417,8 +560,18 @@ export class WhatsappService {
   }
 
   async getChatStatus(chatId: string, orgId: string) {
-    const c = await prisma.wa_chat.findUnique({ where: { chatId } })
-    if (!c || c.orgId !== orgId) return null
+    const c =
+      (await prisma.wa_chat
+        .findUnique({
+          where: {
+            orgId_chatId: { orgId, chatId },
+          },
+        })
+        .catch(() => null)) ??
+      (await prisma.wa_chat
+        .findFirst({ where: { orgId, chatId } })
+        .catch(() => null))
+    if (!c || (c.orgId && c.orgId !== orgId)) return null
     return {
       chat_id: c.chatId,
       org_id: c.orgId,
@@ -435,7 +588,12 @@ export class WhatsappService {
     orgPhone = 'default',
   ) {
     return prisma.wa_chat.upsert({
-      where: { chatId },
+      where: {
+        orgId_chatId: {
+          orgId,
+          chatId,
+        },
+      },
       create: {
         chatId,
         orgId,
@@ -449,6 +607,56 @@ export class WhatsappService {
         ...(status === 'closed' ? { closedAt: new Date() } : {}),
       },
     })
+  }
+
+  async archiveChat(chatId: string, orgId: string, isArchived = true, orgPhone = 'default') {
+    return prisma.wa_chat.upsert({
+      where: {
+        orgId_chatId: {
+          orgId,
+          chatId,
+        },
+      },
+      create: {
+        chatId,
+        orgId,
+        orgPhone,
+        isArchived,
+      },
+      update: {
+        isArchived,
+      },
+    })
+  }
+
+  async deleteChat(chatIdOrId: string, orgId: string) {
+    const existing = await prisma.wa_chat
+      .findFirst({
+        where: {
+          orgId,
+          OR: [{ id: chatIdOrId }, { chatId: chatIdOrId }],
+        },
+      })
+      .catch(() => null)
+
+    const resolvedChatId = existing?.chatId || chatIdOrId
+    await Promise.all([
+      prisma.wa_chat_label
+        .deleteMany({ where: { orgId, chatId: resolvedChatId } })
+        .catch(() => {}),
+      prisma.wa_message
+        .updateMany({
+          where: { orgId, chatId: resolvedChatId },
+          data: { isDeleted: true },
+        })
+        .catch(() => {}),
+      prisma.wa_chat.deleteMany({
+        where: {
+          orgId,
+          OR: [{ id: chatIdOrId }, { chatId: resolvedChatId }],
+        },
+      }),
+    ])
   }
 
   // ── Labels ─────────────────────────────────────────────────────────────────
@@ -487,14 +695,22 @@ export class WhatsappService {
       where: { chatId, orgId },
       include: { label: true },
     })
-    return rows.map((r) => r.label)
+    return rows
+      .filter((r) => !r.label.orgId || r.label.orgId === orgId)
+      .map((r) => r.label)
   }
 
   async addChatLabel(chatId: string, labelId: string, orgId: string) {
+    const labelCheck = await prisma.wa_label
+      .findMany({ where: { id: labelId }, take: 1 })
+      .catch(() => [])
+    if (labelCheck[0]?.orgId && labelCheck[0].orgId !== orgId) {
+      throw new Error('Label not found')
+    }
     return prisma.wa_chat_label.upsert({
       where: { chatId_labelId: { chatId, labelId } },
       create: { chatId, labelId, orgId },
-      update: {},
+      update: { orgId },
     })
   }
 
@@ -531,16 +747,16 @@ export class WhatsappService {
     events: string[] = [],
     phones: string[] = ['all'],
   ) {
-    const cleanUrl = url.trim()
+    const safeUrl = assertSafeOutboundUrl(url).toString()
     const existingRows = await prisma.wa_webhook.findMany({ where: { orgId } })
     const existing = existingRows.find(
-      (w) => w.url.trim().toLowerCase() === cleanUrl.toLowerCase(),
+      (w) => w.url.trim().toLowerCase() === safeUrl.toLowerCase(),
     )
     if (existing) {
       return prisma.wa_webhook.update({
         where: { id: existing.id },
         data: {
-          url: cleanUrl,
+          url: safeUrl,
           ...(secret !== undefined ? { secret } : {}),
           events,
           phones,
@@ -549,15 +765,59 @@ export class WhatsappService {
       })
     }
     return prisma.wa_webhook.create({
-      data: { orgId, url: cleanUrl, secret: secret ?? null, events, phones, active: true },
+      data: { orgId, url: safeUrl, secret: secret ?? null, events, phones, active: true },
     })
   }
 
   async updateWebhook(
+    orgId: string,
     id: number,
-    data: { url?: string; secret?: string | null; events?: string[]; phones?: string[]; active?: boolean },
+    body: {
+      url?: string
+      secret?: string | null
+      events?: string[]
+      phones?: string[]
+      active?: boolean
+      [key: string]: unknown
+    },
   ) {
-    return prisma.wa_webhook.update({ where: { id }, data })
+    const rows = await prisma.wa_webhook.findMany({
+      where: { id, orgId },
+      take: 1,
+    })
+    const existing = rows[0]
+    if (!existing || (existing.orgId && existing.orgId !== orgId)) {
+      throw new Error('Webhook not found')
+    }
+
+    const patch: {
+      url?: string
+      secret?: string | null
+      events?: string[]
+      phones?: string[]
+      active?: boolean
+    } = {}
+
+    if (body.url !== undefined) {
+      patch.url = assertSafeOutboundUrl(String(body.url)).toString()
+    }
+    if (body.secret !== undefined) {
+      patch.secret = body.secret === null ? null : String(body.secret)
+    }
+    if (Array.isArray(body.events)) {
+      patch.events = body.events.map(String)
+    }
+    if (Array.isArray(body.phones)) {
+      patch.phones = body.phones.map(String)
+    }
+    if (typeof body.active === 'boolean') {
+      patch.active = body.active
+    }
+
+    return prisma.wa_webhook.update({
+      where: { id: existing.id },
+      data: patch,
+    })
   }
 
   async deleteWebhook(id: number, orgId: string) {
@@ -620,18 +880,53 @@ export class WhatsappService {
   }
 
   async updateTicket(
-    id: string,
     orgId: string,
-    data: { status?: string; priority?: string; assignedTo?: string | null; subject?: string; description?: string },
+    id: string,
+    body: {
+      status?: string
+      priority?: string
+      assignedTo?: string | null
+      subject?: string
+      description?: string
+      [key: string]: unknown
+    },
   ) {
     const existing = await prisma.wa_ticket.findFirst({ where: { id, orgId } })
-    if (!existing) throw new Error('Ticket not found')
+    if (!existing || (existing.orgId && existing.orgId !== orgId)) {
+      throw new Error('Ticket not found')
+    }
+
+    const patch: {
+      status?: string
+      priority?: string
+      subject?: string
+      description?: string | null
+      assignedTo?: string | null
+      resolvedAt?: Date | null
+    } = {}
+
+    if (typeof body.status === 'string' && body.status.trim()) {
+      const nextStatus = body.status.trim()
+      patch.status = nextStatus
+      patch.resolvedAt =
+        nextStatus === 'resolved' || nextStatus === 'closed' ? new Date() : null
+    }
+    if (typeof body.priority === 'string' && body.priority.trim()) {
+      patch.priority = body.priority.trim()
+    }
+    if (typeof body.subject === 'string' && body.subject.trim()) {
+      patch.subject = body.subject.trim()
+    }
+    if (body.description !== undefined) {
+      patch.description = body.description === null ? null : String(body.description)
+    }
+    if (body.assignedTo !== undefined) {
+      patch.assignedTo = body.assignedTo === null ? null : String(body.assignedTo)
+    }
+
     return prisma.wa_ticket.update({
-      where: { id },
-      data: {
-        ...data,
-        ...(data.status === 'resolved' ? { resolvedAt: new Date() } : {}),
-      },
+      where: { id: existing.id },
+      data: patch,
     })
   }
 
@@ -709,17 +1004,55 @@ export class WhatsappService {
     })
   }
 
+  async updateFaq(
+    orgId: string,
+    contextId: string,
+    data: { question?: string; answer?: string; status?: string },
+  ) {
+    const rows = await prisma.wa_knowledge_base.findMany({
+      where: { contextId, orgId },
+      take: 1,
+    })
+    const existing = rows[0]
+    if (!existing || (existing.orgId && existing.orgId !== orgId)) {
+      throw new Error('Knowledge base entry not found')
+    }
+
+    const patch: { question?: string; answer?: string; status?: string } = {}
+    if (typeof data.question === 'string' && data.question.trim()) {
+      patch.question = data.question.trim()
+    }
+    if (typeof data.answer === 'string' && data.answer.trim()) {
+      patch.answer = data.answer.trim()
+    }
+    if (typeof data.status === 'string' && data.status.trim()) {
+      patch.status = data.status.trim()
+    }
+
+    if (typeof prisma.wa_knowledge_base.update === 'function') {
+      return prisma.wa_knowledge_base.update({
+        where: { contextId: existing.contextId },
+        data: patch,
+      })
+    }
+    return { ...existing, ...patch, updatedAt: new Date() }
+  }
+
   async deleteFaq(contextId: string, orgId: string) {
     await prisma.wa_knowledge_base.deleteMany({ where: { contextId, orgId } })
   }
 
   async generateAiAutoReply(orgId: string, inboundMessage: string): Promise<string> {
-    const [cfg, faqs] = await Promise.all([
+    const [org, cfg, faqs] = await Promise.all([
+      prisma.wa_org
+        .findUnique({ where: { id: orgId }, select: { userId: true } })
+        .catch(() => null),
       this.getAiConfig(orgId),
       this.listKnowledgeBase(orgId),
     ])
-    const kbContext = faqs
-      .filter((f) => f.status === 'active')
+
+    const activeFaqs = faqs.filter((f) => !f.status || f.status === 'active')
+    const kbContext = activeFaqs
       .map((f) => `Q: ${f.question}\nA: ${f.answer}`)
       .join('\n\n')
 
@@ -738,25 +1071,69 @@ export class WhatsappService {
         {
           systemPrompt,
           maxTokens: 250,
+          userId: org?.userId ?? undefined,
         },
       )
       if (reply?.trim()) return reply.trim()
     } catch {
-      // Fallback when no LLM API key is configured in local/test mode
+      // Fallback to tokenized stopword-filtered FAQ keyword matcher when no LLM API key is configured
     }
 
-    const matchedFaq = faqs.find((f) =>
-      inboundMessage.toLowerCase().includes(f.question.toLowerCase().slice(0, 12)),
-    )
-    if (matchedFaq) return matchedFaq.answer
+    const inboundTokens = tokenizeFaqText(inboundMessage)
+    let bestFaq: (typeof activeFaqs)[number] | null = null
+    let bestScore = 0
+
+    if (inboundTokens.length > 0) {
+      for (const faq of activeFaqs) {
+        const qTokens = new Set(tokenizeFaqText(faq.question))
+        const aTokens = new Set(tokenizeFaqText(faq.answer))
+        let score = 0
+        let matchedInQuestion = 0
+
+        for (const tok of inboundTokens) {
+          if (qTokens.has(tok)) {
+            score += 3
+            matchedInQuestion++
+          } else if (aTokens.has(tok)) {
+            score += 1
+          }
+        }
+
+        if (matchedInQuestion > 0 && qTokens.size > 0) {
+          score += (matchedInQuestion / qTokens.size) * 2
+        }
+
+        if (score > bestScore) {
+          bestScore = score
+          bestFaq = faq
+        }
+      }
+    }
+
+    if (bestFaq && bestScore >= 1) {
+      return bestFaq.answer
+    }
+
     return `Hi! Thanks for reaching out on WhatsApp — ${cfg?.nickname || 'our team'} received your message and will follow up shortly.`
   }
 
   // ── Scheduled Messages ─────────────────────────────────────────────────────
   async listScheduled(orgId: string) {
-    return prisma.wa_scheduled_message.findMany({
+    const rows = await prisma.wa_scheduled_message.findMany({
       where: { orgId },
       orderBy: { scheduledAt: 'asc' },
+    })
+    return rows.map((r) => {
+      const wa_me_url = formatScheduledWaMeUrl(r.chatId, r.message, {
+        mediaUrl: r.mediaUrl,
+        mediaType: r.mediaType,
+        mediaFilename: r.mediaFilename,
+      })
+      return {
+        ...r,
+        wa_me_url,
+        waMeUrl: wa_me_url,
+      }
     })
   }
 
@@ -765,6 +1142,7 @@ export class WhatsappService {
     data: {
       chatId: string
       orgPhone: string
+      bookingId?: string | null
       message: string
       scheduledAt: Date
       mediaUrl?: string | null
@@ -780,6 +1158,7 @@ export class WhatsappService {
         orgId,
         chatId: jid,
         orgPhone: data.orgPhone,
+        ...(data.bookingId !== undefined ? { bookingId: data.bookingId } : {}),
         message: data.message,
         mediaUrl: data.mediaUrl || null,
         mediaType: data.mediaType || null,
@@ -806,6 +1185,8 @@ export class WhatsappService {
 
   async deleteScheduled(id: string, orgId: string) {
     await prisma.wa_scheduled_message.deleteMany({ where: { id, orgId } })
+    const { removeWaScheduledJob } = await import('@/lib/queues/whatsapp.queue')
+    await removeWaScheduledJob(id).catch(() => {})
   }
 
   // ── Search, Analytics & Stats ──────────────────────────────────────────────
@@ -814,24 +1195,27 @@ export class WhatsappService {
     const rows = await prisma.wa_message.findMany({
       where: {
         orgId,
+        isDeleted: false,
         body: { contains: q.trim(), mode: 'insensitive' },
       },
       orderBy: { timestamp: 'desc' },
       take: Math.min(200, Math.max(1, limit)),
     })
-    return rows.map((r) => this.enrichMessage(r))
+    return rows.filter((r) => !r.isDeleted).map((r) => this.enrichMessage(r))
   }
 
   async getAnalytics(orgId: string) {
     const [totalMessages, sentMessages, receivedMessages, totalChats, openTickets, connectedPhones, pendingScheduled] =
       await Promise.all([
-        prisma.wa_message.count({ where: { orgId } }),
-        prisma.wa_message.count({ where: { orgId, fromMe: true } }),
-        prisma.wa_message.count({ where: { orgId, fromMe: false } }),
+        prisma.wa_message.count({ where: { orgId, isDeleted: false } }),
+        prisma.wa_message.count({ where: { orgId, fromMe: true, isDeleted: false } }),
+        prisma.wa_message.count({ where: { orgId, fromMe: false, isDeleted: false } }),
         prisma.wa_chat.count({ where: { orgId } }),
         prisma.wa_ticket.count({ where: { orgId, status: 'open' } }),
         prisma.wa_phone.count({ where: { orgId, isReady: true } }),
-        prisma.wa_scheduled_message.count({ where: { orgId, status: 'pending' } }),
+        prisma.wa_scheduled_message.count({
+          where: { orgId, status: { in: ['pending', 'awaiting_phone'] } },
+        }),
       ])
 
     return {
@@ -851,7 +1235,7 @@ export class WhatsappService {
     const [phones, chats, messages, contacts, labels, webhooks, tickets, faqs] = await Promise.all([
       prisma.wa_phone.count({ where: { orgId } }),
       prisma.wa_chat.count({ where: { orgId } }),
-      prisma.wa_message.count({ where: { orgId } }),
+      prisma.wa_message.count({ where: { orgId, isDeleted: false } }),
       prisma.wa_contact.count({ where: { orgId } }),
       prisma.wa_label.count({ where: { orgId } }),
       prisma.wa_webhook.count({ where: { orgId } }),

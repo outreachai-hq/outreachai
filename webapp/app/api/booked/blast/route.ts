@@ -170,8 +170,13 @@ export async function POST(req: NextRequest) {
     const rawPhone =
       (typeof body.phone === 'string' && body.phone.trim()) || run.lead.phone || ''
 
-    const { buildWaMeUrl, normalizeWhatsAppDigits, recordManualWaMeSend, sendWhatsAppSmart } =
-      await import('@/lib/whatsapp')
+    const {
+      buildWaMeUrl,
+      ensureUserWaOrg,
+      normalizeWhatsAppDigits,
+      recordManualWaMeSend,
+      sendWhatsAppSmart,
+    } = await import('@/lib/whatsapp')
 
     if (!rawPhone) {
       return NextResponse.json({
@@ -192,6 +197,22 @@ export async function POST(req: NextRequest) {
       )
     }
 
+    const org = await ensureUserWaOrg(userId).catch(() => null)
+    const optedOut = await Promise.resolve(
+      prisma.wa_opt_out?.findFirst?.({
+        where: {
+          OR: [
+            ...(org?.id ? [{ orgId: org.id, phone: cleanDigits }] : []),
+            { userId, phone: cleanDigits },
+          ],
+        },
+        select: { id: true },
+      }),
+    ).catch(() => null)
+    if (optedOut) {
+      return NextResponse.json({ error: 'Recipient opted out via STOP' }, { status: 400 })
+    }
+
     // Persist newly supplied phone onto Lead so future steps know it
     if (run.lead.phone !== cleanDigits) {
       try {
@@ -208,6 +229,7 @@ export async function POST(req: NextRequest) {
       typeof body.mediaFilename === 'string' && body.mediaFilename.trim()
         ? body.mediaFilename.trim()
         : null
+    const nextFollowUpAt = new Date(Date.now() + 3 * 86_400_000)
 
     if (body.action === 'mark_whatsapp_sent') {
       const rec = await recordManualWaMeSend({
@@ -222,7 +244,11 @@ export async function POST(req: NextRequest) {
       try {
         await prisma.agentRun.update({
           where: { id: run.id },
-          data: { currentStep: 'waiting_reply', error: null },
+          data: {
+            currentStep: 'waiting_reply',
+            error: null,
+            ...(!run.nextActionAt ? { nextActionAt: nextFollowUpAt } : {}),
+          },
         })
       } catch {}
       try {
@@ -230,7 +256,13 @@ export async function POST(req: NextRequest) {
           data: {
             agentRunId: run.id,
             type: 'whatsapp_sent',
-            payload: { to: cleanDigits, mode: 'wa_me', messageId: rec.messageId, mediaUrl },
+            payload: {
+              to: cleanDigits,
+              mode: 'wa_me',
+              messageId: rec.messageId,
+              mediaUrl,
+              message: messageText.slice(0, 500),
+            },
           },
         })
       } catch {}
@@ -255,7 +287,11 @@ export async function POST(req: NextRequest) {
       try {
         await prisma.agentRun.update({
           where: { id: run.id },
-          data: { currentStep: 'waiting_reply', error: null },
+          data: {
+            currentStep: 'waiting_reply',
+            error: null,
+            ...(!run.nextActionAt ? { nextActionAt: nextFollowUpAt } : {}),
+          },
         })
       } catch {}
       try {
@@ -263,7 +299,12 @@ export async function POST(req: NextRequest) {
           data: {
             agentRunId: run.id,
             type: 'whatsapp_sent',
-            payload: { to: cleanDigits, mode: smart.mode, messageId: smart.messageId },
+            payload: {
+              to: cleanDigits,
+              mode: smart.mode,
+              messageId: smart.messageId,
+              message: messageText.slice(0, 500),
+            },
           },
         })
       } catch {}

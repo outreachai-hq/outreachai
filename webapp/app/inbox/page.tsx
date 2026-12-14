@@ -188,6 +188,7 @@ function InboxPageContent() {
   const [replyText, setReplyText] = useState('')
   const [aiLoading, setAiLoading] = useState(false)
   const [sendError, setSendError] = useState<string | null>(null)
+  const [waMeHandoffUrl, setWaMeHandoffUrl] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
   const [markingRead, setMarkingRead] = useState(false)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
@@ -248,6 +249,7 @@ function InboxPageContent() {
   useEffect(() => {
     setReplyText('')
     setSendError(null)
+    setWaMeHandoffUrl(null)
   }, [selected?.id])
 
   const handleSelect = useCallback(async (conv: ConversationSummary) => {
@@ -522,6 +524,30 @@ function InboxPageContent() {
         const data = await res.json().catch(() => ({}))
         const bodySent = replyText.trim()
         setReplyText('')
+
+        if (data?.fallbackMode === 'wa_me' && data?.waMeUrl) {
+          setWaMeHandoffUrl(data.waMeUrl)
+          try {
+            window.open(data.waMeUrl, '_blank', 'noopener,noreferrer')
+          } catch {}
+          toast({
+            title: 'Logged to Inbox — finish send in WhatsApp Web',
+            description: `Pre-filled reply for ${selected.participantName}.`,
+            variant: 'info',
+            durationMs: 9000,
+            action: {
+              label: 'Open in WhatsApp Web →',
+              onClick: () => {
+                window.open(data.waMeUrl, '_blank', 'noopener,noreferrer')
+              },
+            },
+          })
+          await fetchDetail(selected.id)
+          fetchList()
+          return
+        }
+
+        setWaMeHandoffUrl(null)
 
         let autoDelivering = false
         if (selected.channel === 'linkedin' && selected.linkedinProfileId && data?.message?.externalId) {
@@ -818,10 +844,11 @@ function InboxPageContent() {
                   const isSelected = selected?.id === c.id
                   const isChecked = selectedIds.has(c.id)
                   const previewBody = c.messages?.[0]?.body ?? c.subject ?? ''
+                  const rowContact = c.channel === 'whatsapp' ? resolveParticipantContact(c) : null
                   return (
                     <div
                       key={c.id}
-                      className={`group w-full flex items-center gap-2 px-3 h-16 text-left transition-colors border-l-2 ${
+                      className={`group w-full flex items-center gap-2 px-3 min-h-16 py-2 text-left transition-colors border-l-2 ${
                         isSelected
                           ? 'bg-blue-50 dark:bg-blue-950 border-l-blue-500'
                           : 'border-l-transparent hover:bg-gray-50 dark:hover:bg-gray-800'
@@ -860,9 +887,16 @@ function InboxPageContent() {
                         </div>
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center justify-between gap-1 mb-0.5">
-                            <span className={`text-xs font-semibold truncate ${c.unread ? 'text-gray-900 dark:text-white' : 'text-gray-700 dark:text-gray-300'}`}>
-                              {c.participantName}
-                            </span>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className={`text-xs font-semibold truncate ${c.unread ? 'text-gray-900 dark:text-white' : 'text-gray-700 dark:text-gray-300'}`}>
+                                {c.participantName}
+                              </span>
+                              {c.channel === 'whatsapp' && rowContact?.formattedPhone && c.participantName !== rowContact.formattedPhone && (
+                                <span className="text-[10px] font-mono text-gray-500 dark:text-gray-400 flex-shrink-0">
+                                  {rowContact.formattedPhone}
+                                </span>
+                              )}
+                            </div>
                             <span className="text-[10px] text-gray-400 flex-shrink-0">{formatTime(c.lastMessageAt ?? c.syncedAt)}</span>
                           </div>
                           <div className="flex items-center gap-1.5">
@@ -1050,11 +1084,38 @@ function InboxPageContent() {
                         </p>
                       </div>
                     ) : selected.channel === 'whatsapp' ? (
-                      <div className="flex items-center gap-2 px-3 py-2 mb-3 bg-green-50 dark:bg-green-950 border border-green-200 dark:border-green-800 rounded-lg">
-                        <MessageSquare className="w-3.5 h-3.5 text-green-500 flex-shrink-0" />
-                        <p className="text-xs text-green-700 dark:text-green-200 font-medium">
-                          Sends directly via OutreachAI&apos;s native WhatsApp engine.
-                        </p>
+                      <div className="space-y-2 mb-3">
+                        <div className="flex items-center gap-2 px-3 py-2 bg-green-50 dark:bg-green-950 border border-green-200 dark:border-green-800 rounded-lg">
+                          <MessageSquare className="w-3.5 h-3.5 text-green-500 flex-shrink-0" />
+                          <p className="text-xs text-green-700 dark:text-green-200 font-medium">
+                            Sends directly via OutreachAI&apos;s native WhatsApp engine (or opens 1-click WhatsApp Web handoff when QR is disconnected).
+                          </p>
+                        </div>
+                        {waMeHandoffUrl && (
+                          <div className="flex items-center justify-between gap-2 px-3 py-2 bg-emerald-100/80 dark:bg-emerald-900/40 border border-emerald-300 dark:border-emerald-700 rounded-lg">
+                            <span className="text-xs text-emerald-900 dark:text-emerald-100 font-medium">
+                              Reply logged to Inbox &amp; WhatsApp Hub — click to finish sending:
+                            </span>
+                            <div className="flex items-center gap-2 flex-shrink-0">
+                              <a
+                                href={waMeHandoffUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-xs font-semibold text-white bg-[#25D366] hover:bg-[#1ebe5d] px-2.5 py-1 rounded-md transition-colors"
+                              >
+                                Open in WhatsApp Web →
+                              </a>
+                              <button
+                                type="button"
+                                onClick={() => setWaMeHandoffUrl(null)}
+                                aria-label="Dismiss WhatsApp Web link"
+                                className="text-emerald-700 dark:text-emerald-300 hover:text-emerald-900 p-0.5 rounded"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     ) : null}
                     <div className="relative">

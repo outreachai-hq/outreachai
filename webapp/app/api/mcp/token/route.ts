@@ -1,14 +1,12 @@
 import { NextResponse } from 'next/server'
 import { auth } from '@/lib/auth'
+import { mintMcpUserToken } from '@/lib/mcp/tokenAuth'
 
 export async function GET() {
   const session = await auth()
   if (!session?.user?.id) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const token = process.env.MCP_AUTH_TOKEN
-  if (!token) {
-    return NextResponse.json({ error: 'MCP not configured' }, { status: 503 })
-  }
-  return NextResponse.json({ token })
+  const token = mintMcpUserToken(session.user.id)
+  return NextResponse.json({ token, tokenType: 'user_scoped' })
 }

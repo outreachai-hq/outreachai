@@ -581,8 +581,8 @@ export async function ensureDemoUserProvisioned() {
     })
     .catch(() => null)
 
-  // Self-heal historical cold-start duplicate seed rows (emailAccount & initial $125 grant)
-  const [demoAccounts, seedGrants] = await Promise.all([
+  // Self-heal historical cold-start duplicate seed rows (emailAccount, initial $125 grant, & duplicate Marcus Vance WhatsApp threads)
+  const [demoAccounts, seedGrants, marcusWaConvs] = await Promise.all([
     prisma.emailAccount
       .findMany({
         where: { userId: user.id, email: 'agent@booked.agent' },
@@ -602,20 +602,59 @@ export async function ensureDemoUserProvisioned() {
         orderBy: { createdAt: 'asc' },
       })
       .catch(() => []),
+    Promise.resolve(
+      prisma.conversation?.findMany?.({
+        where: {
+          userId: user.id,
+          channel: 'whatsapp',
+          participantName: { contains: 'Marcus Vance', mode: 'insensitive' },
+        },
+        select: { id: true, smsPhone: true, participantEmail: true, lastMessageAt: true },
+        orderBy: { lastMessageAt: 'desc' },
+      }),
+    ).catch(() => []),
   ])
   if (demoAccounts.length > 1) {
-    await prisma.emailAccount
-      .deleteMany({
+    await Promise.resolve(
+      prisma.emailAccount.deleteMany({
         where: { id: { in: demoAccounts.slice(1).map((a) => a.id) } },
-      })
-      .catch(() => null)
+      }),
+    ).catch(() => null)
   }
   if (seedGrants.length > 1) {
-    await prisma.creditLedger
-      .deleteMany({
+    await Promise.resolve(
+      prisma.creditLedger.deleteMany({
         where: { id: { in: seedGrants.slice(1).map((g) => g.id) } },
-      })
-      .catch(() => null)
+      }),
+    ).catch(() => null)
+  }
+  if (Array.isArray(marcusWaConvs) && marcusWaConvs.length > 0) {
+    const canonical =
+      marcusWaConvs.find((c) => (c.smsPhone || '').replace(/\D/g, '') === '6568129400') ??
+      marcusWaConvs[0]
+    const duplicateIds = marcusWaConvs.filter((c) => c.id !== canonical.id).map((c) => c.id)
+    if (duplicateIds.length > 0) {
+      await Promise.resolve(
+        prisma.conversation.deleteMany({
+          where: { id: { in: duplicateIds }, userId: user.id },
+        }),
+      ).catch(() => null)
+    }
+    const cleanSms = (canonical.smsPhone || '').replace(/\D/g, '') || '6568129400'
+    if (
+      canonical.smsPhone !== cleanSms ||
+      (canonical.participantEmail && !canonical.participantEmail.includes('@'))
+    ) {
+      await Promise.resolve(
+        prisma.conversation.update({
+          where: { id: canonical.id },
+          data: {
+            smsPhone: cleanSms,
+            participantEmail: 'marcus@cloudledger.sg',
+          },
+        }),
+      ).catch(() => null)
+    }
   }
 
   return user

@@ -17,6 +17,10 @@ interface WhatsAppMediaBarProps {
   compact?: boolean
 }
 
+const MAX_MEDIA_VAULT_BYTES = 4 * 1024 * 1024
+const MAX_VAULT_LIMIT_ERROR =
+  'File exceeds 4 MB Media Vault limit — compress or paste an external HTTPS link'
+
 export default function WhatsAppMediaBar({
   value,
   onChange,
@@ -33,8 +37,21 @@ export default function WhatsAppMediaBar({
   const [recordSeconds, setRecordSeconds] = useState(0)
   const [showUrlBox, setShowUrlBox] = useState(false)
   const [externalUrl, setExternalUrl] = useState('')
+  const [inlineError, setInlineError] = useState<string | null>(null)
 
   async function uploadFile(file: File | Blob, explicitName?: string, explicitType?: string, durationSec?: number) {
+    if (file.size > MAX_MEDIA_VAULT_BYTES) {
+      setInlineError(MAX_VAULT_LIMIT_ERROR)
+      setShowUrlBox(true)
+      toast({
+        title: 'File exceeds 4 MB limit',
+        description: MAX_VAULT_LIMIT_ERROR,
+        variant: 'error',
+      })
+      return
+    }
+
+    setInlineError(null)
     setUploading(true)
     try {
       const form = new FormData()
@@ -49,13 +66,16 @@ export default function WhatsAppMediaBar({
       })
       const json = await res.json().catch(() => ({}))
       if (!res.ok || !json.success || !json.data?.publicUrl) {
+        const errMsg = json.message || MAX_VAULT_LIMIT_ERROR
+        setInlineError(errMsg)
         toast({
           title: 'Media upload failed',
-          description: json.message || 'File must be <= 4 MB (or use External URL).',
+          description: errMsg,
           variant: 'error',
         })
         return
       }
+      setInlineError(null)
       onChange({
         mediaUrl: json.data.publicUrl,
         mediaType: json.data.mediaType || 'document',
@@ -149,6 +169,7 @@ export default function WhatsAppMediaBar({
     const guessedName = trimmed.includes('/api/v2/wa/media/')
       ? 'vault-media-attachment.pdf'
       : trimmed.split('/').pop()?.split('?')[0] || 'external-attachment.pdf'
+    setInlineError(null)
     onChange({
       mediaUrl: trimmed,
       mediaType: guessedType,
@@ -185,9 +206,12 @@ export default function WhatsAppMediaBar({
           )}
           <button
             type="button"
-            onClick={() => onChange(null)}
+            onClick={() => {
+              setInlineError(null)
+              onChange(null)
+            }}
             title="Remove attachment"
-            className="text-gray-500 hover:text-rose-600 cursor-pointer"
+            className="text-gray-500 dark:text-gray-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -198,7 +222,7 @@ export default function WhatsAppMediaBar({
             type="button"
             disabled={uploading || recording}
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 hover:bg-emerald-50 text-gray-700 dark:text-gray-200 cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 text-gray-700 dark:text-gray-200 cursor-pointer"
           >
             {uploading ? (
               <Loader2 className="w-3 h-3 animate-spin" />
@@ -222,7 +246,7 @@ export default function WhatsAppMediaBar({
               type="button"
               disabled={uploading}
               onClick={() => void handleStartRecording()}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 hover:bg-emerald-50 text-gray-700 dark:text-gray-200 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 text-gray-700 dark:text-gray-200 cursor-pointer"
             >
               <Mic className="w-3 h-3 text-[#128C7E]" />
               {compact ? 'Voice Note' : 'Record Voice Note'}
@@ -232,12 +256,18 @@ export default function WhatsAppMediaBar({
           <button
             type="button"
             onClick={() => setShowUrlBox((v) => !v)}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-gray-500 hover:text-gray-800 dark:hover:text-gray-200 cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 cursor-pointer"
           >
             <Link2 className="w-3 h-3" />
             Media URL
           </button>
         </div>
+      )}
+
+      {inlineError && (
+        <p role="alert" className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+          {inlineError}
+        </p>
       )}
 
       {showUrlBox && !value && (

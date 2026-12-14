@@ -1,6 +1,7 @@
 import { prisma } from '@/lib/prisma'
 import { runWorkflowsForEvent } from '@/lib/workflowEngine'
 import { normalizeWhatsAppDigits, buildWaMeUrl, sendWhatsAppSmart } from '@/lib/whatsapp/sendHelper'
+import { ensureUserWaOrg } from '@/lib/whatsapp/whatsappService'
 import { applyTransition } from './runner'
 import { buildBookingProposalEmail, classifyReplyV2, generateObjectionRebuttal } from './classifier'
 import { createBookingRunToken } from './tokens'
@@ -9,6 +10,30 @@ import type { ReplyLabel } from './machine'
 const STOP_RE = /^(stop|unsubscribe|opt\s*out|remove\s*me|do\s*not\s*message)\b/i
 const CONFIRM_RE = /^(1|confirm|confirmed|yes\s*confirm|i\s*will\s*attend)\s*[.!]?$/i
 const RESCHEDULE_RE = /^(2|reschedule|change\s*time|need\s*another\s*slot)\b/i
+
+function formatBookingDateInTz(date: Date, timezone: string | null | undefined): string {
+  const fmtOpts: Intl.DateTimeFormatOptions = {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+    timeZoneName: 'short',
+  }
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      ...fmtOpts,
+      timeZone: timezone || 'UTC',
+    }).format(date)
+  } catch {
+    return new Intl.DateTimeFormat('en-US', {
+      ...fmtOpts,
+      timeZone: 'UTC',
+    }).format(date)
+  }
+}
 
 function classifyFastKeywordFallback(text: string): { label: ReplyLabel; confidence: number } {
   const t = text.trim().toLowerCase()
@@ -57,15 +82,59 @@ export async function handleInboundWhatsAppMessage(opts: {
 
   const tail10 = digits.slice(-10)
 
-  // Fire workflow trigger for inbound WhatsApp reply
-  runWorkflowsForEvent('whatsapp.reply_received', opts.userId, {
+  const [matchedLead, existingConv] = await Promise.all([
+    Promise.resolve(
+      prisma.lead?.findFirst?.({
+        where: {
+          leadList: { userId: opts.userId },
+          phone: { contains: tail10 },
+        },
+        select: { id: true, email: true },
+      }),
+    ).catch(() => null),
+    Promise.resolve(
+      prisma.conversation?.findFirst?.({
+        where: {
+          userId: opts.userId,
+          channel: 'whatsapp',
+          smsPhone: { contains: tail10 },
+        },
+        select: { id: true },
+      }),
+    ).catch(() => null),
+  ])
+
+  // Fire workflow trigger for inbound WhatsApp reply (awaited so serverless never freezes early)
+  await runWorkflowsForEvent('whatsapp.reply_received', opts.userId, {
     phone: digits,
     body: text,
     channel: 'whatsapp',
+    leadId: matchedLead?.id ?? undefined,
+    conversationId: existingConv?.id ?? undefined,
   }).catch(() => {})
 
   // ── 1. Global STOP / Opt-out handling ──────────────────────────────────────
   if (STOP_RE.test(text)) {
+    const resolvedOrg = opts.orgId
+      ? { id: opts.orgId }
+      : await ensureUserWaOrg(opts.userId).catch(() => null)
+
+    if (resolvedOrg?.id) {
+      await Promise.resolve(
+        prisma.wa_opt_out?.upsert?.({
+          where: { orgId_phone: { orgId: resolvedOrg.id, phone: digits } },
+          update: { reason: 'STOP', source: 'inbound_whatsapp' },
+          create: {
+            orgId: resolvedOrg.id,
+            userId: opts.userId,
+            phone: digits,
+            reason: 'STOP',
+            source: 'inbound_whatsapp',
+          },
+        }),
+      ).catch(() => {})
+    }
+
     try {
       await prisma.lead.updateMany({
         where: {
@@ -73,6 +142,41 @@ export async function handleInboundWhatsAppMessage(opts: {
           phone: { contains: tail10 },
         },
         data: { status: 'unsubscribed' },
+      })
+    } catch {}
+
+    // Close ALL active AgentRun rows for matching leads
+    try {
+      await prisma.agentRun.updateMany({
+        where: {
+          status: { in: ['active', 'paused'] },
+          agent: { userId: opts.userId },
+          lead: { phone: { contains: tail10 } },
+        },
+        data: {
+          status: 'completed',
+          currentStep: 'closed',
+          nextActionAt: null,
+          completedAt: new Date(),
+          error: 'unsubscribed_whatsapp_stop',
+        },
+      })
+    } catch {}
+
+    // Stop ALL active CampaignLead sequences for matching leads
+    try {
+      await prisma.campaignLead.updateMany({
+        where: {
+          status: { in: ['pending', 'in_progress'] },
+          campaign: { userId: opts.userId },
+          lead: { phone: { contains: tail10 } },
+        },
+        data: {
+          status: 'unsubscribed',
+          autoStopped: true,
+          stoppedReason: 'unsubscribe',
+          nextActionAt: null,
+        },
       })
     } catch {}
 
@@ -86,6 +190,64 @@ export async function handleInboundWhatsAppMessage(opts: {
         data: { status: 'skipped', error: 'Recipient replied STOP' },
       })
     } catch {}
+
+    // Cancel pending WhatsApp DraftMessage rows for matching leads / conversations
+    try {
+      const [matchingLeads, matchingConvs] = await Promise.all([
+        Promise.resolve(
+          prisma.lead?.findMany?.({
+            where: { leadList: { userId: opts.userId }, phone: { contains: tail10 } },
+            select: { id: true },
+          }),
+        ).catch(() => []),
+        Promise.resolve(
+          prisma.conversation?.findMany?.({
+            where: { userId: opts.userId, channel: 'whatsapp', smsPhone: { contains: tail10 } },
+            select: { id: true },
+          }),
+        ).catch(() => []),
+      ])
+      const leadIds = Array.isArray(matchingLeads) ? matchingLeads.map((l) => l.id) : []
+      if (matchedLead?.id && !leadIds.includes(matchedLead.id)) leadIds.push(matchedLead.id)
+      const convIds = Array.isArray(matchingConvs) ? matchingConvs.map((c) => c.id) : []
+      if (existingConv?.id && !convIds.includes(existingConv.id)) convIds.push(existingConv.id)
+
+      const draftOr: Array<Record<string, unknown>> = []
+      if (leadIds.length > 0) draftOr.push({ leadId: { in: leadIds } })
+      if (convIds.length > 0) draftOr.push({ conversationId: { in: convIds } })
+      if (draftOr.length > 0) {
+        await prisma.draftMessage.updateMany({
+          where: {
+            userId: opts.userId,
+            channel: 'whatsapp',
+            status: { in: ['pending', 'edited', 'approved'] },
+            OR: draftOr,
+          },
+          data: {
+            status: 'rejected',
+            rejectedAt: new Date(),
+          },
+        })
+      }
+    } catch {}
+
+    // Cancel pending wa_scheduled_message rows for that phone
+    try {
+      await prisma.wa_scheduled_message.deleteMany({
+        where: {
+          ...(resolvedOrg?.id ? { orgId: resolvedOrg.id } : { org: { userId: opts.userId } }),
+          chatId: { contains: tail10 },
+          status: { in: ['pending', 'awaiting_phone'] },
+        },
+      })
+    } catch {}
+
+    await runWorkflowsForEvent('whatsapp.opt_out', opts.userId, {
+      phone: digits,
+      leadId: matchedLead?.id ?? undefined,
+      conversationId: existingConv?.id ?? undefined,
+      body: text,
+    }).catch(() => {})
 
     return { handledKind: 'opt_out' }
   }
@@ -109,14 +271,18 @@ export async function handleInboundWhatsAppMessage(opts: {
       where: { id: upcomingBooking.id },
       data: { whatsappConfirmed: true },
     })
-    const confirmReply = `Confirmed! You're locked in for ${upcomingBooking.meetingPage.title} on ${upcomingBooking.startAt.toUTCString()}. Looking forward to speaking!`
+    const formattedWhen = formatBookingDateInTz(
+      upcomingBooking.startAt,
+      upcomingBooking.meetingPage.timezone,
+    )
+    const confirmReply = `Confirmed! You're locked in for ${upcomingBooking.meetingPage.title} on ${formattedWhen}. Looking forward to speaking!`
     const sent = await sendWhatsAppSmart({
       userId: opts.userId,
       toPhone: digits,
       message: confirmReply,
     }).catch(() => null)
 
-    runWorkflowsForEvent('booking.whatsapp_confirmed', opts.userId, {
+    await runWorkflowsForEvent('booking.whatsapp_confirmed', opts.userId, {
       bookingId: upcomingBooking.id,
       guestEmail: upcomingBooking.guestEmail,
       guestPhone: digits,
@@ -137,6 +303,14 @@ export async function handleInboundWhatsAppMessage(opts: {
       where: { id: upcomingBooking.id },
       data: { status: 'cancelled' },
     })
+    await Promise.resolve(
+      prisma.wa_scheduled_message?.deleteMany?.({
+        where: {
+          bookingId: upcomingBooking.id,
+          status: { in: ['pending', 'awaiting_phone'] },
+        },
+      }),
+    ).catch(() => {})
     const appUrl = (process.env.NEXT_PUBLIC_APP_URL || 'https://outreachai.in').replace(/\/$/, '')
     const rescheduleUrl = `${appUrl}/meet/${upcomingBooking.meetingPage.slug}?phone=${encodeURIComponent(digits)}`
     const reschedReply = `No problem, ${upcomingBooking.guestName}! I released your previous slot — grab any new time that works best here: ${rescheduleUrl}`
@@ -310,6 +484,8 @@ export async function handleInboundWhatsAppMessage(opts: {
         data: {
           userId: opts.userId,
           leadId: classifyingRun.leadId,
+          agentRunId: classifyingRun.id,
+          conversationId: existingConv?.id ?? null,
           channel: 'whatsapp',
           subject: `WhatsApp reply to ${classifyingRun.lead.firstName}`,
           body: replyMessage,
