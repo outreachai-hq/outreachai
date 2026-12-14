@@ -34,6 +34,22 @@ interface ChangelogEntry {
 
 const ENTRIES: ChangelogEntry[] = [
   {
+    date: 'Dec 14, 2026',
+    version: 'v3.0',
+    badge: 'Major Release',
+    badgeColor: 'bg-emerald-100 text-emerald-800',
+    title: 'Native WhatsApp Baileys Engine, 24/7 PG Worker Bus & Engineering Blog',
+    description:
+      'Complete self-hosted multi-device WhatsApp suite with zero external proxy APIs, single-leader PostgreSQL socket leases, Media Vault + voice-note transcription, and our open-source Engineering & Architecture Blog (/blog).',
+    items: [
+      '24/7 Baileys Worker + Neon PostgreSQL Command Bus (npm run worker:whatsapp & Dockerfile.worker)',
+      'Zero-config PostgreSQL Media Vault (<= 4 MB PDFs, images & browser PTT voice notes + Whisper/Gemini STT)',
+      'Autonomous Booked WhatsApp reply classification & $2.00 Stripe outcome metering',
+      'Automated 24h & 15m WhatsApp meeting reminders on /meet/[slug] (CONFIRM / RESCHEDULE)',
+      'Interactive Engineering & Open-Source Architecture Blog at /blog + RSS feed',
+    ],
+  },
+  {
     date: 'Jun 24, 2026',
     version: 'v2.4',
     badge: 'New',

@@ -1,9 +1,21 @@
 import type { MetadataRoute } from 'next'
+import { ENGINEERING_POSTS } from '@/lib/engineeringBlog'
 
 const BASE = 'https://outreachai.in'
 
 export default function sitemap(): MetadataRoute.Sitemap {
   const now = new Date()
+
+  const blogEntries: MetadataRoute.Sitemap = [
+    { url: `${BASE}/blog`, lastModified: now, changeFrequency: 'weekly', priority: 0.9 },
+    { url: `${BASE}/blog/rss.xml`, lastModified: now, changeFrequency: 'weekly', priority: 0.7 },
+    ...ENGINEERING_POSTS.map((post) => ({
+      url: `${BASE}/blog/${post.slug}`,
+      lastModified: now,
+      changeFrequency: 'monthly' as const,
+      priority: 0.9,
+    })),
+  ]
 
   const staticPages: MetadataRoute.Sitemap = [
     // Core marketing & acquisition pages
@@ -34,5 +46,5 @@ export default function sitemap(): MetadataRoute.Sitemap {
     { url: `${BASE}/terms`,              lastModified: now, changeFrequency: 'yearly',  priority: 0.3 },
   ]
 
-  return staticPages
+  return [...staticPages, ...blogEntries]
 }

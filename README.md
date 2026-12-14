@@ -1,13 +1,14 @@
 # OutreachAI — LinkedIn Outreach at Scale
 
 [![Live](https://img.shields.io/badge/live-outreachai.in-blue?style=flat-square)](https://outreachai.in)
+[![Engineering Blog](https://img.shields.io/badge/architecture-outreachai.in%2Fblog-10b981?style=flat-square)](https://outreachai.in/blog)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=flat-square)](LICENSE)
-[![Next.js](https://img.shields.io/badge/Next.js-15-black?style=flat-square)](https://nextjs.org)
+[![Next.js](https://img.shields.io/badge/Next.js-16-black?style=flat-square)](https://nextjs.org)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind-v4-38bdf8?style=flat-square)](https://tailwindcss.com)
 
-**AI-powered LinkedIn outreach, email campaigns, CRM, and lead management — free during beta.**
+**Open-source AI sales infrastructure: multi-channel outreach (LinkedIn, Email & Native WhatsApp), outcome-metered AI agents, CRM, and Model Context Protocol (MCP) server.**
 
-> Live at **[outreachai.in](https://outreachai.in)**
+> Live at **[outreachai.in](https://outreachai.in)** · Interactive System Architecture & Contributor Tracks at **[outreachai.in/blog](https://outreachai.in/blog)**
 
 ---
 
