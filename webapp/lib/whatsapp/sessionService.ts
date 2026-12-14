@@ -525,21 +525,13 @@ export async function startSession(
     const effectiveOrgId = orgId ?? prior?.orgId ?? null
     const effectiveOrgPhone = knownOrgPhone ?? prior?.orgPhone ?? null
 
-    // IMPORTANT: Upsert wa_phone BEFORE acquirePhoneSocketLease so brand-new phones exist in PG
-    // when updateMany claims the single-leader lease.
+    // Never upsert here: only explicit `createPhone()` inserts into `wa_phones`.
+    // Using `updateMany` ensures a deleted phone slot can never be resurrected by another Lambda.
     if (effectiveOrgId) {
       await prisma.wa_phone
-        .upsert({
-          where: { phoneId },
-          create: {
-            phoneId,
-            orgId: effectiveOrgId,
-            orgPhone: effectiveOrgPhone,
-            waState: 'CONNECTING',
-            isReady: false,
-            isBrowserOpen: true,
-          },
-          update: {
+        .updateMany({
+          where: { phoneId, orgId: effectiveOrgId },
+          data: {
             waState: 'CONNECTING',
             isBrowserOpen: true,
           },
@@ -664,16 +656,9 @@ export async function startSession(
         session!.qrDataUrl = await renderQrDataUrl(qr)
         if (session!.orgId) {
           await prisma.wa_phone
-            .upsert({
-              where: { phoneId },
-              create: {
-                phoneId,
-                orgId: session!.orgId,
-                waState: 'WAITING_FOR_QR',
-                isReady: false,
-                qrCode: qr,
-              },
-              update: {
+            .updateMany({
+              where: { phoneId, orgId: session!.orgId },
+              data: {
                 waState: 'WAITING_FOR_QR',
                 isReady: false,
                 qrCode: qr,
@@ -707,27 +692,16 @@ export async function startSession(
 
         if (session!.orgId) {
           await prisma.wa_phone
-            .upsert({
-              where: { phoneId },
-              create: {
-                phoneId,
-                orgId: session!.orgId,
+            .updateMany({
+              where: { phoneId, orgId: session!.orgId },
+              data: {
                 orgPhone: connectedPhone,
                 waState: 'CONNECTED',
                 isReady: true,
                 qrCode: null,
                 pairingCode: null,
                 connectedAt: new Date(),
-                displayName: sock.user?.name ?? null,
-              },
-              update: {
-                orgPhone: connectedPhone,
-                waState: 'CONNECTED',
-                isReady: true,
-                qrCode: null,
-                pairingCode: null,
-                connectedAt: new Date(),
-                displayName: sock.user?.name ?? undefined,
+                ...(sock.user?.name ? { displayName: sock.user.name } : {}),
               },
             })
             .catch(() => {})
@@ -1164,6 +1138,23 @@ export async function createPhone(orgId: string) {
       }
     }
   }
+
+  await prisma.wa_phone
+    .upsert({
+      where: { phoneId },
+      create: {
+        phoneId,
+        orgId,
+        waState: 'CONNECTING',
+        isReady: false,
+        isBrowserOpen: true,
+      },
+      update: {
+        waState: 'CONNECTING',
+        isBrowserOpen: true,
+      },
+    })
+    .catch(() => {})
 
   await startSession(phoneId, orgId)
   for (let i = 0; i < 18; i++) {
