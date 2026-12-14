@@ -318,6 +318,8 @@ export default function WhatsAppHubPage() {
   const toPhoneInputRef = useRef<HTMLInputElement | null>(null)
   const chatComposeRef = useRef<HTMLTextAreaElement | null>(null)
   const bcastComposeRef = useRef<HTMLTextAreaElement | null>(null)
+  const loadHubSeqRef = useRef(0)
+  const loadMsgsSeqRef = useRef(0)
 
   const activeChat = useMemo(
     () => (selectedChatId ? chats.find((c) => c.chat_id === selectedChatId) ?? null : null),
@@ -381,7 +383,9 @@ export default function WhatsAppHubPage() {
   }, [chats, chatSearch, chatLabelFilter, showArchived])
 
   const loadHub = useCallback(async () => {
+    const seq = ++loadHubSeqRef.current
     try {
+      const noStore: RequestInit = { cache: 'no-store' }
       const [
         anRes,
         phRes,
@@ -398,33 +402,49 @@ export default function WhatsAppHubPage() {
         wkRes,
         ooRes,
       ] = await Promise.all([
-        fetch('/api/v2/wa/api/analytics'),
-        fetch('/api/settings/whatsapp/phone'),
-        fetch('/api/v2/wa/api/chats?include_archived=true'),
-        fetch('/api/v2/wa/api/scheduled'),
-        fetch('/api/v2/wa/api/ai-agent'),
-        fetch('/api/v2/wa/v1/knowledge-base'),
-        fetch('/api/v2/wa/api/labels'),
-        fetch('/api/v2/wa/api/tickets'),
-        fetch('/api/v2/wa/api/webhooks'),
-        fetch('/api/v2/wa/api/webhooks/signing-key'),
-        fetch('/api/v2/wa/api/broadcasts'),
-        fetch('/api/lead-lists'),
-        fetch('/api/v2/wa/worker-status'),
-        fetch('/api/v2/wa/api/opt-outs').catch(() => null),
+        fetch('/api/v2/wa/api/analytics', noStore),
+        fetch('/api/settings/whatsapp/phone', noStore),
+        fetch('/api/v2/wa/api/chats?include_archived=true', noStore),
+        fetch('/api/v2/wa/api/scheduled', noStore),
+        fetch('/api/v2/wa/api/ai-agent', noStore),
+        fetch('/api/v2/wa/v1/knowledge-base', noStore),
+        fetch('/api/v2/wa/api/labels', noStore),
+        fetch('/api/v2/wa/api/tickets', noStore),
+        fetch('/api/v2/wa/api/webhooks', noStore),
+        fetch('/api/v2/wa/api/webhooks/signing-key', noStore),
+        fetch('/api/v2/wa/api/broadcasts', noStore),
+        fetch('/api/lead-lists', noStore),
+        fetch('/api/v2/wa/worker-status', noStore),
+        fetch('/api/v2/wa/api/opt-outs', noStore).catch(() => null),
       ])
 
-      if (anRes.ok) {
-        const j = await anRes.json()
-        setAnalytics(j.data ?? null)
-      }
-      if (phRes.ok) {
-        const j = await phRes.json()
-        setPhones(Array.isArray(j) ? j : (j.data ?? []))
-      }
-      if (chRes.ok) {
-        const j = await chRes.json()
-        const list: WaChatSummary[] = j.data?.chats ?? []
+      // Discard out-of-order responses when a newer mutation or loadHub() has started
+      if (seq !== loadHubSeqRef.current) return
+
+      const [anJ, phJ, chJ, scJ, aiJ, kbJ, lbJ, tkJ, whJ, skJ, bcJ, llJ, wkJ, ooJ] =
+        await Promise.all([
+          anRes.ok ? anRes.json().catch(() => null) : null,
+          phRes.ok ? phRes.json().catch(() => null) : null,
+          chRes.ok ? chRes.json().catch(() => null) : null,
+          scRes.ok ? scRes.json().catch(() => null) : null,
+          aiRes.ok ? aiRes.json().catch(() => null) : null,
+          kbRes.ok ? kbRes.json().catch(() => null) : null,
+          lbRes.ok ? lbRes.json().catch(() => null) : null,
+          tkRes.ok ? tkRes.json().catch(() => null) : null,
+          whRes.ok ? whRes.json().catch(() => null) : null,
+          skRes.ok ? skRes.json().catch(() => null) : null,
+          bcRes.ok ? bcRes.json().catch(() => null) : null,
+          llRes.ok ? llRes.json().catch(() => null) : null,
+          wkRes.ok ? wkRes.json().catch(() => null) : null,
+          ooRes && ooRes.ok ? ooRes.json().catch(() => null) : null,
+        ])
+
+      if (seq !== loadHubSeqRef.current) return
+
+      if (anJ) setAnalytics(anJ.data ?? null)
+      if (phJ) setPhones(Array.isArray(phJ) ? phJ : (phJ.data ?? []))
+      if (chJ) {
+        const list: WaChatSummary[] = chJ.data?.chats ?? []
         setChats(list)
         const queryPhone =
           typeof window !== 'undefined'
@@ -446,65 +466,36 @@ export default function WhatsAppHubPage() {
           )
         }
       }
-      if (scRes.ok) {
-        const j = await scRes.json()
-        setScheduled(j.data ?? [])
+      if (scJ) setScheduled(scJ.data ?? [])
+      if (aiJ?.data) {
+        setAiEnabled(Boolean(aiJ.data.enabled))
+        setAiNickname(aiJ.data.nickname || 'AI Sales Assistant')
+        setAiInstructions(aiJ.data.instructions || '')
+        if (aiJ.data.archetype) setAiArchetype(aiJ.data.archetype)
+        if (typeof aiJ.data.delaySeconds === 'number') setAiDelaySeconds(aiJ.data.delaySeconds)
       }
-      if (aiRes.ok) {
-        const j = await aiRes.json()
-        if (j.data) {
-          setAiEnabled(Boolean(j.data.enabled))
-          setAiNickname(j.data.nickname || 'AI Sales Assistant')
-          setAiInstructions(j.data.instructions || '')
-          if (j.data.archetype) setAiArchetype(j.data.archetype)
-          if (typeof j.data.delaySeconds === 'number') setAiDelaySeconds(j.data.delaySeconds)
-        }
-      }
-      if (kbRes.ok) {
-        const j = await kbRes.json()
-        setFaqs(j.data ?? [])
-      }
-      if (lbRes.ok) {
-        const j = await lbRes.json()
-        setLabels(j.data ?? [])
-      }
-      if (tkRes.ok) {
-        const j = await tkRes.json()
-        setTickets(j.data ?? [])
-      }
-      if (whRes.ok) {
-        const j = await whRes.json()
-        setWebhooks(j.data ?? [])
-      }
-      if (skRes.ok) {
-        const j = await skRes.json()
-        setSigningKey(j.data?.signing_key ?? null)
-      }
-      if (bcRes.ok) {
-        const j = await bcRes.json()
-        setBroadcasts(j.data ?? [])
-      }
-      if (llRes.ok) {
-        const j = await llRes.json()
-        if (Array.isArray(j)) setLeadLists(j)
-      }
-      if (wkRes.ok) {
-        const j = await wkRes.json()
-        setWorkerStatus(j.data ?? null)
-      }
-      if (ooRes && ooRes.ok) {
-        const j = await ooRes.json().catch(() => ({}))
-        const list = Array.isArray(j.data)
-          ? j.data
-          : Array.isArray(j.data?.optOuts)
-            ? j.data.optOuts
-            : Array.isArray(j.optOuts)
-              ? j.optOuts
+      if (kbJ) setFaqs(kbJ.data ?? [])
+      if (lbJ) setLabels(lbJ.data ?? [])
+      if (tkJ) setTickets(tkJ.data ?? [])
+      if (whJ) setWebhooks(whJ.data ?? [])
+      if (skJ) setSigningKey(skJ.data?.signing_key ?? null)
+      if (bcJ) setBroadcasts(bcJ.data ?? [])
+      if (Array.isArray(llJ)) setLeadLists(llJ)
+      if (wkJ) setWorkerStatus(wkJ.data ?? null)
+      if (ooJ) {
+        const list = Array.isArray(ooJ.data)
+          ? ooJ.data
+          : Array.isArray(ooJ.data?.optOuts)
+            ? ooJ.data.optOuts
+            : Array.isArray(ooJ.optOuts)
+              ? ooJ.optOuts
               : []
         setOptOuts(list)
       }
     } finally {
-      setLoading(false)
+      if (seq === loadHubSeqRef.current) {
+        setLoading(false)
+      }
     }
   }, [])
 
@@ -513,15 +504,22 @@ export default function WhatsAppHubPage() {
   }, [loadHub])
 
   const loadChatMessages = useCallback(async (chatId: string) => {
+    const mSeq = ++loadMsgsSeqRef.current
     setMessagesLoading(true)
     try {
-      const res = await fetch(`/api/v2/wa/v1/messages?chat_id=${encodeURIComponent(chatId)}&limit=100`)
-      if (!res.ok) return
+      const res = await fetch(
+        `/api/v2/wa/v1/messages?chat_id=${encodeURIComponent(chatId)}&limit=100`,
+        { cache: 'no-store' },
+      )
+      if (!res.ok || mSeq !== loadMsgsSeqRef.current) return
       const j = await res.json()
+      if (mSeq !== loadMsgsSeqRef.current) return
       const list: WaMessageItem[] = j.data?.messages ?? []
       setMessages([...list].reverse())
     } finally {
-      setMessagesLoading(false)
+      if (mSeq === loadMsgsSeqRef.current) {
+        setMessagesLoading(false)
+      }
     }
   }, [])
 
@@ -637,6 +635,17 @@ export default function WhatsAppHubPage() {
 
   async function handleAssignChatLabel(chatId: string, labelId: string) {
     if (!labelId) return
+    ++loadHubSeqRef.current
+    const matchedLabel = labels.find((l) => l.id === labelId)
+    if (matchedLabel) {
+      setChats((prev) =>
+        prev.map((c) =>
+          c.chat_id === chatId && !(c.labels ?? []).some((l) => l.id === labelId)
+            ? { ...c, labels: [...(c.labels ?? []), matchedLabel] }
+            : c,
+        ),
+      )
+    }
     const res = await fetch(`/api/v2/wa/api/chats/${encodeURIComponent(chatId)}/labels`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -645,6 +654,7 @@ export default function WhatsAppHubPage() {
     if (!res.ok) {
       const j = await res.json().catch(() => ({}))
       toast({ title: 'Could not assign label', description: j.message || 'Try again.', variant: 'error' })
+      await loadHub()
       return
     }
     toast({ title: 'Label assigned', variant: 'success' })
@@ -652,12 +662,21 @@ export default function WhatsAppHubPage() {
   }
 
   async function handleRemoveChatLabel(chatId: string, labelId: string) {
+    ++loadHubSeqRef.current
+    setChats((prev) =>
+      prev.map((c) =>
+        c.chat_id === chatId
+          ? { ...c, labels: (c.labels ?? []).filter((l) => l.id !== labelId) }
+          : c,
+      ),
+    )
     const res = await fetch(
       `/api/v2/wa/api/chats/${encodeURIComponent(chatId)}/labels/${encodeURIComponent(labelId)}`,
       { method: 'DELETE' },
     )
     if (!res.ok) {
       toast({ title: 'Could not remove label', variant: 'error' })
+      await loadHub()
       return
     }
     await loadHub()
@@ -668,6 +687,7 @@ export default function WhatsAppHubPage() {
     const nextArchived = !currentlyArchived
     setBusy(`arch_${chat.chat_id}`)
     try {
+      ++loadHubSeqRef.current
       let res = await fetch(`/api/v2/wa/api/chats/${encodeURIComponent(chat.chat_id)}/archive`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -692,6 +712,10 @@ export default function WhatsAppHubPage() {
             : c,
         ),
       )
+      const archDigits = extractDigits(chat.chat_id)
+      if (nextArchived) {
+        setWaMeFallbackBanner((prev) => (prev?.phone === archDigits ? null : prev))
+      }
       if (nextArchived && !showArchived && selectedChatId === chat.chat_id) {
         setSelectedChatId(null)
       }
@@ -715,6 +739,7 @@ export default function WhatsAppHubPage() {
     if (!ok) return
     setBusy(`del_chat_${chatId}`)
     try {
+      ++loadHubSeqRef.current
       const res = await fetch(`/api/v2/wa/api/chats/${encodeURIComponent(chatId)}`, {
         method: 'DELETE',
       })
@@ -723,6 +748,9 @@ export default function WhatsAppHubPage() {
         toast({ title: 'Could not delete thread', description: j.message || 'Try again.', variant: 'error' })
         return
       }
+      const delDigits = extractDigits(chatId)
+      setWaMeFallbackBanner((prev) => (prev?.phone === delDigits ? null : prev))
+      setChats((prev) => prev.filter((c) => c.chat_id !== chatId))
       if (selectedChatId === chatId) {
         setSelectedChatId(null)
         setMessages([])
@@ -1207,6 +1235,7 @@ export default function WhatsAppHubPage() {
     if (!ok) return
     setBusy(`bcast_del_${id}`)
     try {
+      ++loadHubSeqRef.current
       const res = await fetch(`/api/v2/wa/api/broadcasts/${encodeURIComponent(id)}`, {
         method: 'DELETE',
       })
@@ -1214,6 +1243,7 @@ export default function WhatsAppHubPage() {
         toast({ title: 'Could not delete broadcast', variant: 'error' })
         return
       }
+      setBroadcasts((prev) => prev.filter((b) => b.id !== id))
       toast({ title: 'Broadcast deleted', variant: 'success' })
       await loadHub()
     } finally {
@@ -1329,6 +1359,7 @@ export default function WhatsAppHubPage() {
   async function handleRotateSigningKey() {
     setBusy('rotate_sk')
     try {
+      ++loadHubSeqRef.current
       const res = await fetch('/api/v2/wa/api/webhooks/signing-key/regenerate', {
         method: 'POST',
       })
@@ -1337,6 +1368,7 @@ export default function WhatsAppHubPage() {
         toast({ title: 'Could not rotate signing key', description: j.message || 'Try again.', variant: 'error' })
         return
       }
+      ++loadHubSeqRef.current
       setSigningKey(j.data?.signing_key ?? null)
       toast({ title: 'Webhook HMAC signing key rotated', variant: 'success' })
     } finally {
