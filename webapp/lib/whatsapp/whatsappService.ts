@@ -1,7 +1,6 @@
 import crypto from 'crypto'
 import type { NextRequest } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { auth } from '@/lib/auth'
 import { encrypt, safeDecrypt } from '@/lib/encryption'
 import { generateText } from '@/lib/ai'
 
@@ -104,6 +103,7 @@ export async function resolveWaOrgFromRequest(
     return { org, userId: org.userId ?? null }
   }
 
+  const { auth } = await import('@/lib/auth')
   const session = await auth()
   if (!session?.user?.id) return null
   const org = await ensureUserWaOrg(session.user.id)
@@ -676,7 +676,15 @@ export class WhatsappService {
 
   async createScheduled(
     orgId: string,
-    data: { chatId: string; orgPhone: string; message: string; scheduledAt: Date },
+    data: {
+      chatId: string
+      orgPhone: string
+      message: string
+      scheduledAt: Date
+      mediaUrl?: string | null
+      mediaType?: string | null
+      mediaFilename?: string | null
+    },
   ) {
     const jid = data.chatId.includes('@')
       ? data.chatId
@@ -687,6 +695,9 @@ export class WhatsappService {
         chatId: jid,
         orgPhone: data.orgPhone,
         message: data.message,
+        mediaUrl: data.mediaUrl || null,
+        mediaType: data.mediaType || null,
+        mediaFilename: data.mediaFilename || null,
         scheduledAt: data.scheduledAt,
         status: 'pending',
       },

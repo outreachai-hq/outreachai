@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
-import { ensureUserWaOrg, persistWaMessageRecord } from '@/lib/whatsapp'
+import {
+  ensureUserWaOrg,
+  persistWaMessageRecord,
+  storeMediaAsset,
+  transcribeInboundVoiceNote,
+} from '@/lib/whatsapp'
 import { normalizeWhatsAppDigits } from '@/lib/whatsapp/sendHelper'
 import { handleInboundWhatsAppMessage } from '@/lib/booked/whatsappReplyHandler'
 
@@ -9,10 +14,10 @@ export const dynamic = 'force-dynamic'
 
 /**
  * POST /api/booked/simulate-whatsapp-reply
- * Body: { runId: string, replyText?: string, phone?: string }
- * Simulates (or ingests) an inbound prospect WhatsApp reply for a Booked AgentRun,
- * persisting the inbound WhatsApp message, running AI classification, firing the
- * $2.00 `positive_reply` Stripe Billing meter on interested replies, and generating/sending
+ * Body: { runId: string, replyText?: string, phone?: string, audioBase64?: string, audioMimeType?: string }
+ * Simulates (or ingests) an inbound prospect WhatsApp text or PTT voice-note reply for a Booked AgentRun,
+ * storing inbound audio in Media Vault, auto-transcribing voice notes, running AI classification,
+ * firing the $2.00 `positive_reply` Stripe Billing meter on interested replies, and generating/sending
  * the autonomous booking-link response.
  */
 export async function POST(req: NextRequest) {
@@ -24,9 +29,14 @@ export async function POST(req: NextRequest) {
 
   const body = await req.json().catch(() => ({}))
   const runId = String(body.runId || '').trim()
-  const replyText = String(
-    body.replyText || 'Yes, sounds very interesting! Send over your calendar link for Tuesday.',
-  ).trim()
+  const rawAudioB64 =
+    typeof body.audioBase64 === 'string'
+      ? body.audioBase64.replace(/^data:[^;]+;base64,/, '').trim()
+      : ''
+  const audioMimeType =
+    typeof body.audioMimeType === 'string' && body.audioMimeType.trim()
+      ? body.audioMimeType.trim()
+      : 'audio/ogg'
 
   if (!runId) {
     return NextResponse.json({ error: 'runId is required' }, { status: 400 })
@@ -62,6 +72,33 @@ export async function POST(req: NextRequest) {
   }
 
   const org = await ensureUserWaOrg(userId)
+  let inboundMediaUrl: string | null = null
+  let replyText = String(body.replyText || '').trim()
+  let transcribedVoice: string | null = null
+
+  if (rawAudioB64) {
+    const audioBuf = Buffer.from(rawAudioB64, 'base64')
+    transcribedVoice = await transcribeInboundVoiceNote(audioBuf, audioMimeType)
+    const fallbackTranscript =
+      transcribedVoice ||
+      replyText ||
+      'Yes, heard your note — send over your calendar link for Tuesday!'
+    const stored = await storeMediaAsset({
+      orgId: org.id,
+      direction: 'inbound',
+      mediaType: 'ptt',
+      fileName: `inbound-voice-${Date.now()}.ogg`,
+      mimeType: audioMimeType,
+      buffer: audioBuf,
+      transcript: fallbackTranscript,
+      originHint: req.nextUrl.origin,
+    })
+    inboundMediaUrl = stored.publicUrl
+    replyText = fallbackTranscript
+  } else if (!replyText) {
+    replyText = 'Yes, sounds very interesting! Send over your calendar link for Tuesday.'
+  }
+
   const msgId = `sim_in_${Date.now()}`
   await persistWaMessageRecord({
     unique_id: msgId,
@@ -72,10 +109,10 @@ export async function POST(req: NextRequest) {
     sender_phone: `${digits}@s.whatsapp.net`,
     sender_name: `${run.lead.firstName} ${run.lead.lastName ?? ''}`.trim(),
     body: replyText,
-    message_type: 'chat',
+    message_type: inboundMediaUrl ? 'ptt' : 'chat',
     duration: null,
     timestamp: new Date().toISOString(),
-    media_path: null,
+    media_path: inboundMediaUrl,
     is_deleted: false,
     from_me: false,
     fromMe: false,
@@ -97,6 +134,8 @@ export async function POST(req: NextRequest) {
   return NextResponse.json({
     ok: true,
     ...result,
+    inboundMediaUrl,
+    transcript: rawAudioB64 ? replyText : null,
     meteredOutcome: outcome
       ? {
           id: outcome.id,

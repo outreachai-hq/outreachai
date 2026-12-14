@@ -1905,10 +1905,13 @@ export default function SettingsPage() {
                 <span className="text-lg leading-none">📱</span>
               </div>
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-base font-semibold text-gray-900 dark:text-white">WhatsApp</h2>
                   <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300">
                     Native Baileys Engine · Built-In
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300">
+                    24/7 Worker Bus + Media Vault Ready
                   </span>
                 </div>
                 <p className="text-xs text-gray-500 dark:text-gray-400">

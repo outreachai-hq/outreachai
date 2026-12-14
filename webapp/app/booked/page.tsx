@@ -30,6 +30,7 @@ import {
 import AppShell from '@/components/AppShell'
 import { ConnectEmailForm } from '@/components/ConnectEmailForm'
 import { useToast } from '@/components/ToastProvider'
+import WhatsAppMediaBar, { type WaAttachedMedia } from '@/components/WhatsAppMediaBar'
 import { BookedWizard } from '@/components/booked/BookedWizard'
 import { BookedRunDrawer } from '@/components/booked/BookedRunDrawer'
 import { LinkedInAutopilotBanner } from '@/components/LinkedInAutopilotBanner'
@@ -148,6 +149,7 @@ export default function BookedPage() {
     phone: string
     message: string
   } | null>(null)
+  const [waModalMedia, setWaModalMedia] = useState<WaAttachedMedia | null>(null)
 
   useEffect(() => {
     setAutopilotBatch(loadAutopilotBatchFromSession())
@@ -324,7 +326,11 @@ export default function BookedPage() {
     }
     setBusyAction(`wa_modal_${waModal.runId}`)
     try {
-      const waMeUrl = `https://wa.me/${digits}?text=${encodeURIComponent(waModal.message)}`
+      const mediaSuffix = waModalMedia
+        ? `\n\n${waModalMedia.mediaType === 'ptt' ? '🎙️ Voice Note' : '📄 Attachment'} (${waModalMedia.mediaFilename}): ${waModalMedia.mediaUrl}`
+        : ''
+      const fullText = `${waModal.message}${mediaSuffix}`.trim()
+      const waMeUrl = `https://wa.me/${digits}?text=${encodeURIComponent(fullText)}`
       window.open(waMeUrl, '_blank', 'noopener,noreferrer')
       const res = await fetch('/api/booked/blast', {
         method: 'POST',
@@ -334,6 +340,9 @@ export default function BookedPage() {
           runId: waModal.runId,
           phone: digits,
           message: waModal.message,
+          mediaUrl: waModalMedia?.mediaUrl ?? null,
+          mediaType: waModalMedia?.mediaType ?? null,
+          mediaFilename: waModalMedia?.mediaFilename ?? null,
         }),
       })
       if (res.ok) {
@@ -341,6 +350,7 @@ export default function BookedPage() {
         setActionMsg(msg)
         toast({ title: 'WhatsApp Launched', description: msg, variant: 'success' })
         setWaModal(null)
+        setWaModalMedia(null)
         await refreshAll()
       }
     } finally {
@@ -1457,6 +1467,13 @@ export default function BookedPage() {
                     onChange={(e) => setWaModal({ ...waModal, message: e.target.value })}
                     className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2 text-xs sm:text-sm text-gray-900 dark:text-white"
                   />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">
+                    Attach 1-Pager PDF, Image, or Voice Note (Optional)
+                  </label>
+                  <WhatsAppMediaBar value={waModalMedia} onChange={setWaModalMedia} compact />
                 </div>
 
                 <div className="flex items-center justify-end gap-2 pt-1">

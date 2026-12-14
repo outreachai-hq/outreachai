@@ -2,6 +2,7 @@ import crypto from 'crypto'
 import { EventEmitter } from 'events'
 import makeWASocket, {
   DisconnectReason,
+  downloadMediaMessage,
   fetchLatestBaileysVersion,
   getContentType,
   isJidGroup,
@@ -13,8 +14,21 @@ import QRCode from 'qrcode'
 import { prisma } from '@/lib/prisma'
 import { Activity } from '@/lib/activity'
 import { runWorkflowsForEvent } from '@/lib/workflowEngine'
+import {
+  MAX_MEDIA_VAULT_BYTES,
+  resolveVaultBufferFromUrl,
+  storeMediaAsset,
+  transcribeInboundVoiceNote,
+} from './mediaVault'
 import { clearPostgresAuthState, loadPostgresAuthState } from './postgresAuthState'
 import { whatsappService } from './whatsappService'
+import {
+  acquirePhoneSocketLease,
+  dispatchWorkerCommand,
+  getActiveWorkerStatus,
+  isDedicatedWorkerProcess,
+  releasePhoneSocketLease,
+} from './workerBus'
 
 export interface WaMessageRecord {
   unique_id: string
@@ -54,12 +68,15 @@ export interface WaSession {
   state: 'connecting' | 'waiting_for_qr' | 'connected' | 'disconnected'
   qrCode: string | null
   qrDataUrl: string | null
+  pairingCode?: string | null
   sock: WASocket | null
   deleted?: boolean
   messages: WaMessageRecord[]
   notifications: WaNotificationRecord[]
-  messageMap: Map<string, WaMessageRecord>
+  messageMap: Map<string, WaSessionMessageRecord>
 }
+
+type WaSessionMessageRecord = WaMessageRecord
 
 interface GlobalWaState {
   sessions: Map<string, WaSession>
@@ -382,6 +399,7 @@ function phoneData(s: WaSession) {
     org_phone: s.orgPhone,
     qr_code: s.qrCode,
     qr_code_data_url: s.qrDataUrl,
+    pairing_code: s.pairingCode ?? null,
     is_browser_open: s.state !== 'disconnected',
   }
 }
@@ -392,9 +410,46 @@ export async function startSession(
   knownOrgPhone?: string | null,
 ): Promise<void> {
   if (rt.startingSet.has(phoneId)) return
+
+  // Prevent Baileys 440 connectionReplaced stream fights: if a 24/7 dedicated worker is
+  // actively heartbeating, web/serverless instances never open competing WebSockets.
+  if (!isDedicatedWorkerProcess()) {
+    const workerStatus = await getActiveWorkerStatus()
+    if (workerStatus.online && orgId) {
+      await prisma.wa_phone
+        .upsert({
+          where: { phoneId },
+          create: {
+            phoneId,
+            orgId,
+            orgPhone: knownOrgPhone ?? null,
+            waState: 'CONNECTING',
+            isReady: false,
+            isBrowserOpen: true,
+          },
+          update: { isBrowserOpen: true },
+        })
+        .catch(() => {})
+      await dispatchWorkerCommand({
+        orgId,
+        phoneId,
+        action: 'start_session',
+        payload: { knownOrgPhone: knownOrgPhone ?? null },
+        timeoutMs: 4_000,
+      }).catch(() => {})
+      return
+    }
+  }
+
   rt.startingSet.add(phoneId)
 
   try {
+    if (isDedicatedWorkerProcess()) {
+      const workerOwner = process.env.WA_WORKER_ID || `worker_${process.pid}`
+      const leased = await acquirePhoneSocketLease(phoneId, workerOwner)
+      if (!leased) return
+    }
+
     let session = rt.sessions.get(phoneId)
     if (!session) {
       session = {
@@ -661,6 +716,73 @@ export async function startSession(
         const isNew = !session!.messageMap.has(msg.key.id || '')
         const record = buildMessageRecord(msg, session!.orgPhone)
         record.org_id = session!.orgId
+
+        // Download inbound prospect media (PDFs, images, PTT voice notes <= 4 MB) into Media Vault
+        // and auto-transcribe inbound voice notes for Unified Inbox & Booked AI classification!
+        if (
+          isNew &&
+          !record.from_me &&
+          session!.orgId &&
+          mtype &&
+          ['imageMessage', 'documentMessage', 'audioMessage', 'videoMessage'].includes(mtype)
+        ) {
+          try {
+            const rawMedia = (msg.message as Record<string, unknown>)[mtype] as
+              | {
+                  mimetype?: string
+                  fileName?: string
+                  seconds?: number
+                  ptt?: boolean
+                  fileLength?: number | { low?: number }
+                }
+              | undefined
+            const rawLen =
+              typeof rawMedia?.fileLength === 'number'
+                ? rawMedia.fileLength
+                : Number(rawMedia?.fileLength?.low || 0)
+
+            if (!rawLen || rawLen <= MAX_MEDIA_VAULT_BYTES) {
+              const dlBuf = await downloadMediaMessage(msg, 'buffer', {})
+              if (Buffer.isBuffer(dlBuf) && dlBuf.byteLength > 0 && dlBuf.byteLength <= MAX_MEDIA_VAULT_BYTES) {
+                const isVoice = mtype === 'audioMessage'
+                const isPtt = isVoice && Boolean(rawMedia?.ptt)
+                const mime =
+                  rawMedia?.mimetype ||
+                  (isVoice
+                    ? 'audio/ogg'
+                    : mtype === 'imageMessage'
+                      ? 'image/jpeg'
+                      : 'application/octet-stream')
+                const transcript = isVoice ? await transcribeInboundVoiceNote(dlBuf, mime) : null
+                const stored = await storeMediaAsset({
+                  orgId: session!.orgId,
+                  direction: 'inbound',
+                  mediaType: isPtt ? 'ptt' : record.message_type,
+                  fileName: rawMedia?.fileName || null,
+                  mimeType: mime,
+                  buffer: dlBuf,
+                  durationSec: typeof rawMedia?.seconds === 'number' ? rawMedia.seconds : null,
+                  transcript,
+                })
+                record.media_path = stored.publicUrl
+                if (isPtt) record.message_type = 'ptt'
+                if (typeof rawMedia?.seconds === 'number') {
+                  record.duration = rawMedia.seconds
+                }
+                if (isVoice) {
+                  record.body = transcript
+                    ? transcript
+                    : record.body || '[Voice note received]'
+                } else if (!record.body && rawMedia?.fileName) {
+                  record.body = `[Attachment: ${rawMedia.fileName}]`
+                }
+              }
+            }
+          } catch {
+            // Non-fatal if WhatsApp CDN media download fails
+          }
+        }
+
         pushToBuffer(session!.messages, record)
         session!.messageMap.set(record.unique_id, record)
         await persistWaMessageRecord(record)
@@ -756,6 +878,10 @@ export async function startSession(
 
 export async function bootstrap(): Promise<void> {
   if (rt.bootstrapped) return
+  if (!isDedicatedWorkerProcess()) {
+    const workerStatus = await getActiveWorkerStatus()
+    if (workerStatus.online) return
+  }
   rt.bootstrapped = true
   const dbPhones = await prisma.wa_phone.findMany().catch(() => [])
   for (const p of dbPhones) {
@@ -791,6 +917,47 @@ export function getSessionByPhone(orgPhone: string, orgId?: string | null): WaSe
 
 export async function createPhone(orgId: string) {
   const phoneId = crypto.randomUUID()
+
+  if (!isDedicatedWorkerProcess()) {
+    const workerStatus = await getActiveWorkerStatus()
+    if (workerStatus.online) {
+      await prisma.wa_phone
+        .create({
+          data: {
+            phoneId,
+            orgId,
+            waState: 'CONNECTING',
+            isReady: false,
+            isBrowserOpen: true,
+          },
+        })
+        .catch(() => {})
+      await dispatchWorkerCommand({
+        orgId,
+        phoneId,
+        action: 'start_session',
+        payload: {},
+        timeoutMs: 6_000,
+      }).catch(() => {})
+
+      const row = await prisma.wa_phone.findUnique({ where: { phoneId } }).catch(() => null)
+      const qrDataUrl = row?.qrCode
+        ? await QRCode.toDataURL(row.qrCode, { width: 256, margin: 2 }).catch(() => null)
+        : null
+      return {
+        phone_id: phoneId,
+        org_id: orgId,
+        wa_state: row?.isReady ? 'CONNECTED' : 'DISCONNECTED',
+        is_ready: Boolean(row?.isReady),
+        org_phone: row?.orgPhone ?? null,
+        qr_code: row?.qrCode ?? null,
+        qr_code_data_url: qrDataUrl,
+        pairing_code: row?.pairingCode ?? null,
+        is_browser_open: true,
+      }
+    }
+  }
+
   await startSession(phoneId, orgId)
   // Wait briefly (up to 1.8s) so Baileys often populates the first QR code immediately
   for (let i = 0; i < 6; i++) {
@@ -798,20 +965,37 @@ export async function createPhone(orgId: string) {
     if (cur?.qrCode || cur?.state === 'connected') break
     await new Promise((r) => setTimeout(r, 300))
   }
-  return phoneData(rt.sessions.get(phoneId)!)
+  const mem = rt.sessions.get(phoneId)
+  if (mem) return phoneData(mem)
+  return {
+    phone_id: phoneId,
+    org_id: orgId,
+    wa_state: 'DISCONNECTED',
+    is_ready: false,
+    org_phone: null,
+    qr_code: null,
+    qr_code_data_url: null,
+    pairing_code: null,
+    is_browser_open: true,
+  }
 }
 
 export async function getAllPhonesMerged(orgId: string) {
-  const dbRows = await prisma.wa_phone
-    .findMany({ where: { orgId }, orderBy: { createdAt: 'desc' } })
-    .catch(() => null)
+  const [dbRows, workerStatus] = await Promise.all([
+    prisma.wa_phone
+      .findMany({ where: { orgId }, orderBy: { createdAt: 'desc' } })
+      .catch(() => null),
+    isDedicatedWorkerProcess()
+      ? Promise.resolve({ online: false })
+      : getActiveWorkerStatus(),
+  ])
 
   // When PostgreSQL is reachable, `wa_phones` is authoritative across serverless Lambdas:
   // evict any stale in-memory session that was deleted on another Lambda instance.
   if (dbRows !== null) {
     const validIds = new Set(dbRows.map((r) => r.phoneId))
     for (const [id, s] of rt.sessions.entries()) {
-      if (s.orgId === orgId && !validIds.has(id)) {
+      if (s.orgId === orgId && (!validIds.has(id) || workerStatus.online)) {
         s.deleted = true
         try {
           s.sock?.end?.(undefined)
@@ -823,9 +1007,11 @@ export async function getAllPhonesMerged(orgId: string) {
   }
 
   const memByPhoneId = new Map<string, ReturnType<typeof phoneData>>()
-  for (const s of rt.sessions.values()) {
-    if (s.orgId === orgId && !s.deleted) {
-      memByPhoneId.set(s.phoneId, phoneData(s))
+  if (!workerStatus.online) {
+    for (const s of rt.sessions.values()) {
+      if (s.orgId === orgId && !s.deleted) {
+        memByPhoneId.set(s.phoneId, phoneData(s))
+      }
     }
   }
 
@@ -842,6 +1028,7 @@ export async function getAllPhonesMerged(orgId: string) {
         org_phone: row.orgPhone,
         qr_code: row.qrCode,
         qr_code_data_url: qrDataUrl,
+        pairing_code: row.pairingCode ?? null,
         is_browser_open: row.isBrowserOpen,
       })
     }
@@ -888,15 +1075,51 @@ export async function requestPairingCode(
   phoneNumber: string,
   orgId?: string | null,
 ): Promise<string> {
-  const session = resolveSession(phoneOrId, orgId)
-  if (!session) throw new Error('Phone session not found')
-  if (!session.sock) throw new Error('Phone is still initializing — try again in 2 seconds')
-  if (session.state === 'connected') throw new Error('Phone is already connected')
   const digits = phoneNumber.replace(/\D/g, '')
   if (digits.length < 7 || digits.length > 15) {
     throw new Error('Invalid phone number: enter 7–15 digits including country code')
   }
-  return session.sock.requestPairingCode(digits)
+
+  if (!isDedicatedWorkerProcess() && orgId) {
+    const workerStatus = await getActiveWorkerStatus()
+    if (workerStatus.online) {
+      const delegated = await dispatchWorkerCommand<{ code?: string }>({
+        orgId,
+        phoneId: phoneOrId,
+        action: 'request_pairing_code',
+        payload: { phoneNumber: digits },
+        timeoutMs: 9_000,
+      })
+      if (delegated.executed && delegated.result?.code) {
+        return delegated.result.code
+      }
+      throw new Error(
+        delegated.executed
+          ? 'Worker did not return a pairing code'
+          : delegated.reason,
+      )
+    }
+  }
+
+  let session = resolveSession(phoneOrId, orgId)
+  if (!session && orgId) {
+    await startSession(phoneOrId, orgId)
+    await new Promise((r) => setTimeout(r, 1400))
+    session = resolveSession(phoneOrId, orgId)
+  }
+  if (!session) throw new Error('Phone session not found')
+  if (!session.sock) throw new Error('Phone is still initializing — try again in 2 seconds')
+  if (session.state === 'connected') throw new Error('Phone is already connected')
+
+  const code = await session.sock.requestPairingCode(digits)
+  session.pairingCode = code
+  await prisma.wa_phone
+    .update({
+      where: { phoneId: session.phoneId },
+      data: { pairingCode: code },
+    })
+    .catch(() => {})
+  return code
 }
 
 export async function deletePhone(phoneOrId: string, orgId?: string | null): Promise<boolean> {
@@ -910,6 +1133,20 @@ export async function deletePhone(phoneOrId: string, orgId?: string | null): Pro
       s.sock?.end?.(undefined)
     } catch {
       // Ignore socket close error
+    }
+  }
+  if (isDedicatedWorkerProcess()) {
+    await releasePhoneSocketLease(targetId, process.env.WA_WORKER_ID || `worker_${process.pid}`)
+  } else if (orgId) {
+    const workerStatus = await getActiveWorkerStatus()
+    if (workerStatus.online) {
+      await dispatchWorkerCommand({
+        orgId,
+        phoneId: targetId,
+        action: 'delete_session',
+        payload: {},
+        timeoutMs: 4_000,
+      }).catch(() => {})
     }
   }
   await clearPostgresAuthState(targetId)
@@ -927,6 +1164,19 @@ export async function deletePhone(phoneOrId: string, orgId?: string | null): Pro
 export async function resetPhone(phoneOrId: string, orgId?: string | null): Promise<boolean> {
   const s = resolveSession(phoneOrId, orgId)
   const targetId = s?.phoneId ?? phoneOrId
+  if (!isDedicatedWorkerProcess() && orgId) {
+    const workerStatus = await getActiveWorkerStatus()
+    if (workerStatus.online) {
+      await dispatchWorkerCommand({
+        orgId,
+        phoneId: targetId,
+        action: 'reset_session',
+        payload: {},
+        timeoutMs: 6_000,
+      }).catch(() => {})
+      return true
+    }
+  }
   if (s) {
     try {
       s.sock?.end?.(undefined)
@@ -947,6 +1197,23 @@ export async function restartPhone(phoneOrId: string, orgId?: string | null): Pr
         .catch(() => null)
     : null
   if (!s && !dbRow) return false
+  const targetId = s?.phoneId ?? dbRow!.phoneId
+  const targetOrgId = s?.orgId ?? dbRow?.orgId ?? orgId ?? null
+
+  if (!isDedicatedWorkerProcess() && targetOrgId) {
+    const workerStatus = await getActiveWorkerStatus()
+    if (workerStatus.online) {
+      await dispatchWorkerCommand({
+        orgId: targetOrgId,
+        phoneId: targetId,
+        action: 'restart_session',
+        payload: {},
+        timeoutMs: 6_000,
+      }).catch(() => {})
+      return true
+    }
+  }
+
   if (s) {
     try {
       s.sock?.end?.(undefined)
@@ -954,11 +1221,7 @@ export async function restartPhone(phoneOrId: string, orgId?: string | null): Pr
       // Ignore socket close error
     }
   }
-  await startSession(
-    s?.phoneId ?? dbRow!.phoneId,
-    s?.orgId ?? dbRow?.orgId ?? orgId ?? null,
-    s?.orgPhone ?? dbRow?.orgPhone ?? null,
-  )
+  await startSession(targetId, targetOrgId, s?.orgPhone ?? dbRow?.orgPhone ?? null)
   return true
 }
 
@@ -969,6 +1232,25 @@ export async function sendMessage(
   orgId?: string | null,
 ): Promise<{ message_id: string }> {
   const s = resolveSession(orgPhone, orgId)
+  if ((!s?.sock || s.state !== 'connected') && !isDedicatedWorkerProcess() && orgId) {
+    const workerStatus = await getActiveWorkerStatus()
+    if (workerStatus.online) {
+      const delegated = await dispatchWorkerCommand<{ message_id?: string }>({
+        orgId,
+        phoneId: orgPhone,
+        action: 'send_text',
+        payload: { orgPhone, chatId, message },
+        timeoutMs: 9_000,
+      })
+      if (delegated.executed && delegated.result?.message_id) {
+        return { message_id: delegated.result.message_id }
+      }
+      throw new Error(
+        delegated.executed ? 'WhatsApp phone session not connected' : delegated.reason,
+      )
+    }
+  }
+
   if (!s?.sock || s.state !== 'connected') {
     throw new Error('WhatsApp phone session not connected')
   }
@@ -1011,6 +1293,25 @@ export async function sendReply(
   orgId?: string | null,
 ): Promise<{ message_id: string }> {
   const s = resolveSession(orgPhone, orgId)
+  if ((!s?.sock || s.state !== 'connected') && !isDedicatedWorkerProcess() && orgId) {
+    const workerStatus = await getActiveWorkerStatus()
+    if (workerStatus.online) {
+      const delegated = await dispatchWorkerCommand<{ message_id?: string }>({
+        orgId,
+        phoneId: orgPhone,
+        action: 'send_text',
+        payload: { orgPhone, chatId, message, quotedMsgId: quotedMsgId ?? null },
+        timeoutMs: 9_000,
+      })
+      if (delegated.executed && delegated.result?.message_id) {
+        return { message_id: delegated.result.message_id }
+      }
+      throw new Error(
+        delegated.executed ? 'WhatsApp phone session not connected' : delegated.reason,
+      )
+    }
+  }
+
   if (!s?.sock || s.state !== 'connected') {
     throw new Error('WhatsApp phone session not connected')
   }
@@ -1082,37 +1383,114 @@ export async function sendMedia(
   orgId?: string | null,
 ): Promise<{ message_id: string }> {
   const s = resolveSession(orgPhone, orgId)
+  if ((!s?.sock || s.state !== 'connected') && !isDedicatedWorkerProcess() && orgId) {
+    const workerStatus = await getActiveWorkerStatus()
+    if (workerStatus.online) {
+      const delegated = await dispatchWorkerCommand<{ message_id?: string }>({
+        orgId,
+        phoneId: orgPhone,
+        action: 'send_media',
+        payload: { orgPhone, chatId, mediaType, url, caption, filename },
+        timeoutMs: 12_000,
+      })
+      if (delegated.executed && delegated.result?.message_id) {
+        return { message_id: delegated.result.message_id }
+      }
+      throw new Error(
+        delegated.executed ? 'WhatsApp phone session not connected' : delegated.reason,
+      )
+    }
+  }
+
   if (!s?.sock || s.state !== 'connected') {
     throw new Error('WhatsApp phone session not connected')
   }
   const jid = chatId.includes('@') ? chatId : `${chatId.replace(/\D/g, '')}@s.whatsapp.net`
 
-  const MAX_SIZE = 50 * 1024 * 1024
-  const headResp = await fetch(url, {
-    method: 'HEAD',
-    signal: AbortSignal.timeout(8_000),
-  }).catch(() => null)
-  if (headResp) {
-    const len = parseInt(headResp.headers.get('content-length') || '0', 10)
-    if (len > MAX_SIZE) throw new Error('Media file exceeds 50 MB limit')
+  // Fast-path: load directly from PostgreSQL Media Vault if URL matches `/api/v2/wa/media/:id/:token`
+  const vaultResolved = await resolveVaultBufferFromUrl(url)
+  let mediaSource: { url: string } | Buffer = { url }
+  let resolvedMime = 'application/octet-stream'
+  let resolvedFileName = filename || 'attachment'
+
+  if (vaultResolved) {
+    mediaSource = vaultResolved.buffer
+    resolvedMime = vaultResolved.mimeType
+    resolvedFileName = filename || vaultResolved.fileName
+  } else {
+    const MAX_SIZE = 50 * 1024 * 1024
+    const headResp = await fetch(url, {
+      method: 'HEAD',
+      signal: AbortSignal.timeout(8_000),
+    }).catch(() => null)
+    if (headResp) {
+      const len = parseInt(headResp.headers.get('content-length') || '0', 10)
+      if (len > MAX_SIZE) throw new Error('Media file exceeds 50 MB limit')
+      const ct = headResp.headers.get('content-type')
+      if (ct) resolvedMime = ct
+    }
   }
 
+  const normalizedType = mediaType.toLowerCase()
   const payload =
-    mediaType === 'image'
-      ? { image: { url }, caption: caption || '' }
-      : mediaType === 'audio'
-        ? { audio: { url }, mimetype: 'audio/mpeg', ptt: false }
-        : mediaType === 'video'
-          ? { video: { url }, caption: caption || '' }
-          : {
-              document: { url },
-              fileName: filename || 'attachment',
-              caption: caption || '',
-              mimetype: 'application/octet-stream',
+    normalizedType === 'image'
+      ? { image: mediaSource, caption: caption || '' }
+      : normalizedType === 'ptt'
+        ? {
+            audio: mediaSource,
+            mimetype: resolvedMime.startsWith('audio/') ? resolvedMime : 'audio/ogg; codecs=opus',
+            ptt: true,
+          }
+        : normalizedType === 'audio'
+          ? {
+              audio: mediaSource,
+              mimetype: resolvedMime.startsWith('audio/') ? resolvedMime : 'audio/mpeg',
+              ptt: false,
             }
+          : normalizedType === 'video'
+            ? { video: mediaSource, caption: caption || '' }
+            : {
+                document: mediaSource,
+                fileName: resolvedFileName,
+                caption: caption || '',
+                mimetype: resolvedMime,
+              }
 
   const result = await s.sock.sendMessage(jid, payload as never)
-  return { message_id: result?.key?.id || crypto.randomUUID() }
+  const msgId = result?.key?.id || crypto.randomUUID()
+
+  // For PTT voice notes that also carry an accompanying text caption, send caption immediately after
+  if (normalizedType === 'ptt' && caption?.trim()) {
+    await s.sock.sendMessage(jid, { text: caption.trim() }).catch(() => {})
+  }
+
+  const record: WaMessageRecord = {
+    unique_id: msgId,
+    message_id: msgId,
+    chat_id: jid,
+    org_id: orgId ?? s.orgId,
+    org_phone: s.orgPhone || orgPhone,
+    sender_phone: `${s.orgPhone || orgPhone}@s.whatsapp.net`,
+    sender_name: null,
+    body:
+      caption?.trim() ||
+      (normalizedType === 'ptt'
+        ? '🎙️ Voice note'
+        : `📎 ${resolvedFileName}`),
+    message_type: normalizedType,
+    duration: null,
+    timestamp: new Date().toISOString(),
+    media_path: url,
+    is_deleted: false,
+    from_me: true,
+    fromMe: true,
+    ack: 1,
+  }
+  pushToBuffer(s.messages, record)
+  s.messageMap.set(record.unique_id, record)
+  await persistWaMessageRecord(record)
+
+  return { message_id: msgId }
 }
 
 export async function contactCheck(
@@ -1209,7 +1587,19 @@ export async function processDueScheduledMessages(): Promise<{ sent: number; fai
   let failed = 0
   for (const item of due) {
     try {
-      await sendMessage(item.orgPhone, item.chatId, item.message, item.orgId)
+      if (item.mediaUrl) {
+        await sendMedia(
+          item.orgPhone,
+          item.chatId,
+          item.mediaType || 'document',
+          item.mediaUrl,
+          item.message,
+          item.mediaFilename || undefined,
+          item.orgId,
+        )
+      } else {
+        await sendMessage(item.orgPhone, item.chatId, item.message, item.orgId)
+      }
       await prisma.wa_scheduled_message.update({
         where: { id: item.id },
         data: { status: 'sent', sentAt: new Date() },

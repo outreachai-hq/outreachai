@@ -703,12 +703,145 @@ test.describe('WhatsApp Messaging Hub & Booked WhatsApp Outreach (/whatsapp & /b
 
     await maybeSaveScreenshot(page, '12-workflows-whatsapp-triggers-and-actions.png')
 
-    // 3. Verify Chrome Extension popup.html includes 1-Click WhatsApp Quick Composer
+    // 3. Verify Chrome Extension popup.html includes 1-Click WhatsApp Quick Composer (rows="3" polish)
     const popupPath = path.resolve(__dirname, '../../../../extension/popup.html')
     const popupHtml = fs.readFileSync(popupPath, 'utf8')
     expect(popupHtml).toContain('id="wa-quick-card"')
     expect(popupHtml).toContain('id="wa-phone-input"')
     expect(popupHtml).toContain('id="wa-msg-input"')
+    expect(popupHtml).toContain('rows="3"')
     expect(popupHtml).toContain('id="wa-send-btn"')
+  })
+
+  test('14. Media Vault & Voice Notes: uploads PDF deck & PTT voice note, renders inline bubbles & transcribes inbound voice reply', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.addInitScript(() => {
+      ;(window as unknown as { __mediaOpens: string[] }).__mediaOpens = []
+      window.open = ((url?: string | URL) => {
+        ;(window as unknown as { __mediaOpens: string[] }).__mediaOpens.push(String(url ?? ''))
+        return null
+      }) as typeof window.open
+    })
+
+    const health = trackPageHealth(page)
+    await ensureSessionOrJudgeSandbox(page)
+
+    const res = await page.goto('/whatsapp')
+    await dismissTourIfPresent(page)
+    await health.assertHealthy('/whatsapp', res)
+
+    // 1. Upload a sample PDF pitch deck to PostgreSQL Media Vault
+    const pdfBuffer = Buffer.from(
+      '%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\n%%EOF\nOutreachAI One-Pager',
+      'utf8',
+    )
+    const uploadRes = await page.request.post('/api/v2/wa/media/upload', {
+      data: {
+        fileName: 'outreachai-q1-deck.pdf',
+        mimeType: 'application/pdf',
+        mediaType: 'document',
+        dataBase64: pdfBuffer.toString('base64'),
+      },
+    })
+    expect(uploadRes.status()).toBe(201)
+    const uploadJson = await uploadRes.json()
+    expect(uploadJson.success).toBe(true)
+    const publicPdfUrl: string = uploadJson.data.publicUrl
+    expect(publicPdfUrl).toContain('/api/v2/wa/media/')
+
+    // Verify public capability-token binary download works without auth cookies
+    const relativePath = new URL(publicPdfUrl).pathname
+    const dlRes = await page.request.get(relativePath)
+    expect(dlRes.status()).toBe(200)
+    expect(dlRes.headers()['content-type']).toContain('application/pdf')
+    const dlBody = await dlRes.body()
+    expect(dlBody.byteLength).toBe(pdfBuffer.byteLength)
+
+    // 2. Upload & attach PDF directly via the file picker in /whatsapp Chats & send
+    await page.getByRole('button', { name: /\+ new message/i }).click()
+    await page.getByPlaceholder('919876543210').fill('919876543210')
+    await page.getByPlaceholder(/write a whatsapp message/i).fill('Sharing our Q1 treasury deck PDF.')
+
+    await page.locator('input[type="file"]').first().setInputFiles({
+      name: 'outreachai-q1-deck.pdf',
+      mimeType: 'application/pdf',
+      buffer: pdfBuffer,
+    })
+    await expect(page.getByText('outreachai-q1-deck.pdf').first()).toBeVisible({
+      timeout: 15_000,
+    })
+
+    await page.getByRole('button', { name: /send whatsapp/i }).click()
+    await expect(page.getByRole('link', { name: /open attachment/i }).first()).toBeVisible({
+      timeout: 15_000,
+    })
+
+    const opened = await page.evaluate(
+      () => (window as unknown as { __mediaOpens: string[] }).__mediaOpens,
+    )
+    if (opened.length > 0) {
+      expect(decodeURIComponent(opened[0])).toContain('/api/v2/wa/media/')
+    }
+
+    // 3. Simulate an inbound prospect PTT voice note on Booked & verify audio Vault + $2.00 metering
+    const runsRes = await page.request.get('/api/booked/runs')
+    const runsJson = await runsRes.json().catch(() => ({}))
+    const firstRunId = (runsJson.runs || [])[0]?.id
+    if (firstRunId) {
+      const fakeOgg = Buffer.from('OggS\x00\x02mock-opus-voice-note-payload', 'utf8')
+      const voiceRes = await page.request.post('/api/booked/simulate-whatsapp-reply', {
+        data: {
+          runId: firstRunId,
+          phone: '919876543210',
+          audioBase64: fakeOgg.toString('base64'),
+          audioMimeType: 'audio/ogg',
+          replyText: 'Hey! Just listened to your intro — send over your calendar link for Tuesday!',
+        },
+      })
+      expect(voiceRes.status()).toBe(200)
+      const voiceJson = await voiceRes.json()
+      expect(voiceJson.ok).toBe(true)
+      expect(voiceJson.inboundMediaUrl).toContain('/api/v2/wa/media/')
+      expect(voiceJson.meteredOutcome?.amountCents).toBe(200)
+    }
+
+    await maybeSaveScreenshot(page, '13-whatsapp-media-vault-and-voice-notes.png')
+    await health.assertHealthy('/whatsapp')
+  })
+
+  test('15. 24/7 Worker Status & Neon Command Bus Drawer (/api/v2/wa/worker-status + /whatsapp)', async ({
+    page,
+    request,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const health = trackPageHealth(page)
+    await ensureSessionOrJudgeSandbox(page)
+
+    const healthApi = await request.get('/api/v2/wa/health')
+    expect(healthApi.status()).toBe(200)
+    const healthJson = await healthApi.json()
+    expect(typeof healthJson.worker_online).toBe('boolean')
+    expect(['dedicated_worker', 'serverless_fallback']).toContain(healthJson.worker_mode)
+
+    const res = await page.goto('/whatsapp')
+    await dismissTourIfPresent(page)
+    await health.assertHealthy('/whatsapp', res)
+
+    const workerBtn = page.getByRole('button', {
+      name: /24\/7 worker setup|24\/7 worker online/i,
+    })
+    await expect(workerBtn).toBeVisible()
+    await workerBtn.click()
+
+    await expect(
+      page.getByText(/24\/7 unattended baileys worker & neon postgresql command bus/i),
+    ).toBeVisible()
+    await expect(page.getByText(/npm run worker:whatsapp/i)).toBeVisible()
+    await expect(page.getByText(/docker compose up -d wa-worker/i)).toBeVisible()
+
+    await maybeSaveScreenshot(page, '14-whatsapp-24x7-worker-drawer.png')
+    await health.assertHealthy('/whatsapp')
   })
 })

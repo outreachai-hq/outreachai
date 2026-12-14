@@ -11,8 +11,23 @@ export function normalizeWhatsAppDigits(raw: string | null | undefined): string 
   return digits
 }
 
-export function buildWaMeUrl(phoneDigits: string, message: string): string {
-  return `https://wa.me/${phoneDigits}?text=${encodeURIComponent(message)}`
+export function buildWaMeUrl(
+  phoneDigits: string,
+  message: string,
+  media?: { mediaUrl?: string | null; mediaType?: string | null; mediaFilename?: string | null },
+): string {
+  let fullText = message || ''
+  if (media?.mediaUrl) {
+    const label =
+      media.mediaType === 'ptt'
+        ? '🎙️ Voice Note'
+        : media.mediaType === 'image'
+          ? '🖼️ Image'
+          : '📄 Attachment'
+    const suffix = `${label}${media.mediaFilename ? ` (${media.mediaFilename})` : ''}: ${media.mediaUrl}`
+    fullText = fullText.trim() ? `${fullText.trim()}\n\n${suffix}` : suffix
+  }
+  return `https://wa.me/${phoneDigits}?text=${encodeURIComponent(fullText)}`
 }
 
 export type SmartWhatsAppResult =
@@ -34,7 +49,7 @@ export type SmartWhatsAppResult =
 
 /**
  * Sends a WhatsApp message 100% natively inside OutreachAI:
- * 1. Built-in embedded Baileys socket (`sessionService`) if a phone is `CONNECTED` in-process, OR
+ * 1. Built-in Baileys socket (`sessionService`, in-process OR via 24/7 Neon DB Worker Bus) if `CONNECTED`, OR
  * 2. Seamless `https://wa.me/<digits>?text=...` Quick-Send fallback on stateless serverless (Vercel).
  * Zero external mf-engine / third-party gateway API calls.
  */
@@ -43,6 +58,9 @@ export async function sendWhatsAppSmart(opts: {
   toPhone: string
   message: string
   quotedMsgId?: string
+  mediaUrl?: string | null
+  mediaType?: string | null
+  mediaFilename?: string | null
 }): Promise<SmartWhatsAppResult> {
   const cleanPhone = normalizeWhatsAppDigits(opts.toPhone)
   if (!cleanPhone) {
@@ -61,20 +79,30 @@ export async function sendWhatsAppSmart(opts: {
   const configuredPhone = user?.waPhone?.trim() || null
 
   try {
-    const res = opts.quotedMsgId
-      ? await sessionService.sendReply(
+    const res = opts.mediaUrl
+      ? await sessionService.sendMedia(
           configuredPhone || 'default',
           chatId,
+          opts.mediaType || 'document',
+          opts.mediaUrl,
           opts.message,
-          opts.quotedMsgId,
+          opts.mediaFilename || undefined,
           org.id,
         )
-      : await sessionService.sendMessage(
-          configuredPhone || 'default',
-          chatId,
-          opts.message,
-          org.id,
-        )
+      : opts.quotedMsgId
+        ? await sessionService.sendReply(
+            configuredPhone || 'default',
+            chatId,
+            opts.message,
+            opts.quotedMsgId,
+            org.id,
+          )
+        : await sessionService.sendMessage(
+            configuredPhone || 'default',
+            chatId,
+            opts.message,
+            org.id,
+          )
     return {
       ok: true,
       mode: 'baileys_embedded',
@@ -86,7 +114,11 @@ export async function sendWhatsAppSmart(opts: {
     return {
       ok: false,
       fallbackMode: 'wa_me',
-      waMeUrl: buildWaMeUrl(cleanPhone, opts.message),
+      waMeUrl: buildWaMeUrl(cleanPhone, opts.message, {
+        mediaUrl: opts.mediaUrl,
+        mediaType: opts.mediaType,
+        mediaFilename: opts.mediaFilename,
+      }),
       cleanPhone,
       chatId,
       reason:
@@ -106,12 +138,22 @@ export async function recordManualWaMeSend(opts: {
   toPhone: string
   leadName?: string | null
   message: string
+  mediaUrl?: string | null
+  mediaType?: string | null
+  mediaFilename?: string | null
 }) {
   const cleanPhone = normalizeWhatsAppDigits(opts.toPhone)
   if (!cleanPhone) throw new Error('Invalid phone number')
   const org = await ensureUserWaOrg(opts.userId)
   const uniqueId = `wame_${crypto.randomUUID()}`
   const chatId = `${cleanPhone}@s.whatsapp.net`
+  const bodyWithFallback =
+    opts.message?.trim() ||
+    (opts.mediaType === 'ptt'
+      ? '🎙️ Voice note'
+      : opts.mediaFilename
+        ? `📎 ${opts.mediaFilename}`
+        : '📎 Media attachment')
 
   await persistWaMessageRecord({
     unique_id: uniqueId,
@@ -121,11 +163,11 @@ export async function recordManualWaMeSend(opts: {
     org_phone: 'wa.me',
     sender_phone: 'me@s.whatsapp.net',
     sender_name: opts.leadName ?? null,
-    body: opts.message,
-    message_type: 'chat',
+    body: bodyWithFallback,
+    message_type: opts.mediaUrl ? opts.mediaType || 'document' : 'chat',
     duration: null,
     timestamp: new Date().toISOString(),
-    media_path: null,
+    media_path: opts.mediaUrl ?? null,
     is_deleted: false,
     from_me: true,
     fromMe: true,

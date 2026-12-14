@@ -1373,6 +1373,8 @@ model wa_org {
   knowledgeBase      wa_knowledge_base[]
   scheduledMessages  wa_scheduled_message[]
   broadcasts         wa_broadcast[]
+  workerCommands     wa_worker_command[]
+  mediaAssets        wa_media_asset[]
 
   @@map("wa_orgs")
 }
@@ -1398,6 +1400,9 @@ model wa_phone {
   isReady        Boolean   @default(false) @map("is_ready")
   isBrowserOpen  Boolean   @default(true) @map("is_browser_open")
   qrCode         String?   @map("qr_code") @db.Text
+  pairingCode    String?   @map("pairing_code")
+  leaseOwnerId   String?   @map("lease_owner_id")
+  leaseExpiresAt DateTime? @map("lease_expires_at")
   connectedAt    DateTime? @map("connected_at")
   disconnectedAt DateTime? @map("disconnected_at")
   displayName    String?   @map("display_name")
@@ -1759,18 +1764,21 @@ model wa_knowledge_base {
 }
 
 model wa_scheduled_message {
-  id          String    @id @default(cuid())
-  orgId       String    @map("org_id")
-  chatId      String    @map("chat_id")
-  orgPhone    String    @map("org_phone")
-  message     String    @db.Text
-  scheduledAt DateTime  @map("scheduled_at")
-  status      String    @default("pending")
-  sentAt      DateTime? @map("sent_at")
-  error       String?
-  createdAt   DateTime  @default(now()) @map("created_at")
+  id            String    @id @default(cuid())
+  orgId         String    @map("org_id")
+  chatId        String    @map("chat_id")
+  orgPhone      String    @map("org_phone")
+  message       String    @db.Text
+  mediaUrl      String?   @map("media_url")
+  mediaType     String?   @map("media_type")
+  mediaFilename String?   @map("media_filename")
+  scheduledAt   DateTime  @map("scheduled_at")
+  status        String    @default("pending")
+  sentAt        DateTime? @map("sent_at")
+  error         String?
+  createdAt     DateTime  @default(now()) @map("created_at")
 
-  org         wa_org    @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  org           wa_org    @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
   @@index([status])
   @@index([orgId])
@@ -1784,6 +1792,9 @@ model wa_broadcast {
   name            String
   leadListId      String?                  @map("lead_list_id")
   templateBody    String                   @db.Text @map("template_body")
+  mediaUrl        String?                  @map("media_url")
+  mediaType       String?                  @map("media_type")
+  mediaFilename   String?                  @map("media_filename")
   dailyCap        Int                      @default(50) @map("daily_cap")
   minJitterSec    Int                      @default(20) @map("min_jitter_sec")
   maxJitterSec    Int                      @default(45) @map("max_jitter_sec")
@@ -1824,4 +1835,60 @@ model wa_broadcast_recipient {
   @@index([scheduledAt, status])
   @@index([phone])
   @@map("wa_broadcast_recipients")
+}
+
+model wa_worker_node {
+  workerId          String   @id @map("worker_id")
+  hostname          String
+  pid               Int      @default(0)
+  version           String   @default("1.0.0")
+  status            String   @default("online") // online | draining | offline
+  connectedPhones   Int      @default(0) @map("connected_phones")
+  processedCommands Int      @default(0) @map("processed_commands")
+  startedAt         DateTime @default(now()) @map("started_at")
+  lastHeartbeatAt   DateTime @default(now()) @map("last_heartbeat_at")
+  leaseExpiresAt    DateTime @map("lease_expires_at")
+
+  @@index([status, leaseExpiresAt])
+  @@map("wa_worker_nodes")
+}
+
+model wa_worker_command {
+  id          String    @id @default(cuid())
+  orgId       String    @map("org_id")
+  phoneId     String?   @map("phone_id")
+  action      String    // start_session | restart_session | reset_session | delete_session | request_pairing_code | send_text | send_media
+  payload     Json      @default("{}")
+  status      String    @default("pending") // pending | processing | completed | failed
+  result      Json?
+  error       String?
+  workerId    String?   @map("worker_id")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  completedAt DateTime? @map("completed_at")
+
+  org         wa_org    @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@index([orgId])
+  @@map("wa_worker_commands")
+}
+
+model wa_media_asset {
+  id          String   @id @default(cuid())
+  orgId       String   @map("org_id")
+  accessToken String   @unique @map("access_token")
+  direction   String   @default("outbound") // outbound | inbound
+  mediaType   String   @map("media_type")   // document | image | ptt | audio | video
+  fileName    String   @map("file_name")
+  mimeType    String   @map("mime_type")
+  sizeBytes   Int      @map("size_bytes")
+  durationSec Int?     @map("duration_sec")
+  dataBase64  String   @db.Text @map("data_base64")
+  transcript  String?  @db.Text
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  org         wa_org   @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId, createdAt])
+  @@map("wa_media_assets")
 }
