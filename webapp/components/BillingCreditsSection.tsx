@@ -493,7 +493,9 @@ export function BillingCreditsSection({
   }
 
   const sessionPlan = (session?.user as { plan?: string } | undefined)?.plan
-  const activePlan = (data?.plan || sessionPlan || 'free').toLowerCase()
+  const resolvedPlan = data?.plan || sessionPlan
+  const activePlan = (resolvedPlan || 'free').toLowerCase()
+  const isPlanLoading = loading && !resolvedPlan
   const activeEntitlements = data?.activeEntitlements ?? []
   const isProEntitled =
     Boolean(data?.hasProSubscription) ||
@@ -533,7 +535,7 @@ export function BillingCreditsSection({
                 Available Wallet Balance
               </span>
               <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold capitalize bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800">
-                {activePlan} plan
+                {isPlanLoading ? 'Loading plan…' : `${activePlan} plan`}
               </span>
               {data?.stripeConfigured && (
                 <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800">

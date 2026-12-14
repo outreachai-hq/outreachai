@@ -250,10 +250,16 @@ test.describe('OutreachAI Full-Platform E2E & Calls Suite Regression', () => {
     expect(domainCheckJson.checkedDomain?.domain).toBe('outreachai.in')
     await maybeShot(page, '09-deliverability-domain-checker.png')
 
-    // Enrichment: verify Lead Lists dropdown is populated
+    // Enrichment: verify Lead Lists dropdown is populated once hydrated
     await page.goto('/enrichment')
-    const optionCount = await page.locator('select option').count()
-    expect(optionCount).toBeGreaterThan(1)
+    await expect(page.getByRole('heading', { name: /contact finder/i })).toBeVisible({
+      timeout: 15_000,
+    })
+    await expect
+      .poll(async () => page.locator('select').last().locator('option').count(), {
+        timeout: 15_000,
+      })
+      .toBeGreaterThan(1)
 
     expect(server500s).toEqual([])
     expect(pageErrors).toEqual([])
