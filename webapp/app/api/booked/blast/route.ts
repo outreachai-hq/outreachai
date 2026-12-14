@@ -200,6 +200,14 @@ export async function POST(req: NextRequest) {
     }
 
     const leadFullName = `${run.lead.firstName} ${run.lead.lastName ?? ''}`.trim()
+    const mediaUrl =
+      typeof body.mediaUrl === 'string' && body.mediaUrl.trim() ? body.mediaUrl.trim() : null
+    const mediaType =
+      typeof body.mediaType === 'string' && body.mediaType.trim() ? body.mediaType.trim() : null
+    const mediaFilename =
+      typeof body.mediaFilename === 'string' && body.mediaFilename.trim()
+        ? body.mediaFilename.trim()
+        : null
 
     if (body.action === 'mark_whatsapp_sent') {
       const rec = await recordManualWaMeSend({
@@ -207,6 +215,9 @@ export async function POST(req: NextRequest) {
         toPhone: cleanDigits,
         leadName: leadFullName,
         message: messageText,
+        mediaUrl,
+        mediaType,
+        mediaFilename,
       })
       try {
         await prisma.agentRun.update({
@@ -219,7 +230,7 @@ export async function POST(req: NextRequest) {
           data: {
             agentRunId: run.id,
             type: 'whatsapp_sent',
-            payload: { to: cleanDigits, mode: 'wa_me', messageId: rec.messageId },
+            payload: { to: cleanDigits, mode: 'wa_me', messageId: rec.messageId, mediaUrl },
           },
         })
       } catch {}
@@ -227,7 +238,7 @@ export async function POST(req: NextRequest) {
         ok: true,
         sent: true,
         mode: 'wa_me',
-        waMeUrl: buildWaMeUrl(cleanDigits, messageText),
+        waMeUrl: buildWaMeUrl(cleanDigits, messageText, { mediaUrl, mediaType, mediaFilename }),
       })
     }
 
@@ -235,6 +246,9 @@ export async function POST(req: NextRequest) {
       userId,
       toPhone: cleanDigits,
       message: messageText,
+      mediaUrl,
+      mediaType,
+      mediaFilename,
     })
 
     if (smart.ok) {

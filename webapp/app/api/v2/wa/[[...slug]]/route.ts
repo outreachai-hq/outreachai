@@ -2,11 +2,15 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import {
   ensureUserWaOrg,
+  getActiveWorkerStatus,
+  getMediaAssetByToken,
   recordManualWaMeSend,
+  resolvePublicAppUrl,
   resolveWaOrgFromRequest,
   sendWhatsAppSmart,
   sessionService,
   smEvents,
+  storeMediaAsset,
   whatsappService,
 } from '@/lib/whatsapp'
 
@@ -37,17 +41,41 @@ async function handleRequest(
   const route = '/' + slug.join('/')
   const method = req.method.toUpperCase()
 
-  // Lazy bootstrap embedded Baileys sessions on first Node server request
+  // ── 0. Public Capability-Token Media Vault Serving (/media/:id/:token) ─────
+  if ((method === 'GET' || method === 'HEAD') && slug[0] === 'media' && slug[1] && slug[2]) {
+    const asset = await getMediaAssetByToken(slug[1], slug[2])
+    if (!asset) return fail('Media asset not found', 404)
+    const buf = Buffer.from(asset.dataBase64, 'base64')
+    const headers: Record<string, string> = {
+      'Content-Type': asset.mimeType || 'application/octet-stream',
+      'Content-Length': String(buf.byteLength),
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'Content-Disposition': `inline; filename="${asset.fileName.replace(/"/g, '')}"`,
+    }
+    if (method === 'HEAD') {
+      return new NextResponse(null, { status: 200, headers })
+    }
+    return new NextResponse(new Uint8Array(buf), { status: 200, headers })
+  }
+
+  // Lazy bootstrap embedded Baileys sessions on first Node server request (skipped when 24/7 worker is online)
   void sessionService.bootstrap().catch(() => {})
 
   // ── 1. Public Health Check ─────────────────────────────────────────────────
   if (method === 'GET' && route === '/health') {
-    const all = sessionService.getAllPhones()
-    const connected = all.filter((p) => p.is_ready).length
+    const [all, workerStatus] = await Promise.all([
+      Promise.resolve(sessionService.getAllPhones()),
+      getActiveWorkerStatus(),
+    ])
+    const connected = workerStatus.online
+      ? workerStatus.worker?.connectedPhones ?? 0
+      : all.filter((p) => p.is_ready).length
     return NextResponse.json({
       status: 'healthy',
-      phones_total: all.length,
+      phones_total: Math.max(all.length, connected),
       phones_connected: connected,
+      worker_online: workerStatus.online,
+      worker_mode: workerStatus.mode,
       memory_mb: Math.round(process.memoryUsage().rss / 1024 / 1024),
       uptime_s: Math.round(process.uptime()),
     })
@@ -63,21 +91,119 @@ async function handleRequest(
   const orgId = org.id
 
   try {
+    // ── Worker Heartbeat Status & Media Vault Upload ─────────────────────────
+    if (method === 'GET' && route === '/worker-status') {
+      const workerStatus = await getActiveWorkerStatus()
+      return ok(workerStatus)
+    }
+
+    if (method === 'GET' && route === '/media') {
+      const rows = await prisma.wa_media_asset.findMany({
+        where: { orgId },
+        select: {
+          id: true,
+          accessToken: true,
+          direction: true,
+          mediaType: true,
+          fileName: true,
+          mimeType: true,
+          sizeBytes: true,
+          durationSec: true,
+          transcript: true,
+          createdAt: true,
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 40,
+      })
+      const base = resolvePublicAppUrl(req.nextUrl.origin)
+      return ok(
+        rows.map((r) => ({
+          ...r,
+          publicUrl: `${base}/api/v2/wa/media/${r.id}/${r.accessToken}`,
+        })),
+      )
+    }
+
+    if (method === 'POST' && route === '/media/upload') {
+      const contentType = req.headers.get('content-type') || ''
+      let buffer: Buffer
+      let fileName: string | null = null
+      let mimeType: string | null = null
+      let mediaType: string | null = null
+      let durationSec: number | null = null
+
+      if (contentType.includes('multipart/form-data')) {
+        const form = await req.formData()
+        const file = form.get('file')
+        if (!file || typeof file === 'string') {
+          return fail('Multipart field "file" is required', 400)
+        }
+        const ab = await file.arrayBuffer()
+        buffer = Buffer.from(ab)
+        fileName = file.name || null
+        mimeType = file.type || 'application/octet-stream'
+        const mt = form.get('mediaType')
+        if (typeof mt === 'string' && mt) mediaType = mt
+        const dur = form.get('durationSec')
+        if (typeof dur === 'string' && dur) durationSec = Number(dur) || null
+      } else {
+        const body = await req.json().catch(() => ({}))
+        const rawB64 = String(body.dataBase64 || '').replace(/^data:[^;]+;base64,/, '')
+        if (!rawB64) return fail('dataBase64 is required', 400)
+        buffer = Buffer.from(rawB64, 'base64')
+        fileName = typeof body.fileName === 'string' ? body.fileName : null
+        mimeType = typeof body.mimeType === 'string' ? body.mimeType : 'application/octet-stream'
+        mediaType = typeof body.mediaType === 'string' ? body.mediaType : null
+        durationSec = typeof body.durationSec === 'number' ? body.durationSec : null
+      }
+
+      const stored = await storeMediaAsset({
+        orgId,
+        direction: 'outbound',
+        mediaType,
+        fileName,
+        mimeType,
+        buffer,
+        durationSec,
+        originHint: req.nextUrl.origin,
+      })
+      return ok(stored, 201, 'Media uploaded to vault')
+    }
+
     // ── Smart Send & Manual wa.me Recorder (for OutreachAI UI & Booked) ──────
     if (method === 'POST' && route === '/smart-send') {
       const body = await req.json().catch(() => ({}))
       const toPhone = String(body.toPhone || body.phone || body.chat_id || '').trim()
       const message = String(body.message || '').trim()
-      if (!toPhone || !message) return fail('toPhone and message are required', 400)
+      const mediaUrl = typeof body.mediaUrl === 'string' && body.mediaUrl.trim() ? body.mediaUrl.trim() : null
+      const mediaType = typeof body.mediaType === 'string' && body.mediaType.trim() ? body.mediaType.trim() : null
+      const mediaFilename =
+        typeof body.mediaFilename === 'string' && body.mediaFilename.trim()
+          ? body.mediaFilename.trim()
+          : null
+
+      if (!toPhone || (!message && !mediaUrl)) {
+        return fail('toPhone and message (or mediaUrl) are required', 400)
+      }
 
       const targetUserId = userId || org.userId
       if (!targetUserId) {
-        const direct = await sessionService.sendMessage(
-          getPhoneParam(req) || 'default',
-          toPhone,
-          message,
-          orgId,
-        )
+        const direct = mediaUrl
+          ? await sessionService.sendMedia(
+              getPhoneParam(req) || 'default',
+              toPhone,
+              mediaType || 'document',
+              mediaUrl,
+              message,
+              mediaFilename || undefined,
+              orgId,
+            )
+          : await sessionService.sendMessage(
+              getPhoneParam(req) || 'default',
+              toPhone,
+              message,
+              orgId,
+            )
         return ok({ ok: true, mode: 'baileys_embedded', messageId: direct.message_id })
       }
       const res = await sendWhatsAppSmart({
@@ -85,6 +211,9 @@ async function handleRequest(
         toPhone,
         message,
         quotedMsgId: typeof body.quotedMsgId === 'string' ? body.quotedMsgId : undefined,
+        mediaUrl,
+        mediaType,
+        mediaFilename,
       })
       return ok(res)
     }
@@ -98,6 +227,9 @@ async function handleRequest(
         toPhone: String(body.toPhone || ''),
         leadName: typeof body.leadName === 'string' ? body.leadName : null,
         message: String(body.message || ''),
+        mediaUrl: typeof body.mediaUrl === 'string' ? body.mediaUrl : null,
+        mediaType: typeof body.mediaType === 'string' ? body.mediaType : null,
+        mediaFilename: typeof body.mediaFilename === 'string' ? body.mediaFilename : null,
       })
       return ok(res, 201)
     }
@@ -564,15 +696,24 @@ async function handleRequest(
         const body = await req.json().catch(() => ({}))
         const chatId = String(body.chat_id || body.toPhone || '').trim()
         const message = String(body.message || '').trim()
+        const mediaUrl = typeof body.mediaUrl === 'string' && body.mediaUrl.trim() ? body.mediaUrl.trim() : null
+        const mediaType = typeof body.mediaType === 'string' && body.mediaType.trim() ? body.mediaType.trim() : null
+        const mediaFilename =
+          typeof body.mediaFilename === 'string' && body.mediaFilename.trim()
+            ? body.mediaFilename.trim()
+            : null
         const scheduledAt = body.scheduled_at ? new Date(String(body.scheduled_at)) : null
-        if (!chatId || !message || !scheduledAt || Number.isNaN(scheduledAt.getTime())) {
-          return fail('chat_id, message, and valid scheduled_at are required', 400)
+        if (!chatId || (!message && !mediaUrl) || !scheduledAt || Number.isNaN(scheduledAt.getTime())) {
+          return fail('chat_id, message (or mediaUrl), and valid scheduled_at are required', 400)
         }
         const item = await whatsappService.createScheduled(orgId, {
           chatId,
           orgPhone: getPhoneParam(req) || String(body.org_phone || 'default'),
-          message,
+          message: message || (mediaType === 'ptt' ? '🎙️ Scheduled voice note' : `📎 ${mediaFilename || 'Attachment'}`),
           scheduledAt,
+          mediaUrl,
+          mediaType,
+          mediaFilename,
         })
         return ok(item, 201, 'Resource created successfully')
       }
@@ -593,13 +734,22 @@ async function handleRequest(
       }
       if (method === 'POST') {
         const body = await req.json().catch(() => ({}))
-        if (!body.templateBody && !body.message) {
-          return fail('templateBody is required', 400)
+        const mediaUrl = typeof body.mediaUrl === 'string' && body.mediaUrl.trim() ? body.mediaUrl.trim() : null
+        const mediaType = typeof body.mediaType === 'string' && body.mediaType.trim() ? body.mediaType.trim() : null
+        const mediaFilename =
+          typeof body.mediaFilename === 'string' && body.mediaFilename.trim()
+            ? body.mediaFilename.trim()
+            : null
+        if (!body.templateBody && !body.message && !mediaUrl) {
+          return fail('templateBody or mediaUrl is required', 400)
         }
         const created = await waBroadcastService.createBroadcast({
           userId: targetUserId,
           name: String(body.name || 'WhatsApp Broadcast'),
           templateBody: String(body.templateBody || body.message || ''),
+          mediaUrl,
+          mediaType,
+          mediaFilename,
           leadListId: typeof body.leadListId === 'string' && body.leadListId ? body.leadListId : null,
           manualPhones: Array.isArray(body.manualPhones) ? body.manualPhones : undefined,
           dailyCap: body.dailyCap ? Number(body.dailyCap) : 50,

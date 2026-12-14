@@ -30,6 +30,9 @@ export interface CreateBroadcastInput {
   userId: string
   name: string
   templateBody: string
+  mediaUrl?: string | null
+  mediaType?: string | null
+  mediaFilename?: string | null
   leadListId?: string | null
   manualPhones?: Array<{
     phone: string
@@ -68,7 +71,11 @@ class WaBroadcastService {
               company: nextPending.company,
               renderedMessage: nextPending.renderedMessage,
               scheduledAt: nextPending.scheduledAt.toISOString(),
-              waMeUrl: buildWaMeUrl(nextPending.phone, nextPending.renderedMessage),
+              waMeUrl: buildWaMeUrl(nextPending.phone, nextPending.renderedMessage, {
+                mediaUrl: b.mediaUrl,
+                mediaType: b.mediaType,
+                mediaFilename: b.mediaFilename,
+              }),
             }
           : null,
       }
@@ -196,6 +203,9 @@ class WaBroadcastService {
         name: input.name.trim() || 'WhatsApp Broadcast',
         leadListId: input.leadListId || null,
         templateBody: input.templateBody,
+        mediaUrl: input.mediaUrl || null,
+        mediaType: input.mediaType || null,
+        mediaFilename: input.mediaFilename || null,
         dailyCap,
         minJitterSec,
         maxJitterSec,
@@ -227,6 +237,9 @@ class WaBroadcastService {
         toPhone: rec.phone,
         leadName: rec.recipientName,
         message: rec.renderedMessage,
+        mediaUrl: rec.broadcast.mediaUrl,
+        mediaType: rec.broadcast.mediaType,
+        mediaFilename: rec.broadcast.mediaFilename,
       })
 
       await prisma.$transaction([
@@ -289,6 +302,9 @@ class WaBroadcastService {
         userId: r.broadcast.userId,
         toPhone: r.phone,
         message: r.renderedMessage,
+        mediaUrl: r.broadcast.mediaUrl,
+        mediaType: r.broadcast.mediaType,
+        mediaFilename: r.broadcast.mediaFilename,
       }).catch(() => null)
 
       if (res?.ok) {

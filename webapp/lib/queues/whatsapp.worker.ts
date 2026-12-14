@@ -70,7 +70,19 @@ export async function executeWaScheduledJob(data: WaScheduledJob): Promise<void>
 
   const { sessionService } = await import('@/lib/whatsapp')
   try {
-    await sessionService.sendMessage(data.orgPhone, data.chatId, data.message, data.orgId)
+    if (row.mediaUrl) {
+      await sessionService.sendMedia(
+        data.orgPhone,
+        data.chatId,
+        row.mediaType || 'document',
+        row.mediaUrl,
+        data.message,
+        row.mediaFilename || undefined,
+        data.orgId,
+      )
+    } else {
+      await sessionService.sendMessage(data.orgPhone, data.chatId, data.message, data.orgId)
+    }
     await prisma.wa_scheduled_message.update({
       where: { id: data.id },
       data: { status: 'sent', sentAt: new Date(), error: null },

@@ -5,7 +5,9 @@ import {
   Bot,
   CalendarClock,
   CheckCircle2,
+  Copy,
   ExternalLink,
+  FileText,
   Flag,
   Loader2,
   Megaphone,
@@ -15,6 +17,7 @@ import {
   QrCode,
   RefreshCw,
   Send,
+  Server,
   Shield,
   Sparkles,
   Tag,
@@ -25,6 +28,7 @@ import {
 import AppShell from '@/components/AppShell'
 import { useSnippetPicker } from '@/components/SnippetPicker'
 import { useToast } from '@/components/ToastProvider'
+import WhatsAppMediaBar, { type WaAttachedMedia } from '@/components/WhatsAppMediaBar'
 
 interface WaPhone {
   phone_id: string
@@ -33,6 +37,21 @@ interface WaPhone {
   is_ready: boolean
   qr_code: string | null
   qr_code_data_url?: string | null
+  pairing_code?: string | null
+}
+
+interface WaWorkerStatus {
+  online: boolean
+  mode: 'dedicated_worker' | 'serverless_fallback'
+  worker: {
+    workerId: string
+    hostname: string
+    pid: number
+    connectedPhones: number
+    processedCommands: number
+    uptimeSec: number
+    lastHeartbeatAt: string
+  } | null
 }
 
 interface WaChatSummary {
@@ -56,6 +75,9 @@ interface WaMessageItem {
   sender_phone: string
   sender_name: string | null
   body: string | null
+  message_type?: string
+  media_path?: string | null
+  duration?: number | null
   timestamp: string
   from_me: boolean
   ack: number
@@ -66,6 +88,9 @@ interface WaScheduledItem {
   chatId: string
   orgPhone: string
   message: string
+  mediaUrl?: string | null
+  mediaType?: string | null
+  mediaFilename?: string | null
   scheduledAt: string
   status: string
 }
@@ -120,6 +145,9 @@ interface WaBroadcastItem {
   sentCount: number
   skippedCount: number
   templateBody: string
+  mediaUrl?: string | null
+  mediaType?: string | null
+  mediaFilename?: string | null
   createdAt: string
   nextPending: {
     id: string
@@ -161,6 +189,8 @@ export default function WhatsAppHubPage() {
   const [busy, setBusy] = useState<string | null>(null)
 
   const [analytics, setAnalytics] = useState<WaAnalytics | null>(null)
+  const [workerStatus, setWorkerStatus] = useState<WaWorkerStatus | null>(null)
+  const [showWorkerDrawer, setShowWorkerDrawer] = useState(false)
   const [phones, setPhones] = useState<WaPhone[]>([])
   const [qrByPhone, setQrByPhone] = useState<Record<string, string>>({})
   const [pairingPhoneId, setPairingPhoneId] = useState<string | null>(null)
@@ -173,12 +203,14 @@ export default function WhatsAppHubPage() {
   const [messages, setMessages] = useState<WaMessageItem[]>([])
   const [toPhoneInput, setToPhoneInput] = useState('')
   const [composeText, setComposeText] = useState('')
+  const [chatMedia, setChatMedia] = useState<WaAttachedMedia | null>(null)
 
   // Scheduled
   const [scheduled, setScheduled] = useState<WaScheduledItem[]>([])
   const [schedPhone, setSchedPhone] = useState('')
   const [schedBody, setSchedBody] = useState('')
   const [schedWhen, setSchedWhen] = useState('')
+  const [schedMedia, setSchedMedia] = useState<WaAttachedMedia | null>(null)
 
   // AI Auto-Responder & FAQs
   const [aiEnabled, setAiEnabled] = useState(false)
@@ -211,6 +243,7 @@ export default function WhatsAppHubPage() {
   const [bcastTemplate, setBcastTemplate] = useState(
     'Hi {{firstName}}! Quick note regarding {{company}} — open to a 15-min treasury automation walkthrough this week? (Reply STOP to opt out)',
   )
+  const [bcastMedia, setBcastMedia] = useState<WaAttachedMedia | null>(null)
 
   const chatComposeRef = useRef<HTMLTextAreaElement | null>(null)
   const bcastComposeRef = useRef<HTMLTextAreaElement | null>(null)
@@ -227,7 +260,7 @@ export default function WhatsAppHubPage() {
 
   const loadHub = useCallback(async () => {
     try {
-      const [anRes, phRes, chRes, scRes, aiRes, kbRes, lbRes, tkRes, whRes, skRes, bcRes, llRes] =
+      const [anRes, phRes, chRes, scRes, aiRes, kbRes, lbRes, tkRes, whRes, skRes, bcRes, llRes, wkRes] =
         await Promise.all([
           fetch('/api/v2/wa/api/analytics'),
           fetch('/api/settings/whatsapp/phone'),
@@ -241,6 +274,7 @@ export default function WhatsAppHubPage() {
           fetch('/api/v2/wa/api/webhooks/signing-key'),
           fetch('/api/v2/wa/api/broadcasts'),
           fetch('/api/lead-lists'),
+          fetch('/api/v2/wa/worker-status'),
         ])
 
       if (anRes.ok) {
@@ -299,6 +333,10 @@ export default function WhatsAppHubPage() {
         const j = await llRes.json()
         if (Array.isArray(j)) setLeadLists(j)
       }
+      if (wkRes.ok) {
+        const j = await wkRes.json()
+        setWorkerStatus(j.data ?? null)
+      }
     } finally {
       setLoading(false)
     }
@@ -322,14 +360,14 @@ export default function WhatsAppHubPage() {
     }
   }, [selectedChatId, loadChatMessages])
 
-  // Smart Send (Connected Baileys socket OR automatic 1-Click wa.me fallback)
+  // Smart Send (Connected Baileys socket / 24/7 Worker Bus OR automatic 1-Click wa.me fallback)
   async function handleSmartSend(e: React.FormEvent) {
     e.preventDefault()
     const target = (selectedChatId || toPhoneInput).trim()
-    if (!target || !composeText.trim()) {
+    if (!target || (!composeText.trim() && !chatMedia)) {
       toast({
         title: 'Recipient & message required',
-        description: 'Enter a recipient phone number (with country code) and message.',
+        description: 'Enter a recipient phone number (with country code) and message or attachment.',
         variant: 'error',
       })
       return
@@ -340,7 +378,13 @@ export default function WhatsAppHubPage() {
       const res = await fetch('/api/v2/wa/smart-send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ toPhone: target, message: composeText }),
+        body: JSON.stringify({
+          toPhone: target,
+          message: composeText,
+          mediaUrl: chatMedia?.mediaUrl ?? null,
+          mediaType: chatMedia?.mediaType ?? null,
+          mediaFilename: chatMedia?.mediaFilename ?? null,
+        }),
       })
       const json = await res.json()
       if (!res.ok || !json.success) {
@@ -360,6 +404,7 @@ export default function WhatsAppHubPage() {
           variant: 'success',
         })
         setComposeText('')
+        setChatMedia(null)
         setSelectedChatId(payload.chatId)
         await loadHub()
         await loadChatMessages(payload.chatId)
@@ -375,6 +420,9 @@ export default function WhatsAppHubPage() {
           body: JSON.stringify({
             toPhone: payload.cleanPhone,
             message: composeText,
+            mediaUrl: chatMedia?.mediaUrl ?? null,
+            mediaType: chatMedia?.mediaType ?? null,
+            mediaFilename: chatMedia?.mediaFilename ?? null,
           }),
         })
         toast({
@@ -384,6 +432,7 @@ export default function WhatsAppHubPage() {
           variant: 'success',
         })
         setComposeText('')
+        setChatMedia(null)
         setSelectedChatId(payload.chatId)
         await loadHub()
         await loadChatMessages(payload.chatId)
@@ -492,7 +541,7 @@ export default function WhatsAppHubPage() {
 
   async function handleCreateScheduled(e: React.FormEvent) {
     e.preventDefault()
-    if (!schedPhone.trim() || !schedBody.trim() || !schedWhen) return
+    if (!schedPhone.trim() || (!schedBody.trim() && !schedMedia) || !schedWhen) return
     setBusy('sched')
     try {
       const res = await fetch('/api/v2/wa/api/scheduled', {
@@ -502,12 +551,16 @@ export default function WhatsAppHubPage() {
           chat_id: schedPhone.trim(),
           message: schedBody.trim(),
           scheduled_at: new Date(schedWhen).toISOString(),
+          mediaUrl: schedMedia?.mediaUrl ?? null,
+          mediaType: schedMedia?.mediaType ?? null,
+          mediaFilename: schedMedia?.mediaFilename ?? null,
         }),
       })
       if (res.ok) {
         setSchedPhone('')
         setSchedBody('')
         setSchedWhen('')
+        setSchedMedia(null)
         toast({ title: 'Scheduled WhatsApp Queued', variant: 'success' })
         await loadHub()
       }
@@ -569,7 +622,7 @@ export default function WhatsAppHubPage() {
 
   async function handleCreateBroadcast(e: React.FormEvent) {
     e.preventDefault()
-    if (!bcastTemplate.trim()) return
+    if (!bcastTemplate.trim() && !bcastMedia) return
     setBusy('bcast_create')
     try {
       const manualPhones = bcastManualCsv
@@ -589,6 +642,9 @@ export default function WhatsAppHubPage() {
           leadListId: bcastListId || null,
           manualPhones,
           templateBody: bcastTemplate,
+          mediaUrl: bcastMedia?.mediaUrl ?? null,
+          mediaType: bcastMedia?.mediaType ?? null,
+          mediaFilename: bcastMedia?.mediaFilename ?? null,
           dailyCap: bcastDailyCap,
           minJitterSec: 20,
           maxJitterSec: 45,
@@ -603,6 +659,7 @@ export default function WhatsAppHubPage() {
         })
         return
       }
+      setBcastMedia(null)
       toast({
         title: 'WhatsApp Broadcast Queued!',
         description: `Staggered ${json.data?.totalRecipients ?? 0} recipients with 20–45s anti-ban jitter (${bcastDailyCap}/day cap).`,
@@ -642,7 +699,7 @@ export default function WhatsAppHubPage() {
         {/* Header */}
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
               <MessageCircle className="w-6 h-6 text-[#25D366]" />
               <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
                 WhatsApp Messaging Hub
@@ -650,9 +707,23 @@ export default function WhatsAppHubPage() {
               <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300">
                 Baileys QR + 1-Click Web Ready
               </span>
+              <button
+                type="button"
+                onClick={() => setShowWorkerDrawer((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border cursor-pointer transition ${
+                  workerStatus?.online
+                    ? 'bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-950 dark:text-emerald-200'
+                    : 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100 dark:bg-indigo-950/50 dark:text-indigo-200'
+                }`}
+              >
+                <Server className="w-3 h-3" />
+                {workerStatus?.online
+                  ? `24/7 Worker Online (${workerStatus.worker?.hostname || 'active'})`
+                  : '24/7 Worker Setup'}
+              </button>
             </div>
             <p className="text-sm text-gray-600 dark:text-gray-400">
-              Send direct WhatsApp outreach, link QR/Pairing phones, schedule follow-ups, and run AI auto-replies — synced automatically with Unified Inbox.
+              Send direct WhatsApp outreach, attach PDFs &amp; voice notes, link QR/Pairing phones, and run AI auto-replies — synced automatically with Unified Inbox.
             </p>
           </div>
 
@@ -665,6 +736,83 @@ export default function WhatsAppHubPage() {
             Refresh
           </button>
         </div>
+
+        {/* Collapsible 24/7 Unattended Worker Status & Setup Drawer */}
+        {showWorkerDrawer && (
+          <div className="rounded-2xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50/50 dark:bg-indigo-950/30 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Server className="w-4 h-4 text-indigo-600" />
+                <span className="text-sm font-bold text-gray-900 dark:text-white">
+                  24/7 Unattended Baileys Worker &amp; Neon PostgreSQL Command Bus
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                    workerStatus?.online
+                      ? 'bg-emerald-200 text-emerald-900'
+                      : 'bg-amber-100 text-amber-900'
+                  }`}
+                >
+                  {workerStatus?.online ? 'Worker Heartbeat Active' : 'Serverless wa.me Fallback Active'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowWorkerDrawer(false)}
+                className="text-xs font-semibold text-gray-500 hover:text-gray-800 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+
+            {workerStatus?.online && workerStatus.worker ? (
+              <p className="text-xs text-emerald-900 dark:text-emerald-200">
+                <CheckCircle2 className="w-3.5 h-3.5 inline mr-1 text-emerald-600" />
+                Connected to dedicated worker <strong>{workerStatus.worker.workerId}</strong> ({workerStatus.worker.connectedPhones} live socket(s), {workerStatus.worker.processedCommands} commands processed, uptime {workerStatus.worker.uptimeSec}s). Single-leader PostgreSQL lease lock active — zero 440 socket conflicts.
+              </p>
+            ) : (
+              <p className="text-xs text-gray-700 dark:text-gray-300">
+                Run the lightweight worker anywhere (Docker, Railway, Render, VPS, or laptop) using the same <code className="font-mono">DATABASE_URL</code> + <code className="font-mono">ENCRYPTION_KEY</code> — zero public ports or Redis required. Once started, Vercel routes sends, QR pairing, PDFs &amp; voice notes hands-free through the shared Neon DB Command Bus.
+              </p>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {[
+                {
+                  label: '1-Command Node / Laptop / VPS',
+                  cmd: 'cd webapp && npm run worker:whatsapp',
+                },
+                {
+                  label: 'Docker Compose / Cloud Container',
+                  cmd: 'docker compose up -d wa-worker',
+                },
+              ].map((item) => (
+                <div
+                  key={item.label}
+                  className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-2.5 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-bold text-gray-500 uppercase">{item.label}</div>
+                    <code className="text-xs font-mono text-gray-900 dark:text-gray-100 truncate block">
+                      {item.cmd}
+                    </code>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(item.cmd)
+                      toast({ title: 'Copied command!', description: item.cmd, variant: 'success' })
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-gray-100 hover:bg-indigo-100 text-gray-700 cursor-pointer shrink-0"
+                  >
+                    <Copy className="w-3 h-3" />
+                    Copy
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* 4 Clean KPI Cards */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -805,12 +953,36 @@ export default function WhatsAppHubPage() {
                       className={`flex ${m.from_me ? 'justify-end' : 'justify-start'}`}
                     >
                       <div
-                        className={`max-w-[78%] rounded-2xl px-3.5 py-2.5 text-xs space-y-1 ${
+                        className={`max-w-[78%] rounded-2xl px-3.5 py-2.5 text-xs space-y-1.5 ${
                           m.from_me
                             ? 'bg-[#dcf8c6] dark:bg-emerald-900/60 text-slate-900 dark:text-slate-100'
                             : 'bg-gray-100 dark:bg-gray-800 text-gray-900 dark:text-gray-100'
                         }`}
                       >
+                        {m.media_path && (
+                          <div className="pb-1">
+                            {m.message_type === 'image' ? (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={m.media_path}
+                                alt="WhatsApp attachment"
+                                className="max-h-44 rounded-lg border border-black/10"
+                              />
+                            ) : m.message_type === 'ptt' || m.message_type === 'audio' ? (
+                              <audio src={m.media_path} controls className="h-8 max-w-[230px]" />
+                            ) : (
+                              <a
+                                href={m.media_path}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/80 dark:bg-gray-900/80 border border-black/10 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 hover:underline"
+                              >
+                                <FileText className="w-3.5 h-3.5" />
+                                Open Attachment
+                              </a>
+                            )}
+                          </div>
+                        )}
                         <p className="whitespace-pre-wrap leading-relaxed">{m.body}</p>
                         <div className="flex items-center justify-end gap-2 text-[10px] opacity-70">
                           <span>{new Date(m.timestamp).toLocaleTimeString()}</span>
@@ -849,6 +1021,7 @@ export default function WhatsAppHubPage() {
                     </button>
                   ))}
                 </div>
+                <WhatsAppMediaBar value={chatMedia} onChange={setChatMedia} />
                 <form onSubmit={handleSmartSend} className="relative flex items-end gap-2">
                   {chatSnippetPicker.popover}
                   <textarea
@@ -976,12 +1149,18 @@ export default function WhatsAppHubPage() {
                 <textarea
                   ref={bcastComposeRef}
                   rows={3}
-                  required
                   value={bcastTemplate}
                   onChange={(e) => setBcastTemplate(e.target.value)}
                   onKeyDown={bcastSnippetPicker.handleKeyDown}
                   className="w-full rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2 text-xs"
                 />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
+                  Shared Pitch Deck / Image / Voice Note (optional)
+                </label>
+                <WhatsAppMediaBar value={bcastMedia} onChange={setBcastMedia} compact />
               </div>
 
               <button
@@ -1021,6 +1200,7 @@ export default function WhatsAppHubPage() {
                           </div>
                           <div className="text-[11px] text-gray-500">
                             Sent {b.sentCount} / {b.totalRecipients} · Cap {b.dailyCap}/day · {b.minJitterSec}–{b.maxJitterSec}s jitter
+                            {b.mediaFilename ? ` · 📎 ${b.mediaFilename}` : ''}
                           </div>
                         </div>
                         <span
@@ -1153,9 +1333,9 @@ export default function WhatsAppHubPage() {
                             Get Code
                           </button>
                         </div>
-                        {pairingCode && (
+                        {(pairingCode || p.pairing_code) && (
                           <div className="text-center font-mono text-lg font-extrabold tracking-widest text-indigo-600 py-1">
-                            {pairingCode}
+                            {pairingCode || p.pairing_code}
                           </div>
                         )}
                       </div>
@@ -1234,12 +1414,12 @@ export default function WhatsAppHubPage() {
               />
               <textarea
                 rows={4}
-                required
                 value={schedBody}
                 onChange={(e) => setSchedBody(e.target.value)}
                 placeholder="Message text…"
                 className="w-full rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2 text-xs"
               />
+              <WhatsAppMediaBar value={schedMedia} onChange={setSchedMedia} compact />
               <button
                 type="submit"
                 disabled={busy === 'sched'}
