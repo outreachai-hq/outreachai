@@ -26,13 +26,17 @@ type ABVariant = {
 
 type SequenceStep = {
   id?: string
-  type: 'visit_profile' | 'connection_request' | 'chat_message' | 'email' | 'wait' | 'wait_until_accepted' | 'condition' | 'whatsapp_message'
+  name?: string
+  type: 'visit_profile' | 'connection_request' | 'chat_message' | 'email' | 'wait' | 'wait_until_accepted' | 'condition' | 'whatsapp_message' | 'call_task'
   waitDays?: number
   message?: string
   subject?: string
   emailAccountId?: string | null
   linkedinAccountId?: string | null
   markAsManual?: boolean
+  // Call task fields
+  title?: string
+  notes?: string
   // A/B testing
   abEnabled?: boolean
   variants?: ABVariant[]
@@ -646,6 +650,45 @@ export async function runStepForCampaignLead(
       userId, leadId: cl.leadId, campaignId: cl.campaignId,
       taskId: task.id, title: task.title, type: 'whatsapp',
     }).catch(() => {})
+    return { tasksCreated: 1 }
+  }
+
+  // ── CALL TASK STEP ──────────────────────────────────────────────────────────
+  if (step.type === 'call_task') {
+    const vars = {
+      firstName: cl.lead.firstName,
+      lastName: cl.lead.lastName ?? '',
+      company: cl.lead.company ?? '',
+      headline: cl.lead.headline ?? '',
+      aiOpener: cl.lead.aiOpener ?? '',
+    }
+    const rawTitle = step.title?.trim() || step.name?.trim() || 'Call prospect'
+    const taskTitle = stripHtml(applyVars(rawTitle, vars)) || 'Call prospect'
+    const rawNotes = step.notes ?? step.message ?? ''
+    const taskNotes = rawNotes ? stripHtml(applyVars(rawNotes, vars)) : null
+
+    const task = await prisma.task.create({
+      data: {
+        userId,
+        leadId: cl.leadId,
+        campaignId: cl.campaignId,
+        type: 'call',
+        title: taskTitle,
+        notes: taskNotes,
+        dueAt: new Date(),
+      },
+    })
+    await prisma.campaignLead.update({ where: { id: cl.id }, data: advanceData })
+    if (task?.id) {
+      Activity.taskCreated({
+        userId,
+        leadId: cl.leadId,
+        campaignId: cl.campaignId,
+        taskId: task.id,
+        title: taskTitle,
+        type: 'call',
+      }).catch(() => {})
+    }
     return { tasksCreated: 1 }
   }
 

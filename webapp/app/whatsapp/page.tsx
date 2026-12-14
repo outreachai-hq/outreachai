@@ -201,6 +201,7 @@ export default function WhatsAppHubPage() {
   const [chats, setChats] = useState<WaChatSummary[]>([])
   const [selectedChatId, setSelectedChatId] = useState<string | null>(null)
   const [messages, setMessages] = useState<WaMessageItem[]>([])
+  const [messagesLoading, setMessagesLoading] = useState(false)
   const [toPhoneInput, setToPhoneInput] = useState('')
   const [composeText, setComposeText] = useState('')
   const [chatMedia, setChatMedia] = useState<WaAttachedMedia | null>(null)
@@ -289,8 +290,19 @@ export default function WhatsAppHubPage() {
         const j = await chRes.json()
         const list: WaChatSummary[] = j.data?.chats ?? []
         setChats(list)
-        if (!selectedChatId && list[0]) {
-          setSelectedChatId(list[0].chat_id)
+        const queryPhone =
+          typeof window !== 'undefined'
+            ? new URLSearchParams(window.location.search).get('phone')?.replace(/\D/g, '') ?? ''
+            : ''
+        if (queryPhone) {
+          const matched = list.find((c) => c.chat_id.replace(/\D/g, '').includes(queryPhone))
+          if (matched) {
+            setSelectedChatId((prev) => prev ?? matched.chat_id)
+          } else {
+            setToPhoneInput((prev) => prev || queryPhone)
+          }
+        } else {
+          setSelectedChatId((prev) => prev ?? list[0]?.chat_id ?? null)
         }
       }
       if (scRes.ok) {
@@ -340,22 +352,28 @@ export default function WhatsAppHubPage() {
     } finally {
       setLoading(false)
     }
-  }, [selectedChatId])
+  }, [])
 
   useEffect(() => {
     void loadHub()
   }, [loadHub])
 
   const loadChatMessages = useCallback(async (chatId: string) => {
-    const res = await fetch(`/api/v2/wa/v1/messages?chat_id=${encodeURIComponent(chatId)}&limit=100`)
-    if (!res.ok) return
-    const j = await res.json()
-    const list: WaMessageItem[] = j.data?.messages ?? []
-    setMessages([...list].reverse())
+    setMessagesLoading(true)
+    try {
+      const res = await fetch(`/api/v2/wa/v1/messages?chat_id=${encodeURIComponent(chatId)}&limit=100`)
+      if (!res.ok) return
+      const j = await res.json()
+      const list: WaMessageItem[] = j.data?.messages ?? []
+      setMessages([...list].reverse())
+    } finally {
+      setMessagesLoading(false)
+    }
   }, [])
 
   useEffect(() => {
     if (selectedChatId) {
+      setMessages([])
       void loadChatMessages(selectedChatId)
     }
   }, [selectedChatId, loadChatMessages])
@@ -876,7 +894,7 @@ export default function WhatsAppHubPage() {
                 <button
                   type="button"
                   onClick={() => setSelectedChatId(null)}
-                  className="text-xs font-semibold text-[#128C7E] dark:text-[#25D366] hover:underline cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800 dark:hover:bg-emerald-900/60 transition cursor-pointer"
                 >
                   + New Message
                 </button>
@@ -942,7 +960,13 @@ export default function WhatsAppHubPage() {
                 </div>
 
                 <div className="space-y-2 max-h-[290px] overflow-y-auto pr-1">
-                  {selectedChatId && messages.length === 0 && (
+                  {selectedChatId && messagesLoading && messages.length === 0 && (
+                    <p className="text-xs text-gray-500 dark:text-gray-400 py-8 text-center flex items-center justify-center gap-1.5">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#25D366]" />
+                      Loading messages…
+                    </p>
+                  )}
+                  {selectedChatId && !messagesLoading && messages.length === 0 && (
                     <p className="text-xs text-gray-400 py-8 text-center">
                       No messages in this thread yet.
                     </p>
@@ -1015,7 +1039,7 @@ export default function WhatsAppHubPage() {
                             .replace(/\{\{company\}\}/g, 'your team'),
                         )
                       }
-                      className="px-2 py-0.5 rounded-md text-[11px] font-mono bg-gray-100 hover:bg-emerald-50 text-gray-700 hover:text-emerald-800 border border-gray-200 cursor-pointer"
+                      className="px-2 py-0.5 rounded-md text-[11px] font-mono bg-gray-100 dark:bg-gray-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 text-gray-700 dark:text-gray-200 hover:text-emerald-800 dark:hover:text-emerald-300 border border-gray-200 dark:border-gray-700 cursor-pointer"
                     >
                       {q.slash}
                     </button>

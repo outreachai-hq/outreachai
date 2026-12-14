@@ -102,7 +102,7 @@ export default function DemoVideoPage() {
             onClick={() => setSelected('judge2min')}
             className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold border transition cursor-pointer ${
               selected === 'judge2min'
-                ? 'bg-indigo-500 text-white border-indigo-400 shadow-md'
+                ? 'bg-indigo-600 text-white border-indigo-400 shadow-md'
                 : 'bg-white/5 text-slate-300 border-white/15 hover:bg-white/10'
             }`}
           >

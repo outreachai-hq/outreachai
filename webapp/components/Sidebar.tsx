@@ -40,6 +40,7 @@ const NAV_FIND: NavItemDef[] = [
   { href: '/contacts', label: 'Contacts', icon: User },
   { href: '/leads', label: 'Lead Lists', icon: Users, exact: true },
   { href: '/leads/linkedin-finder', label: 'LinkedIn Finder', icon: UserSearch, badge: { kind: 'beta' } },
+  { href: '/enrichment', label: 'Contact Finder', icon: UserSearch, disabled: false },
   { href: '/companies', label: 'Companies', icon: Building2 },
   { href: '/pipeline', label: 'CRM Pipeline', icon: TrendingUp },
   { href: '/hot-leads', label: 'Hot Leads', icon: Flame },
@@ -51,6 +52,7 @@ const NAV_ENGAGE: NavItemDef[] = [
   { href: '/outreach-queue', label: 'Outreach Queue', icon: ListChecks },
   { href: '/inbox', label: 'Inbox', icon: Inbox },
   { href: '/whatsapp', label: 'WhatsApp Hub', icon: MessageCircle, badge: { kind: 'live' } },
+  { href: '/calls', label: 'Calls & Dialer', icon: Phone, badge: { kind: 'live' }, disabled: false },
   { href: '/templates', label: 'Templates', icon: FileText },
   { href: '/email', label: 'Email Outreach', icon: Mail },
   { href: '/tasks', label: 'Tasks', icon: CheckSquare },
@@ -59,6 +61,7 @@ const NAV_ENGAGE: NavItemDef[] = [
 ]
 
 const NAV_GROW: NavItemDef[] = [
+  { href: '/signals', label: 'Signal Agents', icon: Zap, disabled: false },
   { href: '/marketing', label: 'Marketing', icon: Megaphone },
   { href: '/warmup', label: 'Email Warmup', icon: Flame },
   { href: '/captured-posts', label: 'Captured Posts', icon: Newspaper },
@@ -73,26 +76,20 @@ const NAV_ANALYZE: NavItemDef[] = [
   { href: '/deliverability', label: 'Deliverability', icon: Shield },
 ]
 
-const NAV_COMING_SOON: NavItemDef[] = [
-  { href: '/signals', label: 'Signal Agents', icon: Zap, badge: { kind: 'soon' }, disabled: true },
-  { href: '/calls', label: 'Calls (VOIP)', icon: Phone, badge: { kind: 'soon' }, disabled: true },
-  { href: '/enrichment', label: 'Lead Finder', icon: UserSearch, badge: { kind: 'soon' }, disabled: true },
-]
-
 // ── Small sub-components ──────────────────────────────────────────────────────
 
 function BadgeLabel({ badge, collapsed }: { badge: Badge; collapsed: boolean }) {
   if (!badge || collapsed) return null
   if (badge.kind === 'beta') {
     return (
-      <span className="rounded-full text-[10px] px-2 py-0.5 bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400 font-semibold leading-none border border-blue-200 dark:border-blue-800/50">
+      <span className="rounded-full text-[10px] px-2 py-0.5 bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300 font-semibold leading-none border border-blue-200 dark:border-blue-800/50">
         Beta
       </span>
     )
   }
   if (badge.kind === 'live') {
     return (
-      <span className="rounded-full text-[10px] px-1.5 py-0.5 bg-emerald-50 text-emerald-700 font-medium leading-none border border-emerald-200 dark:bg-emerald-900/30 dark:text-emerald-400 dark:border-emerald-800/50">
+      <span className="rounded-full text-[10px] px-1.5 py-0.5 bg-emerald-50 text-emerald-700 font-medium leading-none border border-emerald-200 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-800/50">
         Live
       </span>
     )
@@ -123,7 +120,7 @@ function NavItem({
 
   const activeClasses = isActive
     ? 'bg-blue-50 text-blue-700 font-semibold dark:bg-blue-900/40 dark:text-blue-200'
-    : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-100 font-medium'
+    : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-300 dark:hover:bg-gray-800 dark:hover:text-white font-medium'
 
   const disabledClasses = disabled
     ? 'opacity-60 cursor-not-allowed pointer-events-none'
@@ -155,6 +152,7 @@ function NavItem({
   return (
     <Link
       href={href}
+      prefetch={false}
       title={collapsed ? label : undefined}
       className={`${baseClasses} ${activeClasses} ${disabledClasses} ${
         isActive && !collapsed ? 'border-l-2 border-blue-600 dark:border-blue-400 pl-2.5' : ''
@@ -185,11 +183,11 @@ function SectionLabel({
       onClick={onToggle}
       className="flex items-center justify-between w-full px-3 mb-1 mt-4 group"
     >
-      <p className="text-[10px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider group-hover:text-gray-600 dark:group-hover:text-gray-300 transition-colors">
+      <p className="text-[10px] font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider group-hover:text-gray-700 dark:group-hover:text-gray-200 transition-colors">
         {label}
       </p>
       <ChevronDown
-        className={`w-3 h-3 text-gray-300 dark:text-gray-600 group-hover:text-gray-500 transition-all duration-200 ${isOpen ? '' : '-rotate-90'}`}
+        className={`w-3 h-3 text-gray-400 dark:text-gray-400 group-hover:text-gray-600 dark:group-hover:text-gray-200 transition-all duration-200 ${isOpen ? '' : '-rotate-90'}`}
       />
     </button>
   )
@@ -218,7 +216,7 @@ function DarkModeToggle({ collapsed }: { collapsed: boolean }) {
     <button
       onClick={toggle}
       title={dark ? 'Light mode' : 'Dark mode'}
-      className="flex items-center gap-2.5 px-3 h-9 rounded-lg text-sm font-medium text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-100 w-full transition-colors"
+      className="flex items-center gap-2.5 px-3 h-9 rounded-lg text-sm font-medium text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-300 dark:hover:bg-gray-800 dark:hover:text-white w-full transition-colors"
     >
       <span className="flex-shrink-0">
         {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
@@ -238,7 +236,7 @@ export default function Sidebar({
 } = {}) {
   const { data: session } = useSession()
   const [collapsed, setCollapsed] = useState(false)
-  const [closedSections, setClosedSections] = useState<Set<string>>(new Set(['coming-soon']))
+  const [closedSections, setClosedSections] = useState<Set<string>>(new Set())
 
   function toggleSection(key: string) {
     setClosedSections(prev => {
@@ -289,7 +287,7 @@ export default function Sidebar({
         </div>
       ) : (
         <div className="flex items-center justify-between px-4 py-4 border-b border-gray-100 dark:border-gray-800">
-          <Link href="/dashboard" className="flex items-center gap-2">
+          <Link href="/dashboard" prefetch={false} className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-lg flex-shrink-0 flex items-center justify-center bg-blue-600">
               <span
                 className="text-white font-black text-[13px] leading-none"
@@ -340,7 +338,7 @@ export default function Sidebar({
           isOpen={!closedSections.has('find')}
           onToggle={() => toggleSection('find')}
         />
-        <div className={`overflow-hidden transition-all duration-200 ease-in-out ${closedSections.has('find') ? 'max-h-0 opacity-0' : 'max-h-72 opacity-100'}`}>
+        <div className={`overflow-hidden transition-all duration-200 ease-in-out ${closedSections.has('find') ? 'max-h-0 opacity-0' : 'max-h-96 opacity-100'}`}>
           <div className="space-y-0.5">
             {NAV_FIND.map((item) => (
               <NavItem key={item.href} {...item} collapsed={collapsed} />
@@ -356,7 +354,7 @@ export default function Sidebar({
           isOpen={!closedSections.has('engage')}
           onToggle={() => toggleSection('engage')}
         />
-        <div className={`overflow-hidden transition-all duration-200 ease-in-out ${closedSections.has('engage') ? 'max-h-0 opacity-0' : 'max-h-[420px] opacity-100'}`}>
+        <div className={`overflow-hidden transition-all duration-200 ease-in-out ${closedSections.has('engage') ? 'max-h-0 opacity-0' : 'max-h-[520px] opacity-100'}`}>
           <div className="space-y-0.5">
             {NAV_ENGAGE.map((item) => (
               <NavItem key={item.href} {...item} collapsed={collapsed} />
@@ -372,7 +370,7 @@ export default function Sidebar({
           isOpen={!closedSections.has('grow')}
           onToggle={() => toggleSection('grow')}
         />
-        <div className={`overflow-hidden transition-all duration-200 ease-in-out ${closedSections.has('grow') ? 'max-h-0 opacity-0' : 'max-h-52 opacity-100'}`}>
+        <div className={`overflow-hidden transition-all duration-200 ease-in-out ${closedSections.has('grow') ? 'max-h-0 opacity-0' : 'max-h-72 opacity-100'}`}>
           <div className="space-y-0.5">
             {NAV_GROW.map((item) => (
               <NavItem key={item.href} {...item} collapsed={collapsed} />
@@ -391,22 +389,6 @@ export default function Sidebar({
         <div className={`overflow-hidden transition-all duration-200 ease-in-out ${closedSections.has('analyze') ? 'max-h-0 opacity-0' : 'max-h-64 opacity-100'}`}>
           <div className="space-y-0.5">
             {NAV_ANALYZE.map((item) => (
-              <NavItem key={item.href} {...item} collapsed={collapsed} />
-            ))}
-          </div>
-        </div>
-
-        {/* COMING SOON */}
-        <SectionLabel
-          sectionKey="coming-soon"
-          label="Coming Soon"
-          collapsed={collapsed}
-          isOpen={!closedSections.has('coming-soon')}
-          onToggle={() => toggleSection('coming-soon')}
-        />
-        <div className={`overflow-hidden transition-all duration-200 ease-in-out ${closedSections.has('coming-soon') ? 'max-h-0 opacity-0' : 'max-h-40 opacity-100'}`}>
-          <div className="space-y-0.5">
-            {NAV_COMING_SOON.map((item) => (
               <NavItem key={item.href} {...item} collapsed={collapsed} />
             ))}
           </div>
@@ -431,6 +413,7 @@ export default function Sidebar({
           )}
           <Link
             href="/report-issue"
+            prefetch={false}
             title={collapsed ? 'Report issue' : undefined}
             className="flex items-center gap-2.5 px-3 h-9 rounded-lg text-sm font-medium text-gray-500 hover:bg-red-50 hover:text-red-600 dark:text-gray-400 dark:hover:bg-red-900/30 dark:hover:text-red-400 transition-colors"
           >
@@ -446,13 +429,15 @@ export default function Sidebar({
           <div className="flex items-center justify-between gap-2 px-1">
             <Link
               href="/billing"
-              className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/50 capitalize hover:opacity-85 transition-opacity"
+              prefetch={false}
+              className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/50 capitalize hover:opacity-85 transition-opacity"
             >
               {plan} plan
             </Link>
             {plan === 'free' && (
               <Link
                 href="/billing"
+                prefetch={false}
                 className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline"
               >
                 Upgrade →
@@ -475,12 +460,12 @@ export default function Sidebar({
               </div>
               <div className="flex-1 min-w-0">
                 <p
-                  className="text-xs font-semibold text-gray-900 dark:text-gray-100 truncate"
+                  className="text-xs font-semibold text-gray-900 dark:text-white truncate"
                   title={userName}
                 >
                   {userName}
                 </p>
-                <p className="text-[10px] text-gray-500 truncate" title={userEmail}>
+                <p className="text-[10px] text-gray-500 dark:text-gray-400 truncate" title={userEmail}>
                   {userEmail}
                 </p>
               </div>

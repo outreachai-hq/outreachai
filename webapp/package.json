@@ -34,6 +34,8 @@
     "test:e2e:whatsapp:prod": "PLAYWRIGHT_BASE_URL=https://outreachai.in playwright test --config playwright.config.ts tests/e2e/pages/whatsapp-hub.spec.ts",
     "test:e2e:blog": "playwright test --config playwright.config.ts tests/e2e/pages/engineering-blog.spec.ts",
     "test:e2e:blog:prod": "PLAYWRIGHT_BASE_URL=https://outreachai.in playwright test --config playwright.config.ts tests/e2e/pages/engineering-blog.spec.ts",
+    "test:e2e:sweep": "playwright test --config playwright.config.ts tests/e2e/pages/full-platform-bug-sweep.spec.ts",
+    "test:e2e:sweep:prod": "PLAYWRIGHT_BASE_URL=https://outreachai.in playwright test --config playwright.config.ts tests/e2e/pages/full-platform-bug-sweep.spec.ts",
     "test:pg:billing": "ts-node -r ./scripts/alias-shim.js --compiler-options \"{\\\"module\\\":\\\"CommonJS\\\"}\" scripts/test-phase1-billing-pg.ts",
     "test:pg:engine": "ts-node -r ./scripts/alias-shim.js --compiler-options \"{\\\"module\\\":\\\"CommonJS\\\"}\" scripts/test-phase2-engine-pg.ts",
     "test:pg:loop": "ts-node -r ./scripts/alias-shim.js --compiler-options \"{\\\"module\\\":\\\"CommonJS\\\"}\" scripts/test-phase3-loop-pg.ts",

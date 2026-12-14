@@ -20,6 +20,7 @@ export default function EmailPage() {
   const router = useRouter()
   const [accounts, setAccounts] = useState<EmailAccount[]>([])
   const [messages, setMessages] = useState<EmailMessage[]>([])
+  const [statusFilter, setStatusFilter] = useState<'all' | 'opened' | 'replied' | 'bounced'>('all')
   const [showCompose, setShowCompose] = useState(false)
   const [sending, setSending] = useState(false)
   const [sendError, setSendError] = useState<string | null>(null)
@@ -36,6 +37,7 @@ export default function EmailPage() {
 
   useEffect(() => {
     if (status === 'unauthenticated') { router.replace('/login'); return }
+    if (status !== 'authenticated') return
     const t = setTimeout(() => load(), 0)
     return () => clearTimeout(t)
   }, [status, load, router])
@@ -57,10 +59,16 @@ export default function EmailPage() {
 
   const stats = {
     sent:    messages.length,
-    opened:  messages.filter(m => m.status === 'opened').length,
+    opened:  messages.filter(m => m.status === 'opened' || m.status === 'replied').length,
     replied: messages.filter(m => m.status === 'replied').length,
     bounced: messages.filter(m => m.status === 'bounced').length,
   }
+
+  const filteredMessages = messages.filter((m) => {
+    if (statusFilter === 'all') return true
+    if (statusFilter === 'opened') return m.status === 'opened' || m.status === 'replied'
+    return m.status === statusFilter
+  })
 
   return (
     <div className="p-4 md:p-8 max-w-5xl">
@@ -79,31 +87,46 @@ export default function EmailPage() {
         </div>
       </div>
 
-      {/* Stats */}
+      {/* Clickable Stat Filter Tabs */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4 mb-6">
-        {[
-          { label: 'Sent', value: stats.sent, icon: Send, color: 'text-blue-600', bg: 'bg-blue-50' },
-          { label: 'Opened', value: stats.opened, icon: CheckCircle2, color: 'text-emerald-600', bg: 'bg-emerald-50' },
-          { label: 'Replied', value: stats.replied, icon: Mail, color: 'text-violet-600', bg: 'bg-violet-50' },
-          { label: 'Bounced', value: stats.bounced, icon: AlertCircle, color: 'text-red-600', bg: 'bg-red-50' },
-        ].map(({ label, value, icon: Icon, color, bg }) => (
-          <div key={label} className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl p-4 sm:p-5 flex items-center gap-3 sm:gap-4">
-            <div className={`w-10 h-10 ${bg} rounded-xl flex items-center justify-center flex-shrink-0`}>
-              <Icon className={`w-5 h-5 ${color}`} />
-            </div>
-            <div className="min-w-0">
-              <div className="text-2xl font-bold text-gray-900 dark:text-white">{value}</div>
-              <div className="text-xs text-gray-500 dark:text-gray-400">{label}</div>
-            </div>
-          </div>
-        ))}
+        {(
+          [
+            { key: 'all', label: 'Sent', value: stats.sent, icon: Send, color: 'text-blue-600 dark:text-blue-400', bg: 'bg-blue-50 dark:bg-blue-950/50' },
+            { key: 'opened', label: 'Opened', value: stats.opened, icon: CheckCircle2, color: 'text-emerald-600 dark:text-emerald-400', bg: 'bg-emerald-50 dark:bg-emerald-950/50' },
+            { key: 'replied', label: 'Replied', value: stats.replied, icon: Mail, color: 'text-violet-600 dark:text-violet-400', bg: 'bg-violet-50 dark:bg-violet-950/50' },
+            { key: 'bounced', label: 'Bounced', value: stats.bounced, icon: AlertCircle, color: 'text-red-600 dark:text-red-400', bg: 'bg-red-50 dark:bg-red-950/50' },
+          ] as const
+        ).map(({ key, label, value, icon: Icon, color, bg }) => {
+          const isSelected = statusFilter === key
+          return (
+            <button
+              key={label}
+              type="button"
+              aria-pressed={isSelected}
+              onClick={() => setStatusFilter((prev) => (prev === key && key !== 'all' ? 'all' : key))}
+              className={`text-left bg-white dark:bg-gray-900 border rounded-xl p-4 sm:p-5 flex items-center gap-3 sm:gap-4 transition-all cursor-pointer ${
+                isSelected
+                  ? 'border-blue-500 ring-2 ring-blue-500/30 shadow-xs'
+                  : 'border-gray-200 dark:border-gray-700 hover:border-gray-300 dark:hover:border-gray-600 hover:shadow-xs'
+              }`}
+            >
+              <div className={`w-10 h-10 ${bg} rounded-xl flex items-center justify-center flex-shrink-0`}>
+                <Icon className={`w-5 h-5 ${color}`} />
+              </div>
+              <div className="min-w-0">
+                <div className="text-2xl font-bold text-gray-900 dark:text-white">{value}</div>
+                <div className="text-xs text-gray-500 dark:text-gray-400">{label}</div>
+              </div>
+            </button>
+          )
+        })}
       </div>
 
       {/* No account warning */}
       {accounts.length === 0 && (
-        <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 sm:p-5 mb-6">
-          <p className="text-sm font-semibold text-amber-800 mb-1">No email account connected</p>
-          <p className="text-sm text-amber-700">Go to <a href="/settings" className="underline font-medium">Settings → Email Accounts</a> to add your SMTP credentials first.</p>
+        <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl p-4 sm:p-5 mb-6">
+          <p className="text-sm font-semibold text-amber-800 dark:text-amber-200 mb-1">No email account connected</p>
+          <p className="text-sm text-amber-700 dark:text-amber-300">Go to <a href="/settings" className="underline font-medium">Settings → Email Accounts</a> to add your SMTP credentials first.</p>
         </div>
       )}
 
@@ -169,17 +192,32 @@ export default function EmailPage() {
 
       {/* Sent messages */}
       <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700">
-        <div className="px-4 sm:px-6 py-4 border-b border-gray-100 dark:border-gray-800">
-          <h2 className="text-sm font-semibold text-gray-900 dark:text-white">Sent emails</h2>
+        <div className="px-4 sm:px-6 py-4 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-gray-900 dark:text-white">
+            {statusFilter === 'all' ? 'Sent emails' : `${statusFilter.charAt(0).toUpperCase()}${statusFilter.slice(1)} emails`}
+          </h2>
+          {statusFilter !== 'all' && (
+            <button
+              type="button"
+              onClick={() => setStatusFilter('all')}
+              className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+            >
+              Show all ({messages.length})
+            </button>
+          )}
         </div>
-        {messages.length === 0 ? (
+        {filteredMessages.length === 0 ? (
           <div className="p-8 sm:p-12 text-center">
-            <Mail className="w-10 h-10 text-gray-200 mx-auto mb-3" />
-            <p className="text-gray-500 dark:text-gray-400 text-sm">No emails sent yet. Click Compose to send your first.</p>
+            <Mail className="w-10 h-10 text-gray-200 dark:text-gray-700 mx-auto mb-3" />
+            <p className="text-gray-500 dark:text-gray-400 text-sm">
+              {messages.length === 0
+                ? 'No emails sent yet. Click Compose to send your first.'
+                : `No ${statusFilter} emails yet.`}
+            </p>
           </div>
         ) : (
           <div className="divide-y divide-gray-100 dark:divide-gray-800">
-            {messages.map(m => (
+            {filteredMessages.map(m => (
               <div key={m.id} className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 px-4 sm:px-6 py-3.5 sm:py-4 hover:bg-gray-50 dark:hover:bg-gray-800">
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-medium text-gray-900 dark:text-white truncate">{m.subject}</p>

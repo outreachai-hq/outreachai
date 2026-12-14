@@ -221,7 +221,7 @@ export async function mirrorWaMessageToUnifiedInbox(opts: {
         leadList: { userId },
         phone: { contains: peerDigits.slice(-10) },
       },
-      select: { id: true, firstName: true, lastName: true },
+      select: { id: true, firstName: true, lastName: true, email: true },
     })
     .catch(() => null)
 
@@ -246,6 +246,7 @@ export async function mirrorWaMessageToUnifiedInbox(opts: {
           lastSenderIsMe: opts.fromMe,
           unread: !opts.fromMe,
           ...(matchedLead?.id ? { leadId: matchedLead.id } : {}),
+          ...(matchedLead?.email ? { participantEmail: matchedLead.email } : {}),
         },
       })
       .catch(() => {})
@@ -258,7 +259,7 @@ export async function mirrorWaMessageToUnifiedInbox(opts: {
           channel: 'whatsapp',
           smsPhone: peerDigits,
           participantName: displayName,
-          participantEmail: peerDigits,
+          participantEmail: matchedLead?.email ?? null,
           lastMessageAt: now,
           lastSenderIsMe: opts.fromMe,
           unread: !opts.fromMe,

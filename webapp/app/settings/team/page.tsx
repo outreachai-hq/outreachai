@@ -1,8 +1,9 @@
 'use client'
 
 import { useState, useEffect, useCallback } from 'react'
+import Link from 'next/link'
 import { useSession } from 'next-auth/react'
-import { Users, Copy, Check, Plus, Trash2, ChevronDown } from 'lucide-react'
+import { Users, Copy, Check, Plus, Trash2, ChevronDown, TrendingUp, Settings } from 'lucide-react'
 
 interface Member {
   id: string
@@ -31,10 +32,10 @@ const ROLES = ['admin', 'member', 'viewer']
 
 function RoleBadge({ role }: { role: string }) {
   const colors: Record<string, string> = {
-    owner: 'bg-purple-50 text-purple-700',
-    admin: 'bg-blue-50 text-blue-700',
-    member: 'bg-gray-100 text-gray-600',
-    viewer: 'bg-gray-50 text-gray-400',
+    owner: 'bg-purple-50 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300',
+    admin: 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300',
+    member: 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300',
+    viewer: 'bg-gray-50 text-gray-500 dark:bg-gray-800/60 dark:text-gray-400',
   }
   return (
     <span className={`text-xs px-2 py-0.5 rounded-full font-medium capitalize ${colors[role] ?? colors.member}`}>
@@ -75,14 +76,14 @@ export default function TeamPage() {
     if (!userId) return
     setLoading(true)
     try {
-      const userRes = await fetch('/api/auth/session')
-      // Fetch workspace list to find active workspace
-      const wsRes = await fetch('/api/workspaces')
-      const wsData = await wsRes.json()
-
-      // Find the user's active workspace from owned or member lists
-      const user = await fetch('/api/settings/profile').then(r => r.ok ? r.json() : null)
-      const activeId = user?.workspaceId
+      const [wsRes, profileRes] = await Promise.all([
+        fetch('/api/workspaces'),
+        fetch('/api/settings/profile'),
+      ])
+      const wsData = wsRes.ok ? await wsRes.json().catch(() => null) : null
+      const user = profileRes.ok ? await profileRes.json().catch(() => null) : null
+      const fallbackId = wsData?.owned?.[0]?.id ?? wsData?.memberOf?.[0]?.id ?? null
+      const activeId = user?.workspaceId ?? fallbackId
 
       if (!activeId) { setWorkspace(null); setLoading(false); return }
 
@@ -206,18 +207,34 @@ export default function TeamPage() {
   if (loading) return <div className="p-8 text-sm text-gray-400">Loading…</div>
 
   return (
-    <div className="p-8 max-w-2xl space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
-          <Users className="w-6 h-6" /> Team
-        </h1>
-        <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-          Manage your workspace and invite teammates to collaborate.
-        </p>
+    <div className="p-4 sm:p-8 max-w-2xl space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
+            <Users className="w-6 h-6" /> Team
+          </h1>
+          <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
+            Manage your workspace and invite teammates to collaborate.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/settings/pipeline"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
+          >
+            <TrendingUp className="w-3.5 h-3.5" /> Pipeline Stages
+          </Link>
+          <Link
+            href="/settings"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
+          >
+            <Settings className="w-3.5 h-3.5" /> Settings
+          </Link>
+        </div>
       </div>
 
       {error && (
-        <div className="bg-red-50 border border-red-200 text-red-700 text-sm px-4 py-3 rounded-lg">{error}</div>
+        <div className="bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-sm px-4 py-3 rounded-lg">{error}</div>
       )}
 
       {!workspace ? (
@@ -233,7 +250,7 @@ export default function TeamPage() {
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && createWorkspace()}
-              className="flex-1 px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="flex-1 px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
             <button
               onClick={createWorkspace}
@@ -258,7 +275,7 @@ export default function TeamPage() {
                       type="text"
                       value={nameInput}
                       onChange={(e) => setNameInput(e.target.value)}
-                      className="flex-1 px-3 py-1.5 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      className="flex-1 px-3 py-1.5 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
                     />
                     <button onClick={saveName} className="px-3 py-1.5 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg">Save</button>
                     <button onClick={() => setEditingName(false)} className="px-3 py-1.5 text-sm text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700">Cancel</button>
@@ -267,7 +284,7 @@ export default function TeamPage() {
                   <div className="flex items-center gap-2 mt-1">
                     <span className="text-sm font-medium text-gray-900 dark:text-white">{workspace.name}</span>
                     {canAdmin && (
-                      <button onClick={() => setEditingName(true)} className="text-xs text-blue-600 hover:underline">Edit</button>
+                      <button onClick={() => setEditingName(true)} className="text-xs text-blue-600 dark:text-blue-400 hover:underline">Edit</button>
                     )}
                   </div>
                 )}
@@ -335,13 +352,13 @@ export default function TeamPage() {
                   placeholder="colleague@company.com"
                   value={inviteEmail}
                   onChange={(e) => setInviteEmail(e.target.value)}
-                  className="flex-1 px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  className="flex-1 px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
                 />
                 <div className="relative">
                   <select
                     value={inviteRole}
                     onChange={(e) => setInviteRole(e.target.value)}
-                    className="appearance-none pl-3 pr-7 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    className="appearance-none pl-3 pr-7 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-600"
                   >
                     {ROLES.map((r) => <option key={r} value={r}>{r}</option>)}
                   </select>
@@ -359,7 +376,7 @@ export default function TeamPage() {
               {inviteLink && (
                 <div className="mt-3 flex items-center gap-2 bg-gray-50 dark:bg-gray-800 rounded-lg px-3 py-2">
                   <p className="flex-1 text-xs font-mono text-gray-600 dark:text-gray-400 truncate">{inviteLink}</p>
-                  <button onClick={copyLink} className={`flex items-center gap-1 text-xs font-medium ${copied ? 'text-green-600' : 'text-blue-600 hover:text-blue-700'}`}>
+                  <button onClick={copyLink} className={`flex items-center gap-1 text-xs font-medium ${copied ? 'text-green-600 dark:text-green-400' : 'text-blue-600 dark:text-blue-400 hover:underline'}`}>
                     {copied ? <><Check className="w-3.5 h-3.5" /> Copied</> : <><Copy className="w-3.5 h-3.5" /> Copy</>}
                   </button>
                 </div>
@@ -400,12 +417,12 @@ export default function TeamPage() {
                   </div>
                 </div>
               ) : (
-                <button onClick={() => setConfirmDelete(true)} className="px-4 py-2 text-sm font-semibold text-red-600 border border-red-200 dark:border-red-800 rounded-lg hover:bg-red-50 dark:hover:bg-red-950">
+                <button onClick={() => setConfirmDelete(true)} className="px-4 py-2 text-sm font-semibold text-red-600 dark:text-red-400 border border-red-200 dark:border-red-800 rounded-lg hover:bg-red-50 dark:hover:bg-red-950">
                   Delete workspace
                 </button>
               )
             ) : (
-              <button onClick={leaveWorkspace} className="px-4 py-2 text-sm font-semibold text-red-600 border border-red-200 dark:border-red-800 rounded-lg hover:bg-red-50 dark:hover:bg-red-950">
+              <button onClick={leaveWorkspace} className="px-4 py-2 text-sm font-semibold text-red-600 dark:text-red-400 border border-red-200 dark:border-red-800 rounded-lg hover:bg-red-50 dark:hover:bg-red-950">
                 Leave workspace
               </button>
             )}

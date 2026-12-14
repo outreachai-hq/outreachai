@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 import { Zap, Plus, X, ToggleLeft, ToggleRight, Trash2, ChevronDown, Globe } from 'lucide-react'
@@ -43,7 +43,7 @@ interface WatchlistSignal {
   body: string | null
   firedAt: string
   consumed: boolean
-  watchlist?: { name: string; signalType: string }
+  watchlist?: { id: string; name: string; signalType: string }
 }
 
 function signalMeta(type: string) {
@@ -69,6 +69,8 @@ export default function SignalsPage() {
   const [tab, setTab] = useState<'watchlists' | 'feed' | 'website'>('watchlists')
   const [watchlists, setWatchlists] = useState<Watchlist[]>([])
   const [signals, setSignals] = useState<WatchlistSignal[]>([])
+  const [feedTypeFilter, setFeedTypeFilter] = useState<string>('all')
+  const [feedWatchlistFilter, setFeedWatchlistFilter] = useState<string>('all')
   const [loading, setLoading] = useState(true)
   const [showCreate, setShowCreate] = useState(false)
   const [creating, setCreating] = useState(false)
@@ -94,16 +96,25 @@ export default function SignalsPage() {
     const res = await fetch('/api/signals/watchlists')
     if (!res.ok) return
     const { watchlists: wls } = await res.json()
+    const list: Watchlist[] = wls ?? []
+    setWatchlists(list)
     const all: WatchlistSignal[] = []
-    for (const wl of (wls ?? []).slice(0, 5)) {
-      const r = await fetch(`/api/signals/watchlists/${wl.id}/signals?limit=10`)
-      if (r.ok) {
-        const { signals: s } = await r.json()
-        all.push(...(s ?? []).map((sig: WatchlistSignal) => ({ ...sig, watchlist: { name: wl.name, signalType: wl.signalType } })))
-      }
-    }
+    await Promise.all(
+      list.slice(0, 20).map(async (wl) => {
+        const r = await fetch(`/api/signals/watchlists/${wl.id}/signals?limit=20`).catch(() => null)
+        if (r && r.ok) {
+          const { signals: s } = await r.json()
+          all.push(
+            ...(s ?? []).map((sig: WatchlistSignal) => ({
+              ...sig,
+              watchlist: { id: wl.id, name: wl.name, signalType: wl.signalType },
+            }))
+          )
+        }
+      })
+    )
     all.sort((a, b) => new Date(b.firedAt).getTime() - new Date(a.firedAt).getTime())
-    setSignals(all.slice(0, 50))
+    setSignals(all.slice(0, 100))
   }, [])
 
   const fetchRecentVisits = useCallback(async () => {
@@ -121,7 +132,7 @@ export default function SignalsPage() {
     setLoading(true)
     let work: Promise<unknown>
     if (tab === 'feed') {
-      work = Promise.all([fetchWatchlists(), fetchFeed()])
+      work = fetchFeed()
     } else if (tab === 'website') {
       work = fetchRecentVisits()
     } else {
@@ -129,6 +140,14 @@ export default function SignalsPage() {
     }
     Promise.resolve(work).finally(() => setLoading(false))
   }, [status, tab, fetchWatchlists, fetchFeed, fetchRecentVisits])
+
+  const filteredSignals = useMemo(() => {
+    return signals.filter((sig) => {
+      if (feedTypeFilter !== 'all' && sig.watchlist?.signalType !== feedTypeFilter) return false
+      if (feedWatchlistFilter !== 'all' && sig.watchlist?.id !== feedWatchlistFilter) return false
+      return true
+    })
+  }, [signals, feedTypeFilter, feedWatchlistFilter])
 
   const handleCreate = useCallback(async (e: React.FormEvent) => {
     e.preventDefault()
@@ -220,7 +239,7 @@ export default function SignalsPage() {
             className={`px-4 py-1.5 rounded-md text-sm font-medium transition-colors whitespace-nowrap flex-shrink-0 ${
               tab === t
                 ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-sm'
-                : 'text-gray-500 dark:text-gray-400 hover:text-gray-700'
+                : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'
             }`}
           >
             {t === 'watchlists' ? `Watchlists (${watchlists.length})` : t === 'feed' ? 'Signal feed' : 'Website'}
@@ -258,11 +277,11 @@ export default function SignalsPage() {
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="text-sm font-semibold text-gray-900 dark:text-white">{wl.name}</span>
-                          <span className="text-xs px-2 py-0.5 rounded-full bg-purple-50 dark:bg-purple-900 text-purple-700 dark:text-purple-400 border border-purple-100 dark:border-purple-800">
+                          <span className="text-xs px-2 py-0.5 rounded-full bg-purple-50 dark:bg-purple-900/40 text-purple-700 dark:text-purple-300 border border-purple-100 dark:border-purple-800">
                             {meta.label}
                           </span>
                           {!wl.active && (
-                            <span className="text-xs px-2 py-0.5 rounded-full bg-gray-100 dark:bg-gray-800 text-gray-500">Paused</span>
+                            <span className="text-xs px-2 py-0.5 rounded-full bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400">Paused</span>
                           )}
                         </div>
                         {wl.description && (
@@ -322,40 +341,116 @@ export default function SignalsPage() {
         )
       )}
 
-      {/* Signal feed tab */}
+      {/* Signal feed tab with signal-type & watchlist filter pills */}
       {tab === 'feed' && (
-        signals.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-20 text-center">
-            <Zap className="w-8 h-8 text-gray-200 dark:text-gray-700 mb-3" />
-            <p className="text-sm text-gray-400 dark:text-gray-500">No signals fired yet</p>
-            <p className="text-xs text-gray-400 dark:text-gray-600 mt-1">
-              Signals will appear here once your watchlists detect activity
-            </p>
-          </div>
-        ) : (
+        <div className="space-y-4">
+          {/* Signal type filter pills */}
           <div className="space-y-2">
-            {signals.map((sig) => {
-              const meta = sig.watchlist ? signalMeta(sig.watchlist.signalType) : { icon: '⚡', label: '' }
-              return (
-                <div key={sig.id} className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl flex items-start gap-3 px-4 py-3">
-                  <span className="text-xl flex-shrink-0 mt-0.5">{meta.icon}</span>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap mb-0.5">
-                      <span className="text-sm font-semibold text-gray-900 dark:text-white">{sig.title}</span>
-                      {sig.watchlist && (
-                        <span className="text-[11px] px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-800 text-gray-500">
-                          {sig.watchlist.name}
-                        </span>
-                      )}
-                    </div>
-                    {sig.body && <p className="text-xs text-gray-500 dark:text-gray-400 truncate">{sig.body}</p>}
-                  </div>
-                  <span className="text-[10px] text-gray-400 flex-shrink-0 mt-1">{formatRelTime(sig.firedAt)}</span>
-                </div>
-              )
-            })}
+            <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Filter by signal type">
+              <button
+                type="button"
+                onClick={() => setFeedTypeFilter('all')}
+                className={`px-3 py-1 rounded-full text-xs font-medium border transition-colors ${
+                  feedTypeFilter === 'all'
+                    ? 'bg-purple-600 text-white border-purple-600'
+                    : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800'
+                }`}
+              >
+                All types
+              </button>
+              {SIGNAL_TYPES.map((st) => (
+                <button
+                  key={st.value}
+                  type="button"
+                  onClick={() => setFeedTypeFilter(st.value)}
+                  className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium border transition-colors ${
+                    feedTypeFilter === st.value
+                      ? 'bg-purple-600 text-white border-purple-600'
+                      : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800'
+                  }`}
+                >
+                  <span>{st.icon}</span>
+                  <span>{st.label}</span>
+                </button>
+              ))}
+            </div>
+
+            {/* Watchlist filter pills */}
+            {watchlists.length > 0 && (
+              <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Filter by watchlist">
+                <button
+                  type="button"
+                  onClick={() => setFeedWatchlistFilter('all')}
+                  className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
+                    feedWatchlistFilter === 'all'
+                      ? 'bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 border-gray-900 dark:border-gray-100'
+                      : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800'
+                  }`}
+                >
+                  All watchlists
+                </button>
+                {watchlists.map((wl) => (
+                  <button
+                    key={wl.id}
+                    type="button"
+                    onClick={() => setFeedWatchlistFilter(wl.id)}
+                    className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
+                      feedWatchlistFilter === wl.id
+                        ? 'bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 border-gray-900 dark:border-gray-100'
+                        : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800'
+                    }`}
+                  >
+                    {wl.name}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
-        )
+
+          {signals.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-16 text-center">
+              <Zap className="w-8 h-8 text-gray-300 dark:text-gray-700 mb-3" />
+              <p className="text-sm text-gray-500 dark:text-gray-400">No signals fired yet</p>
+              <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
+                Signals will appear here once your watchlists detect activity
+              </p>
+            </div>
+          ) : filteredSignals.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-14 text-center">
+              <p className="text-sm text-gray-500 dark:text-gray-400 mb-2">No signals match your active filters.</p>
+              <button
+                type="button"
+                onClick={() => { setFeedTypeFilter('all'); setFeedWatchlistFilter('all') }}
+                className="text-xs font-semibold text-purple-600 dark:text-purple-400 hover:underline"
+              >
+                Clear filters
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {filteredSignals.map((sig) => {
+                const meta = sig.watchlist ? signalMeta(sig.watchlist.signalType) : { icon: '⚡', label: '' }
+                return (
+                  <div key={sig.id} className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl flex items-start gap-3 px-4 py-3">
+                    <span className="text-xl flex-shrink-0 mt-0.5">{meta.icon}</span>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap mb-0.5">
+                        <span className="text-sm font-semibold text-gray-900 dark:text-white">{sig.title}</span>
+                        {sig.watchlist && (
+                          <span className="text-[11px] px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300">
+                            {sig.watchlist.name}
+                          </span>
+                        )}
+                      </div>
+                      {sig.body && <p className="text-xs text-gray-500 dark:text-gray-400 truncate">{sig.body}</p>}
+                    </div>
+                    <span className="text-[10px] text-gray-400 flex-shrink-0 mt-1">{formatRelTime(sig.firedAt)}</span>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
       )}
 
       {/* Website tab */}
@@ -401,7 +496,7 @@ export default function SignalsPage() {
                           {v.resolvedOrg ?? (v.ip ? `IP: ${v.ip}` : 'Anonymous')}
                         </span>
                         {isIdentified && (
-                          <span className="text-[11px] px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900 text-emerald-700 dark:text-emerald-400 font-medium">
+                          <span className="text-[11px] px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 font-medium">
                             Identified
                           </span>
                         )}
@@ -457,8 +552,8 @@ export default function SignalsPage() {
                       onClick={() => setForm((f) => ({ ...f, signalType: t.value }))}
                       className={`text-left px-3 py-2.5 rounded-lg border text-xs transition-colors ${
                         form.signalType === t.value
-                          ? 'border-purple-500 bg-purple-50 dark:bg-purple-900/20 text-purple-700 dark:text-purple-200'
-                          : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400 hover:border-gray-300'
+                          ? 'border-purple-500 bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-200'
+                          : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:border-gray-300 dark:hover:border-gray-600'
                       }`}
                     >
                       <span className="text-base mr-1.5">{t.icon}</span>

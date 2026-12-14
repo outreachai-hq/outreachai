@@ -25,13 +25,13 @@ export async function GET(
 
   if (!deal) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
-  // Denorm contact/company
+  // Denorm contact/company (scoped to userId)
   const [contact, company] = await Promise.all([
     deal.contactId
-      ? prisma.contact.findUnique({ where: { id: deal.contactId }, select: { id: true, name: true, headline: true } })
+      ? prisma.contact.findFirst({ where: { id: deal.contactId, userId }, select: { id: true, name: true, headline: true } })
       : null,
     deal.companyId
-      ? prisma.company.findUnique({ where: { id: deal.companyId }, select: { id: true, name: true, domain: true } })
+      ? prisma.company.findFirst({ where: { id: deal.companyId, userId }, select: { id: true, name: true, domain: true } })
       : null,
   ])
 
@@ -57,13 +57,42 @@ export async function PATCH(
   const data: Record<string, unknown> = {}
   const activities: { type: string; title: string; payload?: Prisma.InputJsonValue }[] = []
 
-  if (body.title !== undefined) data.title = body.title
-  if (body.value !== undefined) data.value = body.value ? parseFloat(body.value) : null
+  if (body.title !== undefined) {
+    const trimmedTitle = String(body.title).trim()
+    if (!trimmedTitle) return NextResponse.json({ error: 'title cannot be empty' }, { status: 400 })
+    data.title = trimmedTitle
+  }
+  if (body.value !== undefined) {
+    const parsed = body.value !== null && body.value !== '' ? parseFloat(String(body.value)) : null
+    data.value = parsed !== null && !Number.isNaN(parsed) ? parsed : null
+  }
   if (body.currency !== undefined) data.currency = body.currency
   if (body.closeDate !== undefined) data.closeDate = body.closeDate ? new Date(body.closeDate) : null
   if (body.description !== undefined) data.description = body.description
-  if (body.contactId !== undefined) data.contactId = body.contactId
-  if (body.companyId !== undefined) data.companyId = body.companyId
+  if (body.contactId !== undefined) {
+    if (body.contactId) {
+      const validContact = await prisma.contact.findFirst({
+        where: { id: body.contactId, userId },
+        select: { id: true },
+      })
+      if (!validContact) return NextResponse.json({ error: 'Contact not found' }, { status: 400 })
+      data.contactId = validContact.id
+    } else {
+      data.contactId = null
+    }
+  }
+  if (body.companyId !== undefined) {
+    if (body.companyId) {
+      const validCompany = await prisma.company.findFirst({
+        where: { id: body.companyId, userId },
+        select: { id: true },
+      })
+      if (!validCompany) return NextResponse.json({ error: 'Company not found' }, { status: 400 })
+      data.companyId = validCompany.id
+    } else {
+      data.companyId = null
+    }
+  }
   if (body.probability !== undefined) data.probability = body.probability
   if (body.lostReason !== undefined) data.lostReason = body.lostReason
 
@@ -94,6 +123,10 @@ export async function PATCH(
       data.lostAt = new Date()
       const reason = body.lostReason || ''
       activities.push({ type: 'status_change', title: reason ? `Marked Lost: ${reason}` : 'Marked Lost' })
+    } else if (body.status === 'open') {
+      data.wonAt = null
+      data.lostAt = null
+      activities.push({ type: 'status_change', title: 'Reopened deal' })
     }
   }
 
@@ -130,7 +163,17 @@ export async function PATCH(
     }).catch(() => {})
   }
 
-  return NextResponse.json({ deal })
+  // Attach denormalized contact & company so UI never wipes them on PATCH
+  const [contact, company] = await Promise.all([
+    deal.contactId
+      ? prisma.contact.findFirst({ where: { id: deal.contactId, userId }, select: { id: true, name: true, headline: true } })
+      : null,
+    deal.companyId
+      ? prisma.company.findFirst({ where: { id: deal.companyId, userId }, select: { id: true, name: true, domain: true } })
+      : null,
+  ])
+
+  return NextResponse.json({ deal: { ...deal, contact, company } })
 }
 
 export async function DELETE(

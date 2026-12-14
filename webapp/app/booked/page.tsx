@@ -57,15 +57,18 @@ const NO_DM_STEPS = new Set([
 ])
 
 const FUNNEL_LABELS: Array<{ key: string; label: string }> = [
+  { key: 'research', label: 'Researching' },
   { key: 'draft', label: 'Drafting' },
   { key: 'awaiting_approval', label: 'Approval Queue' },
   { key: 'send', label: 'Ready to Send' },
   { key: 'waiting_reply', label: 'Waiting Reply' },
+  { key: 'reply_received', label: 'Reply Received' },
   { key: 'classifying', label: 'Classifying' },
   { key: 'handling_objection', label: 'Rebuttal' },
   { key: 'booking', label: 'Booking' },
   { key: 'meeting_proposed', label: 'Meeting Pending' },
   { key: 'meeting_verified', label: 'Verified' },
+  { key: 'completed', label: 'Completed' },
   { key: 'closed', label: 'Closed' },
   { key: 'failed', label: 'Failed' },
 ]
@@ -844,7 +847,8 @@ export default function BookedPage() {
               <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-4 space-y-1">
                 <span className="text-xs text-gray-500">Leads Researched ($0.05)</span>
                 <p className="text-2xl font-bold text-gray-900 dark:text-gray-100">
-                  {dash.agent.leadsResearched}
+                  {(dash as BookedDashboardData & { countsByType?: Record<string, number> })
+                    .countsByType?.lead_researched ?? dash.agent.leadsResearched}
                 </p>
                 <p className="text-xs text-gray-500">
                   Spend: ${(dash.spendByType.lead_researched / 100).toFixed(2)} · ICP &ge; {dash.agent.minScore}
@@ -856,7 +860,8 @@ export default function BookedPage() {
                   Positive Replies ($2.00) <Sparkles className="w-3.5 h-3.5 text-amber-500" />
                 </span>
                 <p className="text-2xl font-bold text-gray-900 dark:text-gray-100">
-                  {dash.agent.repliesReceived}
+                  {(dash as BookedDashboardData & { countsByType?: Record<string, number> })
+                    .countsByType?.positive_reply ?? dash.agent.repliesReceived}
                 </p>
                 <p className="text-xs text-gray-500">
                   Spend: ${(dash.spendByType.positive_reply / 100).toFixed(2)}
@@ -868,7 +873,8 @@ export default function BookedPage() {
                   Verified Meetings ($25) <CalendarCheck className="w-3.5 h-3.5 text-emerald-600" />
                 </span>
                 <p className="text-2xl font-bold text-gray-900 dark:text-gray-100">
-                  {dash.agent.meetingsBooked}
+                  {(dash as BookedDashboardData & { countsByType?: Record<string, number> })
+                    .countsByType?.meeting_verified ?? dash.agent.meetingsBooked}
                 </p>
                 <p className="text-xs text-gray-500">
                   Spend: ${(dash.spendByType.meeting_verified / 100).toFixed(2)}

@@ -14,6 +14,10 @@ type StepType =
   | 'wait_until_accepted'
   | 'chat_message'
   | 'whatsapp_message'
+  | 'call_task'
+  | 'condition'
+
+type ConditionTrigger = 'opened' | 'clicked' | 'replied' | 'bounced' | 'accepted_invite' | 'custom'
 
 interface ABVariant {
   id: string
@@ -33,9 +37,18 @@ interface SequenceStep {
   subject?: string
   emailAccountId?: string | null
   markAsManual?: boolean
+  linkedinAccountId?: string | null
   // A/B testing
   abEnabled?: boolean
   variants?: ABVariant[]
+  // Call task fields
+  title?: string
+  notes?: string
+  // Condition fields
+  on?: ConditionTrigger
+  windowDays?: number
+  ifTrueStepId?: string
+  ifFalseStepId?: string
 }
 
 interface EmailAccount {
@@ -53,17 +66,19 @@ interface Sequence {
   createdAt: string
 }
 
-const STEP_TYPES: { value: StepType; label: string; icon: string; border: string; bg: string; text: string }[] = [
-  { value: 'email', label: 'Email', icon: '✉️', border: 'border-emerald-400', bg: 'bg-emerald-50', text: 'text-emerald-700' },
-  { value: 'visit_profile', label: 'Visit Profile', icon: '👁️', border: 'border-blue-400', bg: 'bg-blue-50', text: 'text-blue-700' },
-  { value: 'connection_request', label: 'Connection Request', icon: '🤝', border: 'border-green-400', bg: 'bg-green-50', text: 'text-green-700' },
-  { value: 'chat_message', label: 'Chat Message', icon: '💬', border: 'border-purple-400', bg: 'bg-purple-50', text: 'text-purple-700' },
-  { value: 'whatsapp_message', label: 'WhatsApp Message', icon: '📱', border: 'border-[#25D366]', bg: 'bg-green-50', text: 'text-[#128C7E]' },
-  { value: 'wait', label: 'Wait', icon: '⏰', border: 'border-yellow-400', bg: 'bg-yellow-50', text: 'text-yellow-700' },
-  { value: 'wait_until_accepted', label: 'Wait until accepted', icon: '⏳', border: 'border-amber-400', bg: 'bg-amber-50', text: 'text-amber-700' },
+const STEP_TYPES: { value: StepType; label: string; icon: string; border: string; bg: string; text: string; desc: string }[] = [
+  { value: 'email', label: 'Email', icon: '✉️', border: 'border-emerald-400', bg: 'bg-emerald-50', text: 'text-emerald-700 dark:text-emerald-400', desc: 'Send automated email' },
+  { value: 'visit_profile', label: 'Visit Profile', icon: '👁️', border: 'border-blue-400', bg: 'bg-blue-50', text: 'text-blue-700 dark:text-blue-400', desc: 'Warm up LinkedIn profile' },
+  { value: 'connection_request', label: 'Connection Request', icon: '🤝', border: 'border-green-400', bg: 'bg-green-50', text: 'text-green-700 dark:text-green-400', desc: 'Send LinkedIn invite' },
+  { value: 'chat_message', label: 'Chat Message', icon: '💬', border: 'border-purple-400', bg: 'bg-purple-50', text: 'text-purple-700 dark:text-purple-400', desc: 'Send LinkedIn message' },
+  { value: 'whatsapp_message', label: 'WhatsApp Message', icon: '📱', border: 'border-[#25D366]', bg: 'bg-green-50', text: 'text-[#128C7E] dark:text-emerald-400', desc: 'Send WhatsApp message' },
+  { value: 'call_task', label: 'Call Task', icon: '📞', border: 'border-cyan-400', bg: 'bg-cyan-50', text: 'text-cyan-700 dark:text-cyan-400', desc: 'Create manual call task' },
+  { value: 'condition', label: 'Condition (If/Else)', icon: '🔀', border: 'border-indigo-400', bg: 'bg-indigo-50', text: 'text-indigo-700 dark:text-indigo-400', desc: 'Branch on lead activity' },
+  { value: 'wait', label: 'Wait', icon: '⏰', border: 'border-yellow-400', bg: 'bg-yellow-50', text: 'text-yellow-700 dark:text-yellow-400', desc: 'Wait days between steps' },
+  { value: 'wait_until_accepted', label: 'Wait until accepted', icon: '⏳', border: 'border-amber-400', bg: 'bg-amber-50', text: 'text-amber-700 dark:text-amber-400', desc: 'Wait for LinkedIn accept' },
 ]
 
-const STEP_BORDER: Record<StepType, string> = {
+const STEP_BORDER: Record<string, string> = {
   email: 'border-l-emerald-400',
   visit_profile: 'border-l-blue-400',
   connection_request: 'border-l-green-400',
@@ -71,6 +86,22 @@ const STEP_BORDER: Record<StepType, string> = {
   wait_until_accepted: 'border-l-amber-400',
   chat_message: 'border-l-purple-400',
   whatsapp_message: 'border-l-[#25D366]',
+  call_task: 'border-l-cyan-400',
+  condition: 'border-l-indigo-400',
+}
+
+function getStepTypeMeta(type: string) {
+  return (
+    STEP_TYPES.find((s) => s.value === type) ?? {
+      value: type as StepType,
+      label: type.replace(/_/g, ' '),
+      icon: '📋',
+      border: 'border-gray-400',
+      bg: 'bg-gray-50',
+      text: 'text-gray-700 dark:text-gray-300',
+      desc: '',
+    }
+  )
 }
 
 function genId() {
@@ -78,14 +109,16 @@ function genId() {
 }
 
 function defaultStep(type: StepType = 'chat_message'): SequenceStep {
-  const meta = STEP_TYPES.find((s) => s.value === type)!
+  const meta = getStepTypeMeta(type)
   return {
     id: genId(),
     type,
     name: meta.label,
-    waitDays: type === 'wait' ? 3 : 1,
+    waitDays: type === 'wait' ? 3 : type === 'condition' ? 0 : 1,
     message: '',
     ...(type === 'email' && { subject: '', emailAccountId: null, markAsManual: false }),
+    ...(type === 'call_task' && { title: 'Call prospect', notes: '' }),
+    ...(type === 'condition' && { on: 'replied' as ConditionTrigger, windowDays: 7, ifTrueStepId: '__end__', ifFalseStepId: '__end__' }),
   }
 }
 
@@ -126,18 +159,29 @@ export default function SequenceDetailPage() {
       setName(data.name)
       const rawSteps = Array.isArray(data.steps) ? data.steps : []
       setSteps(
-        rawSteps.map((s: Partial<SequenceStep>) => ({
-          id: s.id ?? genId(),
-          type: (s.type as StepType) ?? 'chat_message',
-          name: s.name ?? (STEP_TYPES.find((t) => t.value === s.type)?.label ?? 'Step'),
-          waitDays: s.waitDays ?? 1,
-          message: s.message ?? '',
-          subject: s.subject ?? '',
-          emailAccountId: s.emailAccountId ?? null,
-          markAsManual: s.markAsManual ?? false,
-          abEnabled: s.abEnabled ?? false,
-          variants: s.variants ?? undefined,
-        }))
+        rawSteps.map((s: Partial<SequenceStep>) => {
+          const stepType = (s.type as StepType) ?? 'chat_message'
+          const meta = getStepTypeMeta(stepType)
+          return {
+            id: s.id ?? genId(),
+            type: stepType,
+            name: s.name ?? meta.label,
+            waitDays: s.waitDays ?? (stepType === 'condition' ? 0 : 1),
+            message: s.message ?? '',
+            subject: s.subject ?? '',
+            emailAccountId: s.emailAccountId ?? null,
+            linkedinAccountId: s.linkedinAccountId ?? null,
+            markAsManual: s.markAsManual ?? false,
+            abEnabled: s.abEnabled ?? false,
+            variants: s.variants ?? undefined,
+            title: s.title ?? (stepType === 'call_task' ? 'Call prospect' : undefined),
+            notes: s.notes ?? (stepType === 'call_task' ? '' : undefined),
+            on: s.on ?? (stepType === 'condition' ? 'replied' : undefined),
+            windowDays: s.windowDays ?? (stepType === 'condition' ? 7 : undefined),
+            ifTrueStepId: s.ifTrueStepId ?? (stepType === 'condition' ? '__end__' : undefined),
+            ifFalseStepId: s.ifFalseStepId ?? (stepType === 'condition' ? '__end__' : undefined),
+          }
+        })
       )
     } else {
       router.replace('/sequences')
@@ -156,11 +200,62 @@ export default function SequenceDetailPage() {
   async function save() {
     setSaving(true)
     setSaveError(null)
-    // Strip email-only fields off non-email steps so Zod doesn't gag
+    // Normalize per-type fields so Zod discriminatedUnion validates cleanly
     const cleanSteps = steps.map((s) => {
-      if (s.type === 'email') return s
-      const { subject: _s, emailAccountId: _e, markAsManual: _m, ...rest } = s
-      return rest
+      const waitDays = Number.isFinite(s.waitDays) ? Math.max(0, Math.min(365, Math.round(s.waitDays))) : 0
+      const base = { id: s.id || genId(), type: s.type, name: s.name, waitDays }
+      switch (s.type) {
+        case 'email':
+          return {
+            ...base,
+            subject: s.subject ?? '',
+            message: s.message ?? '',
+            emailAccountId: s.emailAccountId ?? null,
+            markAsManual: s.markAsManual ?? false,
+            ...(s.abEnabled !== undefined && { abEnabled: s.abEnabled }),
+            ...(s.variants && { variants: s.variants }),
+          }
+        case 'visit_profile':
+          return {
+            ...base,
+            ...(s.linkedinAccountId ? { linkedinAccountId: s.linkedinAccountId } : {}),
+          }
+        case 'connection_request':
+          return {
+            ...base,
+            ...(s.message ? { message: s.message } : {}),
+            ...(s.linkedinAccountId ? { linkedinAccountId: s.linkedinAccountId } : {}),
+          }
+        case 'chat_message':
+          return {
+            ...base,
+            message: s.message ?? '',
+            ...(s.linkedinAccountId ? { linkedinAccountId: s.linkedinAccountId } : {}),
+          }
+        case 'whatsapp_message':
+          return {
+            ...base,
+            message: s.message ?? '',
+          }
+        case 'call_task':
+          return {
+            ...base,
+            title: s.title?.trim() || 'Call prospect',
+            notes: s.notes ?? '',
+          }
+        case 'condition':
+          return {
+            ...base,
+            on: s.on ?? 'replied',
+            windowDays: Number.isFinite(s.windowDays) ? Math.max(1, Math.min(60, Math.round(s.windowDays!))) : 7,
+            ifTrueStepId: s.ifTrueStepId || '__end__',
+            ifFalseStepId: s.ifFalseStepId || '__end__',
+          }
+        case 'wait':
+        case 'wait_until_accepted':
+        default:
+          return base
+      }
     })
     const res = await fetch(`/api/sequences/${id}`, {
       method: 'PUT',
@@ -194,11 +289,20 @@ export default function SequenceDetailPage() {
     setSteps((prev) =>
       prev.map((s) => {
         if (s.id !== stepId) return s
-        const updated = { ...s, ...changes }
-        // Auto-update name when type changes
+        const updated: SequenceStep = { ...s, ...changes }
+        // Auto-update name + defaults when type changes
         if (changes.type) {
-          const meta = STEP_TYPES.find((t) => t.value === changes.type)
-          if (meta) updated.name = meta.label
+          const meta = getStepTypeMeta(changes.type)
+          updated.name = meta.label
+          if (changes.type === 'call_task') {
+            updated.title = updated.title || 'Call prospect'
+            updated.notes = updated.notes ?? ''
+          } else if (changes.type === 'condition') {
+            updated.on = updated.on ?? 'replied'
+            updated.windowDays = updated.windowDays ?? 7
+            updated.ifTrueStepId = updated.ifTrueStepId || '__end__'
+            updated.ifFalseStepId = updated.ifFalseStepId || '__end__'
+          }
         }
         return updated
       })
@@ -270,7 +374,8 @@ export default function SequenceDetailPage() {
 
             {/* Steps */}
             {steps.map((step, index) => {
-              const meta = STEP_TYPES.find((t) => t.value === step.type)!
+              const meta = getStepTypeMeta(step.type)
+              const borderClass = STEP_BORDER[step.type] ?? 'border-l-gray-400'
               const isSelected = selectedStepId === step.id
 
               return (
@@ -278,15 +383,15 @@ export default function SequenceDetailPage() {
                   {/* Step card */}
                   <div
                     onClick={() => setSelectedStepId(isSelected ? null : step.id)}
-                    className={`w-full border-l-4 ${STEP_BORDER[step.type]} bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-4 cursor-pointer transition-all hover:shadow-sm ${
+                    className={`w-full border-l-4 ${borderClass} bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-4 cursor-pointer transition-all hover:shadow-sm ${
                       isSelected ? 'ring-2 ring-blue-500 ring-offset-1' : ''
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-start gap-3">
+                      <div className="flex items-start gap-3 min-w-0">
                         <span className="text-xl leading-none mt-0.5">{meta.icon}</span>
-                        <div>
-                          <p className="text-sm font-semibold text-gray-900 dark:text-white">{step.name}</p>
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-gray-900 dark:text-white truncate">{step.name}</p>
                           <p className={`text-xs font-medium ${meta.text} mt-0.5`}>{meta.label}</p>
                           {step.type !== 'wait' && step.waitDays > 0 && (
                             <p className="text-xs text-gray-400 mt-1">Wait {step.waitDays} day{step.waitDays !== 1 ? 's' : ''} before</p>
@@ -294,14 +399,25 @@ export default function SequenceDetailPage() {
                           {step.type === 'wait' && (
                             <p className="text-xs text-gray-400 mt-1">Wait {step.waitDays} day{step.waitDays !== 1 ? 's' : ''}</p>
                           )}
-                          {step.message && (
+                          {step.type === 'call_task' && (
+                            <p className="text-xs text-gray-500 dark:text-gray-400 mt-1.5 line-clamp-2">
+                              {step.title || 'Call prospect'}
+                              {step.notes ? ` — ${step.notes}` : ''}
+                            </p>
+                          )}
+                          {step.type === 'condition' && (
+                            <p className="text-xs text-indigo-600 dark:text-indigo-400 mt-1.5">
+                              If lead {(step.on ?? 'replied').replace(/_/g, ' ')} within {step.windowDays ?? 7}d
+                            </p>
+                          )}
+                          {step.type !== 'call_task' && step.type !== 'condition' && step.message && (
                             <p className="text-xs text-gray-500 dark:text-gray-400 mt-1.5 line-clamp-2 italic">{step.message}</p>
                           )}
                         </div>
                       </div>
                       <button
                         onClick={(e) => { e.stopPropagation(); removeStep(step.id) }}
-                        className="p-1 text-gray-300 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors flex-shrink-0"
+                        className="p-1 text-gray-300 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors flex-shrink-0"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
@@ -415,9 +531,117 @@ export default function SequenceDetailPage() {
                     className="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent resize-none bg-white dark:bg-gray-800 dark:text-white dark:placeholder-gray-500"
                   />
                   <p className="text-xs text-gray-400 mt-1.5">
-                    A task will be created in your Tasks page when this step runs. The lead must have a phone number.
+                    Sends via your connected WhatsApp engine (or creates a follow-up task). The lead must have a phone number.
                   </p>
                 </div>
+              )}
+
+              {/* Call Task fields */}
+              {selectedStep.type === 'call_task' && (
+                <>
+                  <div>
+                    <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1.5">
+                      Call Task Title
+                    </label>
+                    <input
+                      type="text"
+                      value={selectedStep.title ?? 'Call prospect'}
+                      onChange={(e) => updateStep(selectedStep.id, { title: e.target.value })}
+                      placeholder="Call {{firstName}} at {{company}}"
+                      className="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent bg-white dark:bg-gray-800 dark:text-white dark:placeholder-gray-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1.5">
+                      Call Script / Notes
+                      <span className="text-gray-400 font-normal ml-1">(optional, supports {'{{firstName}}'})</span>
+                    </label>
+                    <textarea
+                      rows={5}
+                      value={selectedStep.notes ?? ''}
+                      onChange={(e) => updateStep(selectedStep.id, { notes: e.target.value })}
+                      placeholder="Ask {{firstName}} about {{company}}'s outbound pipeline goals…"
+                      className="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent resize-none bg-white dark:bg-gray-800 dark:text-white dark:placeholder-gray-500"
+                    />
+                    <p className="text-xs text-gray-400 mt-1.5">
+                      Creates a Call task due immediately in Tasks when the prospect reaches this step.
+                    </p>
+                  </div>
+                </>
+              )}
+
+              {/* Condition (If/Else) fields */}
+              {selectedStep.type === 'condition' && (
+                <>
+                  <div>
+                    <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1.5">
+                      Check Condition
+                    </label>
+                    <select
+                      value={selectedStep.on ?? 'replied'}
+                      onChange={(e) => updateStep(selectedStep.id, { on: e.target.value as ConditionTrigger })}
+                      className="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 bg-white dark:bg-gray-800 dark:text-white"
+                    >
+                      <option value="replied">Lead replied</option>
+                      <option value="opened">Lead opened email</option>
+                      <option value="clicked">Lead clicked link</option>
+                      <option value="bounced">Email bounced</option>
+                      <option value="accepted_invite">Accepted LinkedIn invite</option>
+                      <option value="custom">Custom signal</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1.5">
+                      Lookback Window (days)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={60}
+                      value={selectedStep.windowDays ?? 7}
+                      onChange={(e) => updateStep(selectedStep.id, { windowDays: Number(e.target.value) })}
+                      className="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 bg-white dark:bg-gray-800 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-emerald-600 dark:text-emerald-400 mb-1.5">
+                      If TRUE → Jump to Step
+                    </label>
+                    <select
+                      value={selectedStep.ifTrueStepId ?? '__end__'}
+                      onChange={(e) => updateStep(selectedStep.id, { ifTrueStepId: e.target.value })}
+                      className="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 bg-white dark:bg-gray-800 dark:text-white"
+                    >
+                      <option value="__end__">End sequence (mark completed)</option>
+                      {steps
+                        .filter((s) => s.id !== selectedStep.id)
+                        .map((s, idx) => (
+                          <option key={s.id} value={s.id}>
+                            Step {steps.indexOf(s) + 1}: {s.name || getStepTypeMeta(s.type).label || `Step ${idx + 1}`}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-amber-600 dark:text-amber-400 mb-1.5">
+                      If FALSE → Jump to Step
+                    </label>
+                    <select
+                      value={selectedStep.ifFalseStepId ?? '__end__'}
+                      onChange={(e) => updateStep(selectedStep.id, { ifFalseStepId: e.target.value })}
+                      className="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 bg-white dark:bg-gray-800 dark:text-white"
+                    >
+                      <option value="__end__">End sequence (mark completed)</option>
+                      {steps
+                        .filter((s) => s.id !== selectedStep.id)
+                        .map((s, idx) => (
+                          <option key={s.id} value={s.id}>
+                            Step {steps.indexOf(s) + 1}: {s.name || getStepTypeMeta(s.type).label || `Step ${idx + 1}`}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                </>
               )}
 
               {/* Email-only fields */}

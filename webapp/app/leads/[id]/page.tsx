@@ -7,12 +7,14 @@ import Link from 'next/link'
 import {
   ArrowLeft, Search, SlidersHorizontal, Plus, Sparkles,
   ChevronDown, ExternalLink, CheckCircle2, XCircle, HelpCircle, X, Phone, Globe, Send, Loader2, Pencil,
+  Trash2, Mail, MessageCircle,
 } from 'lucide-react'
 import { ActivityTimeline, type ActivityRow } from '@/components/ActivityTimeline'
 import { CustomFieldsPanel } from '@/components/CustomFieldsPanel'
 import { BulkLinkedInModal } from '@/components/BulkLinkedInModal'
 import { LinkedInAutopilotBanner } from '@/components/LinkedInAutopilotBanner'
 import { useToast } from '@/components/ToastProvider'
+import { useConfirm } from '@/components/ConfirmDialogProvider'
 import {
   type AutopilotBatchState,
   loadAutopilotBatchFromSession,
@@ -109,16 +111,27 @@ export default function LeadListDetailPage() {
   const [list, setList] = useState<LeadList | null>(null)
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
+  const [showFilters, setShowFilters] = useState(false)
+  const [statusFilter, setStatusFilter] = useState<string>('all')
+  const [emailFilter, setEmailFilter] = useState<'all' | 'has_email' | 'no_email'>('all')
+  const [phoneFilter, setPhoneFilter] = useState<'all' | 'has_phone' | 'no_phone'>('all')
   const [enriching, setEnriching] = useState(false)
   const [selectedLeadIds, setSelectedLeadIds] = useState<Set<string>>(new Set())
   const [bulkModalOpen, setBulkModalOpen] = useState(false)
   const [oneClickSending, setOneClickSending] = useState(false)
   const [autopilotBatch, setAutopilotBatch] = useState<AutopilotBatchState | null>(null)
   const { toast } = useToast()
+  const confirm = useConfirm()
 
   useEffect(() => {
     setAutopilotBatch(loadAutopilotBatchFromSession())
-  }, [])
+    if (typeof window !== 'undefined') {
+      const sp = new URLSearchParams(window.location.search)
+      if (sp.get('import') === '1') {
+        router.replace(`/leads/${id}/import`)
+      }
+    }
+  }, [id, router])
 
   // Email verification per-lead
   const [verifying, setVerifying] = useState<Record<string, boolean>>({})
@@ -237,9 +250,47 @@ export default function LeadListDetailPage() {
 
   async function enrichWithAI() {
     setEnriching(true)
-    await fetch(`/api/lead-lists/${id}/enrich`, { method: 'POST' })
-    fetchList()
-    setEnriching(false)
+    try {
+      const res = await fetch(`/api/lead-lists/${id}/enrich`, { method: 'POST' })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        toast({ title: data.error || 'Enrichment failed', variant: 'error' })
+      } else {
+        toast({
+          title: data.enriched > 0 ? `Enriched ${data.enriched} leads` : (data.message || 'Enrichment complete'),
+          variant: 'success',
+        })
+        fetchList()
+      }
+    } catch {
+      toast({ title: 'Enrichment failed', variant: 'error' })
+    } finally {
+      setEnriching(false)
+    }
+  }
+
+  async function deleteLead(leadId: string, leadName?: string) {
+    const ok = await confirm({
+      title: 'Delete lead?',
+      description: `Remove ${leadName || 'this lead'} from the list? This cannot be undone.`,
+      confirmLabel: 'Delete',
+      variant: 'danger',
+    })
+    if (!ok) return
+    const res = await fetch(`/api/lead-lists/${id}/leads/${leadId}`, { method: 'DELETE' })
+    if (res.ok) {
+      setList((prev) => prev ? { ...prev, leads: prev.leads.filter((l) => l.id !== leadId) } : prev)
+      setSelectedLeadIds((prev) => {
+        const next = new Set(prev)
+        next.delete(leadId)
+        return next
+      })
+      if (activeLeadId === leadId) setActiveLeadId(null)
+      toast({ title: 'Lead deleted', variant: 'success' })
+    } else {
+      const data = await res.json().catch(() => ({}))
+      toast({ title: data.error || 'Failed to delete lead', variant: 'error' })
+    }
   }
 
   async function handleOneClickAutoSend() {
@@ -281,10 +332,21 @@ export default function LeadListDetailPage() {
   }
   if (!list) return null
 
+  const activeFilterCount =
+    (statusFilter !== 'all' ? 1 : 0) +
+    (emailFilter !== 'all' ? 1 : 0) +
+    (phoneFilter !== 'all' ? 1 : 0)
+
   const filteredLeads = list.leads.filter((l) => {
+    const meta = getEnrichmentMeta(l)
+    if (statusFilter !== 'all' && l.status !== statusFilter) return false
+    if (emailFilter === 'has_email' && meta.emails.length === 0) return false
+    if (emailFilter === 'no_email' && meta.emails.length > 0) return false
+    if (phoneFilter === 'has_phone' && meta.phones.length === 0) return false
+    if (phoneFilter === 'no_phone' && meta.phones.length > 0) return false
+
     if (!search) return true
     const q = search.toLowerCase()
-    const meta = getEnrichmentMeta(l)
     return (
       l.firstName.toLowerCase().includes(q) ||
       (l.lastName ?? '').toLowerCase().includes(q) ||
@@ -325,17 +387,33 @@ export default function LeadListDetailPage() {
         </div>
 
         {/* Filters */}
-        <button className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-gray-600 dark:text-gray-400 border border-gray-200 dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
+        <button
+          type="button"
+          onClick={() => setShowFilters((v) => !v)}
+          className={`inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium border rounded-lg transition-colors ${
+            showFilters || activeFilterCount > 0
+              ? 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-900/30 dark:text-blue-300 dark:border-blue-800'
+              : 'text-gray-600 dark:text-gray-400 border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800'
+          }`}
+        >
           <SlidersHorizontal className="w-4 h-4" />
           Filters
+          {activeFilterCount > 0 && (
+            <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-blue-600 text-white">
+              {activeFilterCount}
+            </span>
+          )}
         </button>
 
         {/* Create AI Columns */}
-        <button className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-gray-600 dark:text-gray-400 border border-gray-200 dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
+        <Link
+          href="/settings#custom-fields"
+          className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-gray-600 dark:text-gray-400 border border-gray-200 dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
+        >
           <Sparkles className="w-4 h-4 text-purple-500" />
           Create AI Columns
           <ChevronDown className="w-3.5 h-3.5" />
-        </button>
+        </Link>
 
         <div className="hidden sm:block flex-1" />
 
@@ -388,13 +466,71 @@ export default function LeadListDetailPage() {
         <button
           onClick={enrichWithAI}
           disabled={enriching}
-          className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-purple-700 bg-purple-50 hover:bg-purple-100 border border-purple-200 rounded-lg transition-colors disabled:opacity-60"
+          className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-purple-700 bg-purple-50 hover:bg-purple-100 border border-purple-200 dark:bg-purple-900/30 dark:hover:bg-purple-900/50 dark:text-purple-300 dark:border-purple-800 rounded-lg transition-colors disabled:opacity-60"
         >
           <Sparkles className="w-4 h-4" />
           {enriching ? 'Enriching…' : 'Enrich leads'}
           {!enriching && <ChevronDown className="w-3.5 h-3.5" />}
         </button>
       </div>
+
+      {/* Filter Bar */}
+      {showFilters && (
+        <div className="flex flex-wrap items-center gap-3 px-4 sm:px-6 py-2.5 bg-gray-50 dark:bg-gray-800/60 border-b border-gray-100 dark:border-gray-800 flex-shrink-0">
+          <div className="flex items-center gap-1.5">
+            <label className="text-xs font-medium text-gray-500 dark:text-gray-400">Status:</label>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="text-xs border border-gray-200 dark:border-gray-700 rounded-md px-2.5 py-1.5 bg-white dark:bg-gray-900 text-gray-800 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            >
+              <option value="all">All statuses</option>
+              <option value="pending">Pending</option>
+              <option value="in_progress">In Progress</option>
+              <option value="replied">Replied</option>
+              <option value="completed">Completed</option>
+              <option value="bounced">Bounced</option>
+            </select>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <label className="text-xs font-medium text-gray-500 dark:text-gray-400">Email:</label>
+            <select
+              value={emailFilter}
+              onChange={(e) => setEmailFilter(e.target.value as 'all' | 'has_email' | 'no_email')}
+              className="text-xs border border-gray-200 dark:border-gray-700 rounded-md px-2.5 py-1.5 bg-white dark:bg-gray-900 text-gray-800 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            >
+              <option value="all">All</option>
+              <option value="has_email">Has Email</option>
+              <option value="no_email">Missing Email</option>
+            </select>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <label className="text-xs font-medium text-gray-500 dark:text-gray-400">Phone:</label>
+            <select
+              value={phoneFilter}
+              onChange={(e) => setPhoneFilter(e.target.value as 'all' | 'has_phone' | 'no_phone')}
+              className="text-xs border border-gray-200 dark:border-gray-700 rounded-md px-2.5 py-1.5 bg-white dark:bg-gray-900 text-gray-800 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            >
+              <option value="all">All</option>
+              <option value="has_phone">Has Phone</option>
+              <option value="no_phone">Missing Phone</option>
+            </select>
+          </div>
+          {activeFilterCount > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter('all')
+                setEmailFilter('all')
+                setPhoneFilter('all')
+              }}
+              className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+            >
+              Clear filters
+            </button>
+          )}
+        </div>
+      )}
 
       {autopilotBatch && (
         <div className="px-4 sm:px-6 py-2.5 border-b border-gray-100 dark:border-gray-800 flex-shrink-0">
@@ -467,6 +603,9 @@ export default function LeadListDetailPage() {
                 <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide">
                   AI Opener
                 </th>
+                <th className="w-12 px-4 py-3 text-right text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide">
+                  Actions
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -478,6 +617,7 @@ export default function LeadListDetailPage() {
                 const extraEmails = meta.emails.slice(1)
                 const primaryPhone = meta.phones[0] ?? null
                 const extraPhones = meta.phones.slice(1)
+                const waDigits = primaryPhone ? primaryPhone.replace(/\D/g, '') : ''
                 return (
                   <tr key={lead.id} className="border-b border-gray-50 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors group">
                     <td className="px-4 py-3">
@@ -503,7 +643,7 @@ export default function LeadListDetailPage() {
                           <button
                             type="button"
                             onClick={() => setActiveLeadId(lead.id)}
-                            className="font-medium text-gray-900 dark:text-white hover:text-blue-600 cursor-pointer text-left"
+                            className="font-medium text-gray-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer text-left"
                           >
                             {fullName}
                           </button>
@@ -517,7 +657,13 @@ export default function LeadListDetailPage() {
                       {primaryEmail ? (
                         <div className="space-y-0.5">
                           <div className="flex items-center gap-1.5">
-                            <span className="truncate max-w-[170px]" title={meta.emails.join('\n')}>{primaryEmail}</span>
+                            <a
+                              href={`mailto:${primaryEmail}`}
+                              className="truncate max-w-[170px] hover:text-blue-600 dark:hover:text-blue-400 hover:underline"
+                              title={meta.emails.join('\n')}
+                            >
+                              {primaryEmail}
+                            </a>
                             {extraEmails.length > 0 && (
                               <span
                                 title={extraEmails.join('\n')}
@@ -556,9 +702,34 @@ export default function LeadListDetailPage() {
                     </td>
                     <td className="px-4 py-3 text-sm text-gray-600 dark:text-gray-400">
                       {primaryPhone ? (
-                        <div className="flex items-center gap-1.5">
-                          <Phone className="w-3.5 h-3.5 text-blue-500 flex-shrink-0" />
-                          <span className="font-mono text-xs whitespace-nowrap" title={meta.phones.join('\n')}>{primaryPhone}</span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <a
+                            href={`tel:${primaryPhone}`}
+                            className="inline-flex items-center gap-1 font-mono text-xs whitespace-nowrap hover:text-blue-600 dark:hover:text-blue-400 hover:underline"
+                            title={`Call ${primaryPhone}`}
+                          >
+                            <Phone className="w-3.5 h-3.5 text-blue-500 flex-shrink-0" />
+                            {primaryPhone}
+                          </a>
+                          <Link
+                            href={`/calls?phone=${encodeURIComponent(primaryPhone)}&name=${encodeURIComponent(fullName)}&leadId=${lead.id}`}
+                            className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-900/60"
+                            title="Log or schedule call"
+                          >
+                            Call
+                          </Link>
+                          {waDigits && (
+                            <a
+                              href={`https://wa.me/${waDigits}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-0.5 text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300 dark:hover:bg-emerald-900/60"
+                              title="Message on WhatsApp"
+                            >
+                              <MessageCircle className="w-2.5 h-2.5" />
+                              WA
+                            </a>
+                          )}
                           {extraPhones.length > 0 && (
                             <span
                               title={extraPhones.join('\n')}
@@ -574,15 +745,15 @@ export default function LeadListDetailPage() {
                     <td className="px-4 py-3">
                       {lead.linkedinUrl ? (
                         <a
-                          href={lead.linkedinUrl}
+                          href={lead.linkedinUrl.startsWith('http') ? lead.linkedinUrl : `https://${lead.linkedinUrl}`}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-blue-600 hover:text-blue-700 text-xs font-medium"
+                          className="inline-flex items-center gap-1 text-blue-600 hover:text-blue-700 dark:text-blue-400 text-xs font-medium"
                         >
                           View <ExternalLink className="w-3 h-3" />
                         </a>
                       ) : (
-                        <span className="text-gray-300 text-xs">—</span>
+                        <span className="text-gray-300 dark:text-gray-600 text-xs">—</span>
                       )}
                     </td>
                     <td className="px-4 py-3">
@@ -597,8 +768,19 @@ export default function LeadListDetailPage() {
                           {lead.aiOpener}
                         </p>
                       ) : (
-                        <span className="text-xs text-gray-300 italic">Not enriched</span>
+                        <span className="text-xs text-gray-300 dark:text-gray-600 italic">Not enriched</span>
                       )}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() => deleteLead(lead.id, fullName)}
+                        className="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
+                        title={`Delete ${fullName}`}
+                        aria-label={`Delete ${fullName}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </td>
                   </tr>
                 )
@@ -634,13 +816,26 @@ export default function LeadListDetailPage() {
                   <h2 className="text-base font-bold text-gray-900 dark:text-white truncate">{fullName || 'Lead'}</h2>
                   <p className="text-xs text-gray-500 truncate">{lead?.email ?? lead?.headline ?? 'Activity timeline'}</p>
                 </div>
-                <button
-                  onClick={() => setActiveLeadId(null)}
-                  className="p-1.5 text-gray-400 hover:text-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg"
-                  aria-label="Close"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1">
+                  {lead && (
+                    <button
+                      type="button"
+                      onClick={() => deleteLead(lead.id, fullName)}
+                      className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors"
+                      title="Delete lead"
+                      aria-label="Delete lead"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                  <button
+                    onClick={() => setActiveLeadId(null)}
+                    className="p-1.5 text-gray-400 hover:text-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg"
+                    aria-label="Close"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
               <div className="flex-1 overflow-y-auto p-4 space-y-4">
                 {lead && (
@@ -737,7 +932,10 @@ export default function LeadListDetailPage() {
                               <dd className="text-gray-900 dark:text-white break-all space-y-1 mt-0.5">
                                 {meta.emails.length > 0 ? meta.emails.map((em, i) => (
                                   <div key={em} className="flex items-center gap-1.5">
-                                    <span>{em}</span>
+                                    <a href={`mailto:${em}`} className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline">
+                                      <Mail className="w-3 h-3 flex-shrink-0" />
+                                      {em}
+                                    </a>
                                     {i === 0 && meta.emails.length > 1 && (
                                       <span className="px-1 py-0.2 rounded text-[10px] bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300">Primary</span>
                                     )}
@@ -749,15 +947,34 @@ export default function LeadListDetailPage() {
                               <dt className="text-gray-500 dark:text-gray-400">
                                 {meta.phones.length > 1 ? `Phones (${meta.phones.length})` : 'Phone'}
                               </dt>
-                              <dd className="text-gray-900 dark:text-white space-y-0.5 mt-0.5 font-mono">
-                                {meta.phones.length > 0 ? meta.phones.map((ph, i) => (
-                                  <div key={ph} className="flex items-center gap-1.5">
-                                    <span>{ph}</span>
-                                    {i === 0 && meta.phones.length > 1 && (
-                                      <span className="px-1 py-0.2 rounded text-[10px] bg-gray-200 text-gray-700 dark:bg-gray-700 dark:text-gray-300 font-sans">Primary</span>
-                                    )}
-                                  </div>
-                                )) : <span className="font-sans">—</span>}
+                              <dd className="text-gray-900 dark:text-white space-y-1 mt-0.5 font-mono">
+                                {meta.phones.length > 0 ? meta.phones.map((ph, i) => {
+                                  const wa = ph.replace(/\D/g, '')
+                                  return (
+                                    <div key={ph} className="flex items-center gap-1.5 flex-wrap">
+                                      <a href={`tel:${ph}`} className="text-blue-600 dark:text-blue-400 hover:underline">{ph}</a>
+                                      <Link
+                                        href={`/calls?phone=${encodeURIComponent(ph)}&name=${encodeURIComponent(fullName)}&leadId=${lead.id}`}
+                                        className="font-sans px-1.5 py-0.5 rounded text-[10px] bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300 hover:underline"
+                                      >
+                                        Call
+                                      </Link>
+                                      {wa && (
+                                        <a
+                                          href={`https://wa.me/${wa}`}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="font-sans px-1.5 py-0.5 rounded text-[10px] bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300 hover:underline"
+                                        >
+                                          WhatsApp
+                                        </a>
+                                      )}
+                                      {i === 0 && meta.phones.length > 1 && (
+                                        <span className="px-1 py-0.2 rounded text-[10px] bg-gray-200 text-gray-700 dark:bg-gray-700 dark:text-gray-300 font-sans">Primary</span>
+                                      )}
+                                    </div>
+                                  )
+                                }) : <span className="font-sans">—</span>}
                               </dd>
                             </div>
                             <div>
@@ -772,7 +989,12 @@ export default function LeadListDetailPage() {
                               <div>
                                 <dt className="text-gray-500 dark:text-gray-400">Website</dt>
                                 <dd>
-                                  <a href={meta.websiteUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-blue-600 hover:text-blue-700 dark:text-blue-400 break-all">
+                                  <a
+                                    href={meta.websiteUrl.startsWith('http') ? meta.websiteUrl : `https://${meta.websiteUrl}`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 text-blue-600 hover:text-blue-700 dark:text-blue-400 break-all"
+                                  >
                                     <Globe className="w-3 h-3 flex-shrink-0" />
                                     {meta.websiteUrl}
                                   </a>
@@ -783,7 +1005,12 @@ export default function LeadListDetailPage() {
                               <div>
                                 <dt className="text-gray-500 dark:text-gray-400">LinkedIn</dt>
                                 <dd>
-                                  <a href={lead.linkedinUrl} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:text-blue-700 dark:text-blue-400 break-all">
+                                  <a
+                                    href={lead.linkedinUrl.startsWith('http') ? lead.linkedinUrl : `https://${lead.linkedinUrl}`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-blue-600 hover:text-blue-700 dark:text-blue-400 break-all"
+                                  >
                                     {lead.linkedinUrl}
                                   </a>
                                 </dd>

@@ -94,6 +94,21 @@ export async function ensureUserMeetingUrl(
   return { id: created.id, slug: created.slug, url: `${appBase}/meet/${created.slug}` }
 }
 
+const INVALID_COMPANY_PATTERNS = [
+  /^and\s+/i,
+  /^or\s+/i,
+  /^at\s+/i,
+  /^(cto|ceo|cfo|coo|cmo|cio|cpo|founder|co-founder|cofounder|vp|vice\s+president|director|owner|partner|president|head|manager|lead|principal|consultant|advisor|stealth|self-employed|freelance|your\s+team|our\s+team|unknown|n\/a|none|null|undefined)$/i,
+]
+
+export function sanitizeLinkedInCompany(raw: string | null | undefined): string | null {
+  if (!raw) return null
+  const cleaned = raw.trim().replace(/^[@|•·\-–—,\s]+|[@|•·\-–—,\s]+$/g, '').trim()
+  if (cleaned.length < 2 || cleaned.length > 80) return null
+  if (INVALID_COMPANY_PATTERNS.some((re) => re.test(cleaned))) return null
+  return cleaned
+}
+
 export function renderLinkedInTemplate(
   template: string,
   vars: {
@@ -108,16 +123,30 @@ export function renderLinkedInTemplate(
   const first = vars.firstName?.trim() || 'there'
   const last = vars.lastName?.trim() || ''
   const full = `${first} ${last}`.trim()
-  const company = vars.company?.trim() || 'your team'
+  const validCompany = sanitizeLinkedInCompany(vars.company)
   const headline = vars.headline?.trim() || 'your role'
   const opener = vars.aiOpener?.trim() || ''
   const meetingLink = vars.meetingLink?.trim() || ''
 
-  return template
+  let processed = template
+  if (!validCompany) {
+    processed = processed
+      .replace(/noticed\s+what\s+you(?:'|’)re\s+building\s+at\s+\{\{\s*company\s*\}\}/gi, 'noticed your work recently')
+      .replace(/what\s+you(?:'|’)re\s+building\s+at\s+\{\{\s*company\s*\}\}/gi, 'your recent work')
+      .replace(/loved\s+what\s+\{\{\s*company\s*\}\}\s+is\s+building/gi, 'noticed your work recently')
+      .replace(/building\s+at\s+\{\{\s*company\s*\}\}/gi, 'noticed your work recently')
+      .replace(/\s+at\s+\{\{\s*company\s*\}\}/gi, '')
+      .replace(/\{\{\s*company\s*\}\}/gi, 'your work recently')
+  } else {
+    processed = processed.replace(/\{\{\s*company\s*\}\}/gi, validCompany)
+  }
+
+  return processed
+    .replace(/noticed\s+what\s+you(?:'|’)re\s+building\s+at\s+your\s+team/gi, 'noticed your work recently')
+    .replace(/building\s+at\s+your\s+team/gi, 'noticed your work recently')
     .replace(/\{\{\s*firstName\s*\}\}/gi, first)
     .replace(/\{\{\s*lastName\s*\}\}/gi, last)
     .replace(/\{\{\s*name\s*\}\}/gi, full)
-    .replace(/\{\{\s*company\s*\}\}/gi, company)
     .replace(/\{\{\s*headline\s*\}\}/gi, headline)
     .replace(/\{\{\s*aiOpener\s*\}\}/gi, opener)
     .replace(/\{\{\s*meetingLink\s*\}\}/gi, meetingLink)

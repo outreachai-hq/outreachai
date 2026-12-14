@@ -15,11 +15,16 @@ import {
   ListOrdered,
   Users,
   Loader2,
+  TrendingUp,
+  Phone,
+  Flame,
+  MessageCircle,
+  CalendarCheck,
 } from 'lucide-react'
-import { NoAiProviderGate } from '@/components/NoAiProviderGate'
+import { BuiltInAiStatusBanner } from '@/components/NoAiProviderGate'
 import { useToast } from '@/components/ToastProvider'
 
-const STORAGE_KEY = 'outreachai_agent_chat_v1'
+const STORAGE_KEY = 'outreachai_agent_chat_v2'
 
 interface Message {
   id: string
@@ -34,12 +39,21 @@ interface LeadListOption {
   leadCount: number
 }
 
+interface AgentCapabilities {
+  pipeline: { count: number; openValue: number }
+  calls: { count: number }
+  leads: { count: number; hotCount: number }
+  whatsapp: { chatCount: number }
+  booked: { status: string; meetingsVerified: number; balanceUsd: number }
+}
+
 const SUGGESTED_PROMPTS = [
+  'Summarize my pipeline and recent calls',
+  'Which hot leads replied recently and who should I prioritize today?',
+  'Check my WhatsApp threads and draft a concise WhatsApp follow-up',
+  'Show my Booked Agent outcomes, verified meetings, and credit balance',
   'Write a cold outreach message for a SaaS founder at a Series A startup',
   'Draft a LinkedIn connection note for a VP of Engineering',
-  'Create a follow-up email for someone who opened my email 3 times but didn\'t reply',
-  'Generate 5 personalized openers for leads in the fintech industry',
-  'Write a short InMail to a recruiter about my product',
 ]
 
 function makeWelcomeMessage(text?: string): Message {
@@ -48,7 +62,7 @@ function makeWelcomeMessage(text?: string): Message {
     role: 'assistant',
     content:
       text ??
-      `Hi! I'm your AI outreach assistant 👋\n\nI can help you:\n• Write personalized cold emails and LinkedIn messages\n• Generate follow-up sequences\n• Create AI openers for your leads\n• Review and improve your outreach copy\n\nWhat would you like to write today?`,
+      `Hi! I'm your live **AI Sales Agent & Workspace Copilot** 👋\n\nI have real-time access to your workspace and can help you:\n• Summarize **Pipeline** deals, open value, and closed-won revenue\n• Analyze recent **Calls**, **Hot Leads**, **WhatsApp** threads, and **Booked** outcomes\n• Write personalized cold emails, LinkedIn DMs, WhatsApp follow-ups, and AI openers\n\nClick a capability pill or prompt below, or ask me anything!`,
     createdAt: new Date().toISOString(),
   }
 }
@@ -60,19 +74,87 @@ function genId() {
 function extractTemplateName(content: string): string {
   const firstLine = content
     .split('\n')
-    .map((l) => l.replace(/^#+\s*/, '').replace(/^Subject:\s*/i, '').trim())
+    .map((l) =>
+      l
+        .replace(/^#+\s*/, '')
+        .replace(/\*\*/g, '')
+        .replace(/^Subject:\s*/i, '')
+        .trim(),
+    )
     .find(Boolean)
   if (!firstLine) return 'AI Outreach Template'
   return firstLine.length > 60 ? `${firstLine.slice(0, 57)}…` : firstLine
 }
 
 function extractSubjectLine(content: string): string | undefined {
-  const firstLine = content.split('\n').map((l) => l.trim()).find(Boolean)
+  const firstLine = content
+    .split('\n')
+    .map((l) => l.trim())
+    .find(Boolean)
   if (firstLine && /^subject:\s*/i.test(firstLine)) {
     const subj = firstLine.replace(/^subject:\s*/i, '').trim()
     return subj || undefined
   }
   return undefined
+}
+
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g)
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-gray-900 dark:text-white">
+          {part.slice(2, -2)}
+        </strong>
+      )
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="px-1 py-0.5 rounded bg-gray-100 dark:bg-gray-900 font-mono text-xs text-indigo-700 dark:text-indigo-300"
+        >
+          {part.slice(1, -1)}
+        </code>
+      )
+    }
+    return <span key={idx}>{part}</span>
+  })
+}
+
+function FormattedAssistantContent({ content }: { content: string }) {
+  const lines = content.split('\n')
+  return (
+    <div className="space-y-1.5">
+      {lines.map((line, i) => {
+        const trimmed = line.trim()
+        if (!trimmed) return <div key={i} className="h-1.5" />
+        if (trimmed.startsWith('### ')) {
+          return (
+            <h3
+              key={i}
+              className="text-sm font-bold text-gray-900 dark:text-white pt-1"
+            >
+              {renderInlineMarkdown(trimmed.slice(4))}
+            </h3>
+          )
+        }
+        if (trimmed.startsWith('- ') || trimmed.startsWith('• ')) {
+          return (
+            <div key={i} className="flex items-start gap-2 pl-1">
+              <span className="text-blue-500 mt-0.5">•</span>
+              <span className="flex-1">{renderInlineMarkdown(trimmed.slice(2))}</span>
+            </div>
+          )
+        }
+        return (
+          <p key={i} className="leading-relaxed">
+            {renderInlineMarkdown(line)}
+          </p>
+        )
+      })}
+    </div>
+  )
 }
 
 function MessageBubble({
@@ -107,15 +189,15 @@ function MessageBubble({
       </div>
 
       {/* Bubble + Quick Actions */}
-      <div className={`max-w-[78%] flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
+      <div className={`max-w-[80%] flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
         <div
-          className={`px-4 py-3 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap ${
+          className={`px-4 py-3 rounded-2xl text-sm leading-relaxed ${
             isUser
-              ? 'bg-blue-600 text-white rounded-tr-sm'
+              ? 'bg-blue-600 text-white rounded-tr-sm whitespace-pre-wrap'
               : 'bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100 border border-gray-200 dark:border-gray-700 rounded-tl-sm shadow-sm'
           }`}
         >
-          {msg.content}
+          {isUser ? msg.content : <FormattedAssistantContent content={msg.content} />}
         </div>
 
         {showActions && (
@@ -172,6 +254,7 @@ export default function AgentPage() {
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
   const [providerLabel, setProviderLabel] = useState<string | null>(null)
+  const [capabilities, setCapabilities] = useState<AgentCapabilities | null>(null)
   const [leadLists, setLeadLists] = useState<LeadListOption[]>([])
   const [selectedListId, setSelectedListId] = useState<string>('')
   const [copiedId, setCopiedId] = useState<string | null>(null)
@@ -200,7 +283,7 @@ export default function AgentPage() {
               m &&
               typeof m.id === 'string' &&
               (m.role === 'user' || m.role === 'assistant') &&
-              typeof m.content === 'string'
+              typeof m.content === 'string',
           )
         ) {
           setMessages(
@@ -209,7 +292,7 @@ export default function AgentPage() {
               role: m.role,
               content: m.content,
               createdAt: typeof m.createdAt === 'string' ? m.createdAt : new Date().toISOString(),
-            }))
+            })),
           )
         }
       }
@@ -230,21 +313,34 @@ export default function AgentPage() {
     }
   }, [messages])
 
-  // Fetch configured AI provider(s)
+  // Fetch live workspace capability counts + configured AI provider(s)
   useEffect(() => {
     if (status !== 'authenticated') return
-    fetch('/api/settings/ai-keys')
+    fetch('/api/ai/agent')
       .then((r) => (r.ok ? r.json() : null))
-      .then((data: { configured?: { anthropic?: boolean; openai?: boolean; gemini?: boolean } } | null) => {
-        if (!data?.configured) return
-        const names: string[] = []
-        if (data.configured.anthropic) names.push('Anthropic Claude')
-        if (data.configured.openai) names.push('OpenAI')
-        if (data.configured.gemini) names.push('Google Gemini')
-        if (names.length > 0) {
-          setProviderLabel(names.join(' · '))
-        }
-      })
+      .then(
+        (
+          data: {
+            configuredProviders?: string[]
+            capabilities?: AgentCapabilities
+          } | null,
+        ) => {
+          if (!data) return
+          if (data.capabilities) {
+            setCapabilities(data.capabilities)
+          }
+          if (Array.isArray(data.configuredProviders) && data.configuredProviders.length > 0) {
+            const labels: Record<string, string> = {
+              anthropic: 'Anthropic Claude',
+              openai: 'OpenAI',
+              gemini: 'Google Gemini',
+            }
+            setProviderLabel(
+              data.configuredProviders.map((p) => labels[p] || p).join(' · '),
+            )
+          }
+        },
+      )
       .catch(() => {})
   }, [status])
 
@@ -260,7 +356,7 @@ export default function AgentPage() {
               id: String(l.id),
               name: String(l.name),
               leadCount: Number(l.leadCount ?? 0),
-            }))
+            })),
           )
         }
       })
@@ -272,7 +368,7 @@ export default function AgentPage() {
   }, [messages])
 
   function handleNewChat() {
-    const reset = [makeWelcomeMessage('Hi again! What would you like to write?')]
+    const reset = [makeWelcomeMessage('Hi again! Ask me about your pipeline, calls, leads, WhatsApp, or outreach drafts.')]
     setMessages(reset)
     try {
       localStorage.removeItem(STORAGE_KEY)
@@ -311,7 +407,11 @@ export default function AgentPage() {
       })
       if (!res.ok) {
         const d = await res.json().catch(() => ({}))
-        toast({ title: 'Failed to save template', description: d.error ?? 'Please try again.', variant: 'error' })
+        toast({
+          title: 'Failed to save template',
+          description: d.error ?? 'Please try again.',
+          variant: 'error',
+        })
         return
       }
       toast({
@@ -342,7 +442,11 @@ export default function AgentPage() {
       })
       if (!res.ok) {
         const d = await res.json().catch(() => ({}))
-        toast({ title: 'Failed to add to queue', description: d.error ?? 'Please try again.', variant: 'error' })
+        toast({
+          title: 'Failed to add to queue',
+          description: d.error ?? 'Please try again.',
+          variant: 'error',
+        })
         return
       }
       toast({
@@ -365,24 +469,32 @@ export default function AgentPage() {
     const content = (text ?? input).trim()
     if (!content || loading) return
 
-    const userMsg: Message = { id: genId(), role: 'user', content, createdAt: new Date().toISOString() }
+    const userMsg: Message = {
+      id: genId(),
+      role: 'user',
+      content,
+      createdAt: new Date().toISOString(),
+    }
     setMessages((prev) => [...prev, userMsg])
     setInput('')
     setLoading(true)
 
     const selectedList = leadLists.find((l) => l.id === selectedListId)
-    const contextPayload = selectedList
-      ? `Target Audience / Lead List: "${selectedList.name}" (${selectedList.leadCount} leads).\n\n${content}`
-      : content
 
     try {
-      const res = await fetch('/api/ai/suggest-reply', {
+      const res = await fetch('/api/ai/agent', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          threadMessages: messages.slice(-6).map((m) => ({ sender: m.role === 'user' ? 'You' : 'AI', text: m.content })),
-          context: contextPayload,
-          leadName: selectedList ? `Prospect in ${selectedList.name}` : 'Prospect',
+          message: content,
+          history: messages
+            .filter((m) => m.id !== 'welcome')
+            .slice(-6)
+            .map((m) => ({ role: m.role, content: m.content })),
+          leadListId: selectedListId || undefined,
+          leadListName: selectedList
+            ? `${selectedList.name} (${selectedList.leadCount} leads)`
+            : undefined,
         }),
       })
 
@@ -402,7 +514,12 @@ export default function AgentPage() {
     } catch {
       setMessages((prev) => [
         ...prev,
-        { id: genId(), role: 'assistant', content: 'Something went wrong. Please try again.', createdAt: new Date().toISOString() },
+        {
+          id: genId(),
+          role: 'assistant',
+          content: 'Something went wrong. Please try again.',
+          createdAt: new Date().toISOString(),
+        },
       ])
     } finally {
       setLoading(false)
@@ -413,32 +530,69 @@ export default function AgentPage() {
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
-      sendMessage()
+      void sendMessage()
     }
   }
 
   if (status === 'loading') return null
 
+  const capabilityPills = [
+    {
+      label: 'Pipeline',
+      badge: capabilities ? String(capabilities.pipeline.count) : null,
+      icon: TrendingUp,
+      prompt: 'Summarize my pipeline deals, open value, and closed-won revenue',
+    },
+    {
+      label: 'Calls',
+      badge: capabilities ? String(capabilities.calls.count) : null,
+      icon: Phone,
+      prompt: 'Summarize my recent calls, durations, and call outcomes',
+    },
+    {
+      label: 'Leads',
+      badge: capabilities ? String(capabilities.leads.count) : null,
+      icon: Flame,
+      prompt: 'Which hot leads replied recently and who should I prioritize today?',
+    },
+    {
+      label: 'WhatsApp',
+      badge: capabilities ? String(capabilities.whatsapp.chatCount) : null,
+      icon: MessageCircle,
+      prompt: 'Check my WhatsApp threads and draft a concise WhatsApp follow-up',
+    },
+    {
+      label: 'Booked',
+      badge: capabilities ? `${capabilities.booked.meetingsVerified} mtgs` : null,
+      icon: CalendarCheck,
+      prompt: 'Show my Booked Agent status, verified meetings, and credit balance',
+    },
+  ]
+
   return (
-    <NoAiProviderGate featureName="the AI Agent">
-      <div className="flex flex-col h-[calc(100dvh-2.75rem)] overflow-hidden">
-        {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 md:px-6 py-3.5 border-b border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 flex-shrink-0">
+    <div className="flex flex-col h-[calc(100dvh-2.75rem)] overflow-hidden">
+      <BuiltInAiStatusBanner />
+
+      {/* Header */}
+      <div className="px-4 md:px-6 py-3.5 border-b border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 flex-shrink-0 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-purple-500 to-blue-600 flex items-center justify-center shadow-sm flex-shrink-0">
               <Bot className="w-5 h-5 text-white" />
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h1 className="text-base font-bold text-gray-900 dark:text-white">AI Agent</h1>
-                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-600 border border-blue-100 dark:bg-blue-900 dark:text-blue-200 dark:border-blue-600">
-                  Beta
+                <h1 className="text-base font-bold text-gray-900 dark:text-white">
+                  AI Sales Agent
+                </h1>
+                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800">
+                  Live Workspace Copilot
                 </span>
               </div>
               <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
                 {providerLabel
-                  ? `Powered by ${providerLabel} — writes outreach for you`
-                  : 'AI outreach assistant — writes outreach for you'}
+                  ? `Powered by ${providerLabel} + Live Workspace Telemetry`
+                  : 'Built-in Workspace Intelligence — connected to Pipeline, Calls, Leads, WhatsApp & Booked'}
               </p>
             </div>
           </div>
@@ -467,7 +621,7 @@ export default function AgentPage() {
 
             <button
               onClick={handleNewChat}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors border border-gray-200 dark:border-gray-700"
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors border border-gray-200 dark:border-gray-700"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               New chat
@@ -475,96 +629,133 @@ export default function AgentPage() {
           </div>
         </div>
 
-        {/* Messages */}
-        <div className="flex-1 overflow-y-auto px-4 md:px-6 py-6 space-y-4 bg-gray-50 dark:bg-gray-950">
-          {messages.map((msg) => (
-            <MessageBubble
-              key={msg.id}
-              msg={msg}
-              onCopy={handleCopy}
-              onSaveTemplate={handleSaveTemplate}
-              onSendToQueue={handleSendToQueue}
-              copied={copiedId === msg.id}
-              savingTemplate={savingTemplateId === msg.id}
-              sendingToQueue={queueingId === msg.id}
-            />
-          ))}
-
-          {loading && (
-            <div className="flex gap-3">
-              <div className="w-8 h-8 rounded-full bg-gradient-to-br from-purple-500 to-blue-600 flex-shrink-0 flex items-center justify-center">
-                <Bot className="w-4 h-4 text-white" />
-              </div>
-              <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-2xl rounded-tl-sm px-4 py-3 shadow-sm">
-                <div className="flex gap-1">
-                  <span className="w-2 h-2 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
-                  <span className="w-2 h-2 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
-                  <span className="w-2 h-2 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
-                </div>
-              </div>
-            </div>
-          )}
-
-          <div ref={bottomRef} />
+        {/* Live Capability Pills */}
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          <span className="text-[11px] font-medium text-gray-400 mr-1 shrink-0">
+            Live tools:
+          </span>
+          {capabilityPills.map((cap) => {
+            const Icon = cap.icon
+            return (
+              <button
+                key={cap.label}
+                type="button"
+                disabled={loading}
+                onClick={() => void sendMessage(cap.prompt)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-gray-50 hover:bg-blue-50 dark:bg-gray-900 dark:hover:bg-blue-950/50 text-gray-700 hover:text-blue-700 dark:text-gray-200 dark:hover:text-blue-300 border border-gray-200 dark:border-gray-800 hover:border-blue-300 transition-colors shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                <Icon className="w-3 h-3 text-blue-600 dark:text-blue-400" />
+                <span>{cap.label}</span>
+                {cap.badge !== null && (
+                  <span className="px-1.5 py-0.2 rounded-full text-[10px] font-semibold bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-gray-700">
+                    {cap.badge}
+                  </span>
+                )}
+              </button>
+            )
+          })}
         </div>
+      </div>
 
-        {/* Suggestions (shown when only 1 message) */}
-        {messages.length === 1 && (
-          <div className="px-4 md:px-6 pb-3 bg-gray-50 dark:bg-gray-950 flex-shrink-0">
-            <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2 flex items-center gap-1.5">
-              <Lightbulb className="w-3.5 h-3.5" />
-              Try a prompt
-            </p>
-            <div className="flex flex-wrap gap-2">
-              {SUGGESTED_PROMPTS.map((prompt) => (
-                <button
-                  key={prompt}
-                  onClick={() => sendMessage(prompt)}
-                  className="text-xs px-3 py-1.5 rounded-full border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400 hover:bg-white dark:hover:bg-gray-800 hover:border-blue-300 hover:text-blue-600 transition-colors bg-white dark:bg-gray-900 shadow-sm"
-                >
-                  {prompt}
-                </button>
-              ))}
+      {/* Messages */}
+      <div className="flex-1 overflow-y-auto px-4 md:px-6 py-6 space-y-4 bg-gray-50 dark:bg-gray-950">
+        {messages.map((msg) => (
+          <MessageBubble
+            key={msg.id}
+            msg={msg}
+            onCopy={handleCopy}
+            onSaveTemplate={handleSaveTemplate}
+            onSendToQueue={handleSendToQueue}
+            copied={copiedId === msg.id}
+            savingTemplate={savingTemplateId === msg.id}
+            sendingToQueue={queueingId === msg.id}
+          />
+        ))}
+
+        {loading && (
+          <div className="flex gap-3">
+            <div className="w-8 h-8 rounded-full bg-gradient-to-br from-purple-500 to-blue-600 flex-shrink-0 flex items-center justify-center">
+              <Bot className="w-4 h-4 text-white" />
+            </div>
+            <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-2xl rounded-tl-sm px-4 py-3 shadow-sm">
+              <div className="flex gap-1">
+                <span
+                  className="w-2 h-2 bg-gray-400 rounded-full animate-bounce"
+                  style={{ animationDelay: '0ms' }}
+                />
+                <span
+                  className="w-2 h-2 bg-gray-400 rounded-full animate-bounce"
+                  style={{ animationDelay: '150ms' }}
+                />
+                <span
+                  className="w-2 h-2 bg-gray-400 rounded-full animate-bounce"
+                  style={{ animationDelay: '300ms' }}
+                />
+              </div>
             </div>
           </div>
         )}
 
-        {/* Input */}
-        <div className="px-4 md:px-6 pb-5 pt-3 bg-white dark:bg-gray-950 border-t border-gray-200 dark:border-gray-800 flex-shrink-0">
-          {selectedListId && (
-            <div className="mb-2 flex items-center gap-1.5 text-[11px] text-blue-600 dark:text-blue-400">
-              <Users className="w-3 h-3" />
-              <span>
-                Writing for target list:{' '}
-                <strong>{leadLists.find((l) => l.id === selectedListId)?.name}</strong>
-              </span>
-            </div>
-          )}
-          <div className="flex items-end gap-3 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-2xl px-4 py-3 shadow-sm focus-within:ring-2 focus-within:ring-blue-500 focus-within:border-blue-500 transition-all">
-            <Sparkles className="w-4 h-4 text-purple-500 flex-shrink-0 mb-0.5" />
-            <textarea
-              ref={inputRef}
-              rows={1}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder="Ask me to write something… (Shift+Enter for new line)"
-              className="flex-1 bg-transparent text-sm text-gray-900 dark:text-white placeholder-gray-400 resize-none outline-none max-h-36 overflow-y-auto"
-              style={{ lineHeight: '1.5' }}
-            />
-            <button
-              onClick={() => sendMessage()}
-              disabled={!input.trim() || loading}
-              className="w-8 h-8 bg-blue-600 hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-xl flex items-center justify-center flex-shrink-0 transition-colors"
-            >
-              <Send className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <p className="text-[11px] text-gray-400 text-center mt-2">
-            AI-generated content — always review before sending to prospects
-          </p>
-        </div>
+        <div ref={bottomRef} />
       </div>
-    </NoAiProviderGate>
+
+      {/* Suggestions (shown when only 1 message) */}
+      {messages.length === 1 && (
+        <div className="px-4 md:px-6 pb-3 bg-gray-50 dark:bg-gray-950 flex-shrink-0">
+          <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2 flex items-center gap-1.5">
+            <Lightbulb className="w-3.5 h-3.5" />
+            Try a prompt
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {SUGGESTED_PROMPTS.map((prompt) => (
+              <button
+                key={prompt}
+                onClick={() => void sendMessage(prompt)}
+                className="text-xs px-3 py-1.5 rounded-full border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-white dark:hover:bg-gray-800 hover:border-blue-300 hover:text-blue-600 transition-colors bg-white dark:bg-gray-900 shadow-sm cursor-pointer"
+              >
+                {prompt}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Input */}
+      <div className="px-4 md:px-6 pb-5 pt-3 bg-white dark:bg-gray-950 border-t border-gray-200 dark:border-gray-800 flex-shrink-0">
+        {selectedListId && (
+          <div className="mb-2 flex items-center gap-1.5 text-[11px] text-blue-600 dark:text-blue-400">
+            <Users className="w-3 h-3" />
+            <span>
+              Writing for target list:{' '}
+              <strong>{leadLists.find((l) => l.id === selectedListId)?.name}</strong>
+            </span>
+          </div>
+        )}
+        <div className="flex items-end gap-3 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-2xl px-4 py-3 shadow-sm focus-within:ring-2 focus-within:ring-blue-500 focus-within:border-blue-500 transition-all">
+          <Sparkles className="w-4 h-4 text-purple-500 flex-shrink-0 mb-0.5" />
+          <textarea
+            ref={inputRef}
+            rows={1}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder="Ask about your pipeline, calls, hot leads, WhatsApp, or request outreach copy…"
+            className="flex-1 bg-transparent text-sm text-gray-900 dark:text-white placeholder-gray-400 resize-none outline-none max-h-36 overflow-y-auto"
+            style={{ lineHeight: '1.5' }}
+          />
+          <button
+            onClick={() => void sendMessage()}
+            disabled={!input.trim() || loading}
+            aria-label="Send message"
+            className="w-8 h-8 bg-blue-600 hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-xl flex items-center justify-center flex-shrink-0 transition-colors"
+          >
+            <Send className="w-3.5 h-3.5" />
+          </button>
+        </div>
+        <p className="text-[11px] text-gray-400 text-center mt-2">
+          Grounded in live OutreachAI workspace metrics — always review drafts before sending to prospects
+        </p>
+      </div>
+    </div>
   )
 }
