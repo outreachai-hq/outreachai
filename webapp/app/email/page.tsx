@@ -6,7 +6,8 @@ import { useRouter } from 'next/navigation'
 import { Send, Plus, Mail, CheckCircle2, Clock, AlertCircle, X } from 'lucide-react'
 
 interface EmailAccount { id: string; name: string; email: string; smtpHost: string | null; isDefault: boolean }
-interface EmailMessage { id: string; to: string; subject: string; status: string; sentAt: string }
+interface EmailMessage { id: string; to: string; subject: string; status: string; sentAt: string; source?: 'booked' | 'other' }
+interface EmailStats { sent: number; opened: number; replied: number; bounced: number }
 
 const STATUS_STYLE: Record<string, string> = {
   sent:    'bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-900 dark:text-blue-200 dark:border-blue-600/50',
@@ -20,6 +21,7 @@ export default function EmailPage() {
   const router = useRouter()
   const [accounts, setAccounts] = useState<EmailAccount[]>([])
   const [messages, setMessages] = useState<EmailMessage[]>([])
+  const [serverStats, setServerStats] = useState<EmailStats | null>(null)
   const [statusFilter, setStatusFilter] = useState<'all' | 'opened' | 'replied' | 'bounced'>('all')
   const [showCompose, setShowCompose] = useState(false)
   const [sending, setSending] = useState(false)
@@ -31,15 +33,18 @@ export default function EmailPage() {
       fetch('/api/email-accounts'),
       fetch('/api/email/messages'),
     ])
-    if (accRes.ok) { const d = await accRes.json(); setAccounts(d.accounts ?? []); setForm(f => ({ ...f, emailAccountId: d.accounts?.[0]?.id ?? '' })) }
-    if (msgRes.ok) { const d = await msgRes.json(); setMessages(d.messages ?? []) }
+    // Keep the user's chosen sender across refreshes.
+    if (accRes.ok) { const d = await accRes.json(); setAccounts(d.accounts ?? []); setForm(f => ({ ...f, emailAccountId: f.emailAccountId || (d.accounts?.[0]?.id ?? '') })) }
+    if (msgRes.ok) { const d = await msgRes.json(); setMessages(d.messages ?? []); setServerStats(d.stats ?? null) }
   }, [])
 
   useEffect(() => {
     if (status === 'unauthenticated') { router.replace('/login'); return }
     if (status !== 'authenticated') return
     const t = setTimeout(() => load(), 0)
-    return () => clearTimeout(t)
+    // Booked Agent and campaign crons send in the background: keep the numbers live.
+    const poll = setInterval(() => { if (document.visibilityState === 'visible') load() }, 30_000)
+    return () => { clearTimeout(t); clearInterval(poll) }
   }, [status, load, router])
 
   async function send() {
@@ -57,7 +62,7 @@ export default function EmailPage() {
     setSending(false)
   }
 
-  const stats = {
+  const stats = serverStats ?? {
     sent:    messages.length,
     opened:  messages.filter(m => m.status === 'opened' || m.status === 'replied').length,
     replied: messages.filter(m => m.status === 'replied').length,
@@ -221,7 +226,10 @@ export default function EmailPage() {
               <div key={m.id} className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 px-4 sm:px-6 py-3.5 sm:py-4 hover:bg-gray-50 dark:hover:bg-gray-800">
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-medium text-gray-900 dark:text-white truncate">{m.subject}</p>
-                  <p className="text-xs text-gray-400 mt-0.5 truncate">To: {m.to}</p>
+                  <p className="text-xs text-gray-400 mt-0.5 truncate">
+                    To: {m.to}
+                    {m.source === 'booked' && <span className="ml-2 text-blue-600 dark:text-blue-400">· via Booked Agent</span>}
+                  </p>
                 </div>
                 <div className="flex items-center gap-2 sm:gap-4 flex-shrink-0">
                   <span className={`text-xs font-semibold px-2 py-0.5 rounded-full ${STATUS_STYLE[m.status] ?? 'bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400'}`}>

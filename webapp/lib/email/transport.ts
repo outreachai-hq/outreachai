@@ -114,6 +114,7 @@ async function sendViaSmtp(account: EmailAccount, opts: SendOptions): Promise<vo
     port: account.smtpPort ?? 587,
     secure: (account.smtpPort ?? 587) === 465,
     auth: { user: account.smtpUser!, pass: safeDecrypt(account.smtpPass) ?? '' },
+    ignoreTLS: account.smtpPort === 1025, // local MailHog / Mailpit
   })
   await transport.sendMail({
     from: `"${account.name}" <${account.email}>`,

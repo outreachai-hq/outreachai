@@ -209,27 +209,76 @@ export default function BookedPage() {
     }
   }, [stepFilter, searchQ])
 
-  async function runAgentCommand(action: 'start' | 'pause' | 'resume' | 'run_now') {
-    setBusyAction(action)
-    setActionMsg(null)
+  // The agent sends from its pinned mailbox; falls back to the first one when unset/removed.
+  const senderId =
+    dash?.emailAccounts.find((a) => a.id === dash.agent?.emailAccountId)?.id ?? dash?.emailAccounts[0]?.id ?? ''
+
+  async function changeSender(emailAccountId: string) {
+    setBusyAction('set_sender')
     setError(null)
     try {
       const res = await fetch('/api/booked/agent', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action: 'set_sender', emailAccountId }),
       })
-      const json = await res.json()
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setError(json.error || 'Could not change the sending mailbox')
+        return
+      }
+      const picked = dash?.emailAccounts.find((a) => a.id === emailAccountId)
+      setActionMsg(`Emails will now be sent from ${picked?.email ?? 'the selected mailbox'}.`)
+      await refreshAll()
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
+  async function runAgentCommand(action: 'start' | 'pause' | 'resume' | 'run_now') {
+    setBusyAction(action)
+    setActionMsg(null)
+    setError(null)
+    try {
+      const call = async () => {
+        const res = await fetch('/api/booked/agent', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action }),
+        })
+        return { res, json: await res.json().catch(() => ({})) }
+      }
+      let { res, json } = await call()
       if (!res.ok) {
         setError(json.error || `Could not perform ${action}`)
         return
       }
       if (action === 'run_now') {
-        const t = json.tick
+        // One server pass researches ~10–15 leads in its time budget; keep going
+        // (max 4 passes) until today's target is met or a pass finds nothing new.
+        let researched = json.tick?.researched ?? 0
+        let processed = json.tick?.runsProcessed ?? 0
+        for (let pass = 1; pass < 4 && !json.tick?.killed; pass++) {
+          const target = json.dailyTarget ?? 0
+          const today = json.leadsToday ?? 0
+          if (!target || today >= target || (json.tick?.researched ?? 0) === 0) break
+          setActionMsg(`Finding leads… ${today}/${target} today — searching more`)
+          await refreshAll()
+          ;({ res, json } = await call())
+          if (!res.ok) break
+          researched += json.tick?.researched ?? 0
+          processed += json.tick?.runsProcessed ?? 0
+        }
+        const target = json.dailyTarget
+        const today = json.leadsToday
         setActionMsg(
-          t?.killed
+          json.tick?.killed
             ? 'Global kill switch active (BOOKED_ENABLED=false)'
-            : `Tick complete: ${t?.researched ?? 0} lead(s) researched, ${t?.runsProcessed ?? 0} step(s) processed.`,
+            : `Done: ${researched} new lead(s) researched, ${processed} step(s) processed` +
+                (target ? ` — ${today}/${target} leads today.` : '.') +
+                (target && today < target
+                  ? ' Fewer matches than the target right now; the agent keeps searching every 15 minutes while running.'
+                  : ''),
         )
       }
       await refreshAll()
@@ -959,6 +1008,25 @@ export default function BookedPage() {
                       <p className="text-xs text-gray-600 dark:text-gray-300">
                         Instantly message all fetched leads through your connected Email ({emailReadyCount}) &amp; LinkedIn DM ({linkedinReadyCount}) with your booking link included.
                       </p>
+                      {dash.emailAccounts.length > 0 && (
+                        <label className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-gray-700 dark:text-gray-300">
+                          <span className="font-semibold">Sending from</span>
+                          <select
+                            aria-label="Sending mailbox"
+                            value={senderId}
+                            disabled={busyAction !== null}
+                            onChange={(e) => void changeSender(e.target.value)}
+                            className="rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 px-2 py-1 text-xs"
+                          >
+                            {dash.emailAccounts.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.email}
+                                {a.provider === 'resend' ? ' (1-Click relay)' : ''}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <button
