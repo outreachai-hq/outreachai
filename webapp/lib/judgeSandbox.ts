@@ -581,6 +581,43 @@ export async function ensureDemoUserProvisioned() {
     })
     .catch(() => null)
 
+  // Self-heal historical cold-start duplicate seed rows (emailAccount & initial $125 grant)
+  const [demoAccounts, seedGrants] = await Promise.all([
+    prisma.emailAccount
+      .findMany({
+        where: { userId: user.id, email: 'agent@booked.agent' },
+        select: { id: true },
+        orderBy: { createdAt: 'asc' },
+      })
+      .catch(() => []),
+    prisma.creditLedger
+      .findMany({
+        where: {
+          userId: user.id,
+          kind: 'topup',
+          amountCents: 12500,
+          stripeCreditGrantId: null,
+        },
+        select: { id: true },
+        orderBy: { createdAt: 'asc' },
+      })
+      .catch(() => []),
+  ])
+  if (demoAccounts.length > 1) {
+    await prisma.emailAccount
+      .deleteMany({
+        where: { id: { in: demoAccounts.slice(1).map((a) => a.id) } },
+      })
+      .catch(() => null)
+  }
+  if (seedGrants.length > 1) {
+    await prisma.creditLedger
+      .deleteMany({
+        where: { id: { in: seedGrants.slice(1).map((g) => g.id) } },
+      })
+      .catch(() => null)
+  }
+
   return user
 }
 
