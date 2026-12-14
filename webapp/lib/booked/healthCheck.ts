@@ -103,10 +103,14 @@ export async function checkEmailAccountHealth(opts: {
       ? Boolean(account.awsAccessKeyId && account.awsSecretAccessKey)
       : account.provider === 'sendgrid'
         ? Boolean(account.sendgridApiKey)
-        : Boolean(account.smtpHost && account.smtpUser && account.smtpPass)
+        : account.provider === 'resend'
+          ? Boolean(process.env.RESEND_API_KEY)
+          : Boolean(account.smtpHost && account.smtpUser && account.smtpPass)
   let smtpError: string | undefined
 
-  let imapOk = Boolean(account.imapHost && account.smtpUser && account.smtpPass)
+  let imapOk =
+    account.provider === 'resend' ||
+    Boolean(account.imapHost && account.smtpUser && account.smtpPass)
   let imapError: string | undefined
 
   if (!smtpOk) {
@@ -119,7 +123,12 @@ export async function checkEmailAccountHealth(opts: {
   }
 
   if (opts.testConnections) {
-    if (account.provider !== 'ses' && account.provider !== 'sendgrid' && smtpOk) {
+    if (
+      account.provider !== 'ses' &&
+      account.provider !== 'sendgrid' &&
+      account.provider !== 'resend' &&
+      smtpOk
+    ) {
       try {
         const transport = nodemailer.createTransport({
           host: account.smtpHost!,

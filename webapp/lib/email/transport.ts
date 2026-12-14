@@ -5,6 +5,7 @@ import crypto from 'crypto'
 import nodemailer from 'nodemailer'
 import { SESClient, SendEmailCommand, SendRawEmailCommand } from '@aws-sdk/client-ses'
 import sgMail from '@sendgrid/mail'
+import { Resend } from 'resend'
 import { safeDecrypt } from '../encryption'
 
 interface MailComposerInstance {
@@ -60,10 +61,49 @@ export async function sendViaAccount(account: EmailAccount, opts: SendOptions): 
   } else if (account.provider === 'sendgrid') {
     await sendViaSendGrid(account, opts)
     return {}
+  } else if (account.provider === 'resend') {
+    return sendViaResend(account, opts)
   } else {
     await sendViaSmtp(account, opts)
     return {}
   }
+}
+
+// ── Verified Link Relay (Resend @outreachai.in with Reply-To user's inbox) ───
+
+async function sendViaResend(account: EmailAccount, opts: SendOptions): Promise<{ messageId?: string }> {
+  const apiKey = process.env.RESEND_API_KEY?.trim()
+  if (!apiKey) {
+    throw new Error('Verified email relay (RESEND_API_KEY) is not configured on this server')
+  }
+
+  const resend = new Resend(apiKey)
+  const headers: Record<string, string> = {
+    ...(opts.messageId && { 'Message-ID': opts.messageId }),
+    ...(opts.inReplyTo && { 'In-Reply-To': opts.inReplyTo }),
+    ...(opts.references?.length && { References: opts.references.join(' ') }),
+    ...(opts.listUnsubscribeUrl && {
+      'List-Unsubscribe': `<${opts.listUnsubscribeUrl}>`,
+      'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+    }),
+  }
+
+  const safeName = (account.name || account.email.split('@')[0]).replace(/"/g, '').trim()
+  const res = await resend.emails.send({
+    from: `${safeName} <outreach@outreachai.in>`,
+    replyTo: account.email,
+    to: opts.to,
+    subject: opts.subject,
+    html: opts.html,
+    text: opts.text ?? opts.html.replace(/<[^>]+>/g, ''),
+    ...(Object.keys(headers).length > 0 && { headers }),
+  })
+
+  if (res.error) {
+    throw new Error(res.error.message || 'Resend send failed')
+  }
+
+  return { messageId: res.data?.id ?? opts.messageId }
 }
 
 // ── SMTP ──────────────────────────────────────────────────────────────────────

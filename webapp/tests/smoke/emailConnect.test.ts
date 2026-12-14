@@ -204,3 +204,115 @@ describe('DELETE /api/email-accounts', () => {
     expect(prisma.emailAccount.update).not.toHaveBeenCalled()
   })
 })
+
+describe('1-click / magic-link email connect (no App Password)', () => {
+  it('connects instantly when email matches logged-in session email', async () => {
+    const { POST: magicPost } = await import('@/app/api/email-accounts/magic-connect/route')
+    vi.mocked(auth).mockResolvedValue({
+      user: { id: 'u1', email: 'outreachai.in@gmail.com', name: 'Shaurya' },
+    } as never)
+    vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({
+      email: 'outreachai.in@gmail.com',
+      name: 'Shaurya',
+    } as never)
+    vi.mocked(prisma.emailAccount.findFirst).mockResolvedValueOnce(null)
+    vi.mocked(prisma.emailAccount.count).mockResolvedValueOnce(0)
+    vi.mocked(prisma.emailAccount.create).mockResolvedValueOnce({
+      id: 'ea_magic_1',
+      provider: 'resend',
+      name: 'Shaurya',
+      email: 'outreachai.in@gmail.com',
+      smtpHost: null,
+      smtpPort: null,
+      smtpUser: null,
+      imapHost: null,
+      isDefault: true,
+      dailyLimit: 50,
+      signature: null,
+      warmupActive: false,
+    } as never)
+
+    const res = await magicPost(
+      new NextRequest('http://localhost/api/email-accounts/magic-connect', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'instant_session_connect',
+          email: 'outreachai.in@gmail.com',
+          name: 'Shaurya',
+        }),
+      }),
+    )
+    expect(res.status).toBe(201)
+    const json = await res.json()
+    expect(json.account).toMatchObject({
+      provider: 'resend',
+      email: 'outreachai.in@gmail.com',
+      isDefault: true,
+    })
+  })
+
+  it('verifies magic link GET redirect and 6-digit code', async () => {
+    const { createMagicEmailToken } = await import('@/lib/email/magicToken')
+    const { GET: magicVerifyGet } = await import('@/app/api/email-accounts/magic-verify/route')
+    const { POST: magicPost } = await import('@/app/api/email-accounts/magic-connect/route')
+
+    const token = createMagicEmailToken({
+      userId: 'u1',
+      email: 'team@acme.com',
+      name: 'Team Acme',
+      code: '654321',
+    })
+
+    vi.mocked(prisma.emailAccount.findFirst).mockResolvedValueOnce(null)
+    vi.mocked(prisma.emailAccount.count).mockResolvedValueOnce(0)
+    vi.mocked(prisma.emailAccount.create).mockResolvedValueOnce({
+      id: 'ea_magic_2',
+      provider: 'resend',
+      name: 'Team Acme',
+      email: 'team@acme.com',
+      smtpHost: null,
+      smtpPort: null,
+      smtpUser: null,
+      imapHost: null,
+      isDefault: true,
+      dailyLimit: 50,
+      signature: null,
+      warmupActive: false,
+    } as never)
+
+    const getRes = await magicVerifyGet(
+      new NextRequest(`http://localhost/api/email-accounts/magic-verify?token=${encodeURIComponent(token)}&returnTo=/onboarding`),
+    )
+    expect(getRes.status).toBe(307)
+    expect(getRes.headers.get('location')).toContain('/onboarding?emailConnected=1')
+
+    // Also verify 6-digit code path
+    vi.mocked(auth).mockResolvedValue({ user: { id: 'u1', email: 'shaurya@gmail.com' } } as never)
+    vi.mocked(prisma.emailAccount.findFirst).mockResolvedValueOnce({
+      id: 'ea_magic_2',
+      provider: 'resend',
+      name: 'Team Acme',
+      email: 'team@acme.com',
+      smtpHost: null,
+      smtpPort: null,
+      smtpUser: null,
+      imapHost: null,
+      isDefault: true,
+      dailyLimit: 50,
+      signature: null,
+      warmupActive: false,
+    } as never)
+
+    const codeRes = await magicPost(
+      new NextRequest('http://localhost/api/email-accounts/magic-connect', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'verify_code',
+          challengeToken: token,
+          code: '654321',
+        }),
+      }),
+    )
+    expect(codeRes.status).toBe(201)
+  })
+})

@@ -55,6 +55,20 @@ export async function POST(req: NextRequest) {
         html: '<p>If you see this, your SendGrid connection works! ✅</p>',
       })
       message = 'SendGrid connection verified! Test email sent.'
+    } else if (account.provider === 'resend') {
+      if (!process.env.RESEND_API_KEY) {
+        return NextResponse.json({ message: 'Resend relay API key is missing on server.' }, { status: 400 })
+      }
+      const { Resend } = await import('resend')
+      const resend = new Resend(process.env.RESEND_API_KEY)
+      await resend.emails.send({
+        from: `${account.name} <outreach@outreachai.in>`,
+        replyTo: account.email,
+        to: account.email,
+        subject: 'OutReachAI Verified Email Test',
+        html: `<p>Your verified email <strong>${account.email}</strong> is connected and ready to send campaigns! Replies come directly back to this inbox. ✅</p>`,
+      })
+      message = `Verified relay active! Test email sent to ${account.email}.`
     } else {
       // SMTP
       const transport = nodemailer.createTransport({

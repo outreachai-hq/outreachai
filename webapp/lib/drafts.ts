@@ -102,7 +102,8 @@ export async function internalApproveAndSend(opts: ApproveOptions): Promise<{ se
     const hasConfiguredTransport =
       Boolean(account?.smtpHost && account?.smtpUser) ||
       account?.provider === 'ses' ||
-      account?.provider === 'sendgrid'
+      account?.provider === 'sendgrid' ||
+      account?.provider === 'resend'
     if (!account || !hasConfiguredTransport) {
       throw new ApproveSendError(400, 'No SMTP sender configured for this user')
     }

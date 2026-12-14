@@ -656,6 +656,7 @@ async function pickAgentSender(agent: { userId: string; emailAccountId: string |
   if (
     account.provider !== 'ses' &&
     account.provider !== 'sendgrid' &&
+    account.provider !== 'resend' &&
     (!account.smtpHost || !account.smtpUser)
   ) {
     return { account: null, reason: 'Sender SMTP/provider credentials incomplete' }

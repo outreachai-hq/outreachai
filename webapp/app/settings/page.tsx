@@ -1552,6 +1552,8 @@ export default function SettingsPage() {
                             ? <>{acc.email} · AWS SES · {(acc as any).awsRegion}</>
                             : acc.provider === 'sendgrid'
                             ? <>{acc.email} · SendGrid</>
+                            : acc.provider === 'resend'
+                            ? <>{acc.email} · <span className="text-emerald-600 dark:text-emerald-400">Verified Link · Reply-To Active</span></>
                             : <>{acc.email} · {acc.smtpHost}:{acc.smtpPort}</>
                           }
                           {acc.dailyLimit !== undefined && <> · {acc.dailyLimit}/day</>}

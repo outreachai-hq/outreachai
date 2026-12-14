@@ -63,7 +63,9 @@ export async function POST(
     return NextResponse.json({ error: 'SES credentials not configured' }, { status: 400 })
   } else if (account.provider === 'sendgrid' && !account.sendgridApiKey) {
     return NextResponse.json({ error: 'SendGrid API key not configured' }, { status: 400 })
-  } else if (!['ses', 'sendgrid'].includes(account.provider) && (!account.smtpHost || !account.smtpUser || !account.smtpPass)) {
+  } else if (account.provider === 'resend' && !process.env.RESEND_API_KEY) {
+    return NextResponse.json({ error: 'Verified relay service not configured' }, { status: 400 })
+  } else if (!['ses', 'sendgrid', 'resend'].includes(account.provider) && (!account.smtpHost || !account.smtpUser || !account.smtpPass)) {
     return NextResponse.json({ error: 'SMTP not configured' }, { status: 400 })
   }
 

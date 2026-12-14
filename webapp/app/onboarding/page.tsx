@@ -469,7 +469,7 @@ function Step2Connect({
           }`}
         >
           <Mail className="w-4 h-4" />
-          <span>Email (SMTP)</span>
+          <span>Connect Email</span>
           {emailConnected && <CheckCircle2 className="w-4 h-4 text-emerald-500" />}
         </button>
         <button
