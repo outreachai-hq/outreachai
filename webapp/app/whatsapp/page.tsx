@@ -568,6 +568,36 @@ export default function WhatsAppHubPage() {
       }
 
       const payload = json.data
+      const upsertOptimisticChat = (cid: string, msgText: string) => {
+        if (!cid) return
+        const nowIso = new Date().toISOString()
+        setChats((prev) => {
+          if (prev.some((c) => c.chat_id === cid)) {
+            return prev.map((c) =>
+              c.chat_id === cid
+                ? { ...c, last_message: msgText || c.last_message, last_message_at: nowIso }
+                : c,
+            )
+          }
+          const nextEntry: WaChatSummary = {
+            id: cid,
+            chat_id: cid,
+            org_phone: 'default',
+            chat_name: cid.replace(/@.+$/, ''),
+            chat_type: 'user',
+            status: 'open',
+            is_archived: false,
+            assigned_to: null,
+            unread_count: 0,
+            flag_count: 0,
+            labels: [],
+            last_message: msgText || null,
+            last_message_at: nowIso,
+          }
+          return [nextEntry, ...prev]
+        })
+      }
+
       if (payload.ok) {
         setWaMeFallbackBanner(null)
         toast({
@@ -575,8 +605,10 @@ export default function WhatsAppHubPage() {
           description: `Delivered via ${payload.mode === 'baileys_embedded' ? 'connected QR session' : 'WhatsApp gateway'}.`,
           variant: 'success',
         })
+        const sentText = composeText
         setComposeText('')
         setChatMedia(null)
+        upsertOptimisticChat(payload.chatId, sentText)
         setSelectedChatId(payload.chatId)
         await loadHub()
         await loadChatMessages(payload.chatId)
@@ -611,8 +643,10 @@ export default function WhatsAppHubPage() {
             : 'No live QR phone socket active — opened pre-filled in WhatsApp Web/App and recorded in chat history.',
           variant: 'success',
         })
+        const sentText = composeText
         setComposeText('')
         setChatMedia(null)
+        upsertOptimisticChat(payload.chatId, sentText)
         setSelectedChatId(payload.chatId)
         await loadHub()
         await loadChatMessages(payload.chatId)
@@ -638,13 +672,33 @@ export default function WhatsAppHubPage() {
     ++loadHubSeqRef.current
     const matchedLabel = labels.find((l) => l.id === labelId)
     if (matchedLabel) {
-      setChats((prev) =>
-        prev.map((c) =>
+      setChats((prev) => {
+        if (!prev.some((c) => c.chat_id === chatId)) {
+          return [
+            {
+              id: chatId,
+              chat_id: chatId,
+              org_phone: 'default',
+              chat_name: chatId.replace(/@.+$/, ''),
+              chat_type: 'user',
+              status: 'open',
+              is_archived: false,
+              assigned_to: null,
+              unread_count: 0,
+              flag_count: 0,
+              labels: [matchedLabel],
+              last_message: null,
+              last_message_at: new Date().toISOString(),
+            },
+            ...prev,
+          ]
+        }
+        return prev.map((c) =>
           c.chat_id === chatId && !(c.labels ?? []).some((l) => l.id === labelId)
             ? { ...c, labels: [...(c.labels ?? []), matchedLabel] }
             : c,
-        ),
-      )
+        )
+      })
     }
     const res = await fetch(`/api/v2/wa/api/chats/${encodeURIComponent(chatId)}/labels`, {
       method: 'POST',
