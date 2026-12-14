@@ -3,7 +3,7 @@
 // 2. Relays 1-Click LinkedIn Autopilot start/stop commands directly to background.js.
 
 (() => {
-  const EXT_VERSION = '1.8'
+  const EXT_VERSION = '1.9'
 
   function isRuntimeValid() {
     try {

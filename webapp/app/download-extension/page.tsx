@@ -15,7 +15,7 @@ const SIMPLE_STEPS = [
   'Open LinkedIn Finder in OutReachAI and click "⚡ 1-Click Auto-Send DMs" — that’s it!',
 ]
 
-const EXTENSION_VERSION = '1.8'
+const EXTENSION_VERSION = '1.9'
 const EXTENSION_ZIP_URL = `/outreachai-extension-v${EXTENSION_VERSION}.zip`
 
 const extensionJsonLd = {
