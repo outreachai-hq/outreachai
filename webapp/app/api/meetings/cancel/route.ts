@@ -73,7 +73,13 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const token = req.nextUrl.searchParams.get('token')
+  let token = req.nextUrl.searchParams.get('token')
+  if (!token) {
+    const body = await req.json().catch(() => null)
+    if (body && typeof body.token === 'string' && body.token.trim()) {
+      token = body.token.trim()
+    }
+  }
   if (!token) {
     return new NextResponse(htmlPage('Missing token', 'No cancellation token was provided.', false), {
       status: 400,
