@@ -16,6 +16,7 @@ import { useToast } from '@/components/ToastProvider'
 import { useConfirm } from '@/components/ConfirmDialogProvider'
 import { BillingCreditsSection } from '@/components/BillingCreditsSection'
 import { DeleteAccountSection } from '@/components/DeleteAccountSection'
+import { useLiveWaPairing } from '@/lib/whatsapp/useLiveWaPairing'
 
 interface LinkedInAccount {
   id: string
@@ -48,23 +49,6 @@ interface EmailAccount {
 }
 
 const AVATAR_COLORS = ['#ef4444','#3b82f6','#8b5cf6','#10b981','#f59e0b','#ec4899','#6366f1','#f97316']
-
-const WA_QR_TTL = 20
-function WaQrCountdown({ onExpired }: { onExpired: () => void }) {
-  const [seconds, setSeconds] = useState(WA_QR_TTL)
-  useEffect(() => {
-    setSeconds(WA_QR_TTL)
-    const t = setInterval(() => setSeconds(s => Math.max(0, s - 1)), 1000)
-    return () => clearInterval(t)
-  }, [])
-  useEffect(() => { if (seconds === 0) onExpired() }, [seconds, onExpired])
-  if (seconds === 0) return null
-  return (
-    <p className="text-xs text-gray-400">
-      Expires in <span className={`font-medium tabular-nums ${seconds <= 5 ? 'text-red-500' : ''}`}>{seconds}s</span>
-    </p>
-  )
-}
 
 export default function SettingsPage() {
   const { data: session } = useSession()
@@ -805,53 +789,44 @@ export default function SettingsPage() {
     }
   }
 
-  async function showWaQr(phone: WaPhone) {
-    const phoneKey = phone.org_phone ?? phone.phone_id
-    setWaQrPhone(phone); setWaQrOpen(true); setWaQrLoading(true); setWaQrDataUrl(null); setWaQrExpired(false); setWaQrError(null)
-    try {
-      const res = await fetch(`/api/settings/whatsapp/phone/qr?phone=${encodeURIComponent(phoneKey)}`)
-      const d = await res.json().catch(() => ({}))
-      if (res.ok && d.dataUrl) {
-        setWaQrDataUrl(d.dataUrl)
-      } else {
-        setWaQrError(
-          d.error ||
-            'Live QR & 8-Digit Pairing require the 24/7 Baileys Worker (npm run worker:whatsapp) to hold a persistent WebSocket.',
-        )
+  const liveWa = useLiveWaPairing({
+    onConnected: ({ orgPhone }) => {
+      if (orgPhone) {
+        setWaSaved(prev => ({ ...prev, waPhone: orgPhone }))
       }
-    } catch {
-      setWaQrError('Network error while requesting QR code.')
-    } finally {
-      setWaQrLoading(false)
-    }
+      toast({
+        title: 'WhatsApp Connected!',
+        description: orgPhone ? `+${orgPhone} is now linked & ready.` : 'WhatsApp session connected.',
+        variant: 'success',
+      })
+      loadWaPhones()
+      setWaPairConnected(true)
+      setTimeout(() => {
+        setWaQrOpen(false)
+        setWaQrDataUrl(null)
+        setWaPairOpen(false)
+        setWaPairCode(null)
+        setWaPairConnected(false)
+      }, 1200)
+    },
+  })
+
+  function showWaQr(phone: WaPhone) {
+    setWaQrPhone(phone)
+    setWaQrOpen(true)
+    setWaQrLoading(false)
+    setWaQrDataUrl(null)
+    setWaQrExpired(false)
+    setWaQrError(null)
+    liveWa.startQrStream(phone.phone_id)
   }
 
-  async function requestWaPairCode() {
+  function requestWaPairCode() {
     if (!waPairPhone || !waPairNumber.trim()) return
-    const phoneKey = waPairPhone.org_phone ?? waPairPhone.phone_id
-    setWaPairLoading(true); setWaPairCode(null); setWaPairError(null)
-    try {
-      const res = await fetch('/api/settings/whatsapp/phone/pairing', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: phoneKey, phoneNumber: waPairNumber.trim() }),
-      })
-      const d = await res.json().catch(() => ({}))
-      if (res.ok && d.code) {
-        setWaPairCode(d.code)
-      } else {
-        const msg =
-          d.error ||
-          '8-Digit Pairing requires the 24/7 Baileys Worker (npm run worker:whatsapp) to hold a persistent WebSocket. Without a worker, OutreachAI automatically uses Serverless wa.me Instant Send.'
-        setWaPairError(msg)
-        toast({ title: 'Pairing code unavailable', description: msg, variant: 'error' })
-      }
-    } catch {
-      const msg = 'Network error requesting pairing code. Please try again.'
-      setWaPairError(msg)
-      toast({ title: 'Pairing code unavailable', description: msg, variant: 'error' })
-    } finally {
-      setWaPairLoading(false)
-    }
+    setWaPairLoading(false)
+    setWaPairCode(null)
+    setWaPairError(null)
+    liveWa.startPairingStream(waPairPhone.phone_id, waPairNumber.trim())
   }
 
   async function deleteWaPhone(phone: WaPhone) {
@@ -939,6 +914,7 @@ export default function SettingsPage() {
 
   const hasEmailConnected = emailAccounts.length > 0
   const hasLinkedInConnected = Boolean(linkedInStatus?.connected) || linkedInProfiles.length > 0 || extensionSynced
+  const hasWhatsAppConnected = Boolean(waSaved.waPhone) || waPhones.some(p => p.wa_state === 'CONNECTED')
   const hasAiProvider = Object.values(aiConfigured).some(Boolean)
 
   function jumpToSection(id: string) {
@@ -1135,6 +1111,7 @@ export default function SettingsPage() {
                     const isConnectedDot =
                       (item.id === 'email-accounts' && hasEmailConnected) ||
                       (item.id === 'linkedin' && hasLinkedInConnected) ||
+                      (item.id === 'whatsapp' && hasWhatsAppConnected) ||
                       (item.id === 'ai-providers' && hasAiProvider)
                     return (
                       <button
@@ -2185,35 +2162,63 @@ export default function SettingsPage() {
 
         {/* QR code modal */}
         {waQrOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => { setWaQrOpen(false); setWaQrDataUrl(null); setWaQrError(null) }}>
-            <div className="bg-white dark:bg-gray-900 rounded-2xl p-6 w-[calc(100vw-2rem)] max-w-xs text-center shadow-xl" onClick={e => e.stopPropagation()}>
-              <h3 className="text-sm font-bold text-gray-900 dark:text-white mb-4">Scan to connect</h3>
-              {waQrLoading ? (
-                <div className="w-52 h-52 sm:w-60 sm:h-60 max-w-full mx-auto flex items-center justify-center bg-gray-100 dark:bg-gray-800 rounded-xl">
-                  <Loader2 className="w-8 h-8 animate-spin text-gray-400" />
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => { liveWa.stopStream(); setWaQrOpen(false); setWaQrDataUrl(null); setWaQrError(null) }}>
+            <div className="bg-white dark:bg-gray-900 rounded-2xl p-6 w-[calc(100vw-2rem)] max-w-sm text-center shadow-xl" onClick={e => e.stopPropagation()}>
+              <h3 className="text-sm font-bold text-gray-900 dark:text-white mb-4">Scan QR to Connect WhatsApp</h3>
+              {liveWa.stage === 'connected' ? (
+                <div className="w-56 h-56 mx-auto flex flex-col items-center justify-center gap-2 bg-emerald-50 dark:bg-emerald-950/40 rounded-xl border border-emerald-200 dark:border-emerald-800">
+                  <span className="text-4xl">✅</span>
+                  <p className="text-sm font-bold text-emerald-700 dark:text-emerald-300">WhatsApp Connected!</p>
                 </div>
-              ) : waQrDataUrl && !waQrExpired ? (
-                <div className="flex flex-col items-center gap-2">
-                  <img src={waQrDataUrl} alt="QR Code" className="w-52 h-52 sm:w-60 sm:h-60 max-w-full rounded-xl" />
-                  <WaQrCountdown key={waQrDataUrl} onExpired={() => setWaQrExpired(true)} />
+              ) : liveWa.stage === 'completing_handshake' ? (
+                <div className="w-56 h-56 mx-auto flex flex-col items-center justify-center gap-2.5 p-4 bg-emerald-50 dark:bg-emerald-950/40 rounded-xl border border-emerald-200 dark:border-emerald-800">
+                  <Loader2 className="w-8 h-8 animate-spin text-emerald-600" />
+                  <p className="text-xs font-bold text-emerald-900 dark:text-emerald-200">
+                    QR Scanned! Completing encrypted handshake…
+                  </p>
+                  <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
+                    Keep this window open for ~2 seconds.
+                  </p>
+                </div>
+              ) : (liveWa.qrDataUrl || waQrDataUrl) && !waQrExpired ? (
+                <div className="flex flex-col items-center gap-2.5">
+                  <div className="bg-white p-2.5 rounded-xl border border-gray-200 shadow-xs">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={liveWa.qrDataUrl || waQrDataUrl || ''}
+                      alt="WhatsApp QR Code"
+                      className="w-56 h-56 max-w-full rounded-lg block"
+                    />
+                  </div>
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                    Live Socket Active · Auto-refreshes in {liveWa.expiresIn}s
+                  </div>
+                </div>
+              ) : waQrLoading || liveWa.stage === 'initializing' ? (
+                <div className="w-56 h-56 max-w-full mx-auto flex flex-col items-center justify-center gap-2.5 bg-gray-100 dark:bg-gray-800 rounded-xl p-4">
+                  <Loader2 className="w-8 h-8 animate-spin text-[#25D366]" />
+                  <p className="text-xs text-gray-600 dark:text-gray-300">
+                    {liveWa.statusMessage || 'Generating live encrypted WhatsApp QR…'}
+                  </p>
                 </div>
               ) : (
-                <div className="w-52 min-h-52 sm:w-60 max-w-full mx-auto flex flex-col items-center justify-center gap-3 bg-gray-100 dark:bg-gray-800 rounded-xl p-3">
+                <div className="w-56 min-h-56 max-w-full mx-auto flex flex-col items-center justify-center gap-3 bg-gray-100 dark:bg-gray-800 rounded-xl p-4">
                   <p className="text-xs text-gray-600 dark:text-gray-300 leading-relaxed">
-                    {waQrExpired ? 'QR code expired' : waQrError || 'QR not available'}
+                    {waQrError || liveWa.statusMessage || 'QR ready to refresh'}
                   </p>
                   <button onClick={() => waQrPhone && showWaQr(waQrPhone)}
                     className="text-xs px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 hover:bg-white dark:hover:bg-gray-700 cursor-pointer">
-                    Refresh QR
+                    Refresh Live QR
                   </button>
                 </div>
               )}
               <div className="mt-4 space-y-1 text-xs text-gray-500 dark:text-gray-400">
                 <p className="font-medium text-gray-700 dark:text-gray-300">Open WhatsApp on your phone:</p>
-                <p>Android: ⋯ → Linked Devices → Link a Device</p>
+                <p>Android: ⋮ → Linked Devices → Link a Device</p>
                 <p>iPhone: Settings → Linked Devices → Link a Device</p>
               </div>
-              <button onClick={() => { setWaQrOpen(false); setWaQrDataUrl(null); setWaQrError(null) }}
+              <button onClick={() => { liveWa.stopStream(); setWaQrOpen(false); setWaQrDataUrl(null); setWaQrError(null) }}
                 className="mt-4 text-xs text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 cursor-pointer">Close</button>
             </div>
           </div>
@@ -2221,56 +2226,55 @@ export default function SettingsPage() {
 
         {/* Pairing code modal */}
         {waPairOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => { setWaPairOpen(false); setWaPairCode(null); setWaPairConnected(false); setWaPairError(null) }}>
-            <div className="bg-white dark:bg-gray-900 rounded-2xl p-6 w-[calc(100vw-2rem)] max-w-xs shadow-xl" onClick={e => e.stopPropagation()}>
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => { liveWa.stopStream(); setWaPairOpen(false); setWaPairCode(null); setWaPairConnected(false); setWaPairError(null) }}>
+            <div className="bg-white dark:bg-gray-900 rounded-2xl p-6 w-[calc(100vw-2rem)] max-w-sm shadow-xl" onClick={e => e.stopPropagation()}>
               <h3 className="text-sm font-bold text-gray-900 dark:text-white mb-4 text-center">Link with phone number</h3>
-              {waWorkerOnline === false && (
-                <div className="mb-3 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 p-2.5 text-[11px] text-amber-900 dark:text-amber-200 leading-snug">
-                  Note: Live QR &amp; 8-Digit Pairing require the 24/7 Baileys Worker (<code className="font-mono">npm run worker:whatsapp</code>) to hold a persistent WebSocket. Without a worker, OutreachAI automatically uses Serverless <code className="font-mono">wa.me</code> Instant Send.
-                </div>
-              )}
-              {waPairConnected ? (
+              {waPairConnected || liveWa.stage === 'connected' ? (
                 <div className="flex flex-col items-center gap-3 py-6">
                   <span className="text-4xl">✅</span>
                   <p className="text-sm font-medium text-green-600">Phone connected!</p>
                 </div>
-              ) : !waPairCode ? (
+              ) : liveWa.stage === 'completing_handshake' ? (
+                <div className="flex flex-col items-center gap-3 py-6 text-center">
+                  <Loader2 className="w-7 h-7 animate-spin text-emerald-600" />
+                  <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">
+                    Code accepted! Completing encrypted WhatsApp link…
+                  </p>
+                </div>
+              ) : !(liveWa.pairingCode || waPairCode) ? (
                 <div className="space-y-3">
-                  <p className="text-xs text-gray-500 dark:text-gray-400">Enter your WhatsApp number (with country code) to get a pairing code.</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">Enter your WhatsApp number (with country code) to get an 8-character pairing code.</p>
                   <input type="tel" placeholder="+91 98765 43210" value={waPairNumber}
                     onChange={e => setWaPairNumber(e.target.value)}
                     className="w-full px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#25D366]"
                   />
-                  {waPairError && (
+                  {(waPairError || (liveWa.stage === 'error' && liveWa.statusMessage)) && (
                     <div role="alert" className="rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 px-3 py-2 text-xs text-red-700 dark:text-red-300 leading-snug">
-                      {waPairError}
+                      {waPairError || liveWa.statusMessage}
                     </div>
                   )}
-                  <button onClick={requestWaPairCode} disabled={waPairLoading || !waPairNumber.trim()}
+                  <button onClick={requestWaPairCode} disabled={waPairLoading || liveWa.stage === 'initializing' || !waPairNumber.trim()}
                     className="w-full py-2 text-sm font-semibold text-white rounded-lg disabled:opacity-50 cursor-pointer"
                     style={{ backgroundColor: '#25D366' }}>
-                    {waPairLoading ? <Loader2 className="w-4 h-4 animate-spin mx-auto" /> : 'Get Pairing Code'}
+                    {waPairLoading || liveWa.stage === 'initializing' ? <Loader2 className="w-4 h-4 animate-spin mx-auto" /> : 'Get Pairing Code'}
                   </button>
                 </div>
               ) : (
                 <div className="space-y-3 text-center">
                   <p className="text-xs text-gray-500 dark:text-gray-400">Enter this code in WhatsApp → Settings → Linked Devices → Link with phone number instead</p>
                   <div className="bg-gray-100 dark:bg-gray-800 rounded-xl py-5">
-                    <p className="text-2xl font-bold tracking-[0.3em] font-mono text-gray-900 dark:text-white">{waPairCode}</p>
+                    <p className="text-2xl font-bold tracking-[0.25em] font-mono text-gray-900 dark:text-white">{liveWa.pairingCode || waPairCode}</p>
                   </div>
-                  <p className="text-xs text-gray-400">Expires in ~2 minutes</p>
-                  {waPairError && (
-                    <div role="alert" className="rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 px-3 py-2 text-xs text-red-700 dark:text-red-300 text-left">
-                      {waPairError}
-                    </div>
-                  )}
-                  <button onClick={requestWaPairCode} disabled={waPairLoading}
+                  <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium">
+                    🟢 Live Socket Active — Keep this modal open while typing the code
+                  </p>
+                  <button onClick={requestWaPairCode} disabled={waPairLoading || liveWa.stage === 'initializing'}
                     className="w-full py-1.5 text-xs rounded-lg border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer">
-                    {waPairLoading ? 'Loading…' : 'Get New Code'}
+                    {waPairLoading || liveWa.stage === 'initializing' ? 'Loading…' : 'Get New Code'}
                   </button>
                 </div>
               )}
-              <button onClick={() => { setWaPairOpen(false); setWaPairCode(null); setWaPairConnected(false); setWaPairError(null) }}
+              <button onClick={() => { liveWa.stopStream(); setWaPairOpen(false); setWaPairCode(null); setWaPairConnected(false); setWaPairError(null) }}
                 className="mt-4 w-full text-xs text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 text-center cursor-pointer">Close</button>
             </div>
           </div>

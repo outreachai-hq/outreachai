@@ -6,10 +6,17 @@ import {
   buildWaMeUrl,
   normalizeWhatsAppDigits,
 } from '@/lib/whatsapp/sendHelper'
+import {
+  hasPairedPostgresCreds,
+  loadPostgresAuthState,
+  renderQrDataUrl,
+  smEvents,
+} from '@/lib/whatsapp'
 import { applyContactEscrowToLead, maskPhone } from '@/lib/booked/contactEscrow'
 import { GET as getWaRoute, POST as postWaRoute } from '@/app/api/v2/wa/[[...slug]]/route'
 import { POST as postWaPersistence } from '@/app/api/wa-persistence/[[...slug]]/route'
 import { GET as getWaSettings } from '@/app/api/settings/whatsapp/route'
+import { GET as getWaQrStream } from '@/app/api/settings/whatsapp/phone/qr-stream/route'
 import { GET as getWaCronTick } from '@/app/api/cron/whatsapp-tick/route'
 import { GET as getMcpInfo } from '@/app/api/mcp/route'
 import { handleInboundWhatsAppMessage } from '@/lib/booked/whatsappReplyHandler'
@@ -233,7 +240,13 @@ describe('WhatsApp Baileys Engine, /api/v2/wa Gateway & Booked WhatsApp Outreach
     expect(persistChatJson.success).toBe(true)
     expect(persistChatJson.data.chatName).toBe('Elena Rostova')
 
-    const cronRes = await getWaCronTick(new NextRequest('http://localhost:3000/api/cron/whatsapp-tick'))
+    const cronHeaders: Record<string, string> = {}
+    if (process.env.CRON_SECRET?.trim()) {
+      cronHeaders.authorization = `Bearer ${process.env.CRON_SECRET.trim()}`
+    }
+    const cronRes = await getWaCronTick(
+      new NextRequest('http://localhost:3000/api/cron/whatsapp-tick', { headers: cronHeaders }),
+    )
     expect(cronRes.status).toBe(200)
     const cronJson = await cronRes.json()
     expect(cronJson.ok).toBe(true)
@@ -261,5 +274,130 @@ describe('WhatsApp Baileys Engine, /api/v2/wa Gateway & Booked WhatsApp Outreach
     expect(stopRes.handledKind).toBe('opt_out')
     expect(prisma.lead.updateMany).toHaveBeenCalled()
     expect(prisma.wa_broadcast_recipient.updateMany).toHaveBeenCalled()
+  })
+
+  it('batches 812 Signal pre-keys via createMany, sanitizes half-paired creds.me, and validates paired state', async () => {
+    vi.mocked(prisma.wa_auth_state.findUnique).mockResolvedValueOnce({
+      phoneId: 'phone_half_paired',
+      keyName: 'creds',
+      payload: JSON.stringify({
+        me: { id: '919876543210@s.whatsapp.net', name: '~' },
+        pairingCode: 'ABCD1234',
+        noiseKey: { public: 'a', private: 'b' },
+      }),
+    } as never)
+
+    const authHalf = await loadPostgresAuthState('phone_half_paired')
+    expect(authHalf.state.creds.me).toBeUndefined()
+    expect(authHalf.state.creds.pairingCode).toBeUndefined()
+
+    const preKeys: Record<string, { public: Uint8Array; private: Uint8Array }> = {}
+    for (let i = 1; i <= 812; i++) {
+      preKeys[String(i)] = {
+        public: new Uint8Array([i & 0xff]),
+        private: new Uint8Array([(i + 1) & 0xff]),
+      }
+    }
+    vi.mocked(prisma.wa_auth_state.upsert).mockClear()
+    vi.mocked(prisma.wa_auth_state.createMany).mockClear()
+    await authHalf.state.keys.set({ 'pre-key': preKeys } as never)
+    await authHalf.flushPendingSaves()
+
+    expect(prisma.wa_auth_state.createMany).toHaveBeenCalledTimes(3)
+    expect(prisma.wa_auth_state.upsert).not.toHaveBeenCalled()
+
+    vi.mocked(prisma.wa_auth_state.findUnique).mockResolvedValueOnce({
+      payload: JSON.stringify({ me: { id: '919876543210@s.whatsapp.net' } }),
+    } as never)
+    expect(await hasPairedPostgresCreds('phone_unpaired')).toBe(false)
+
+    vi.mocked(prisma.wa_auth_state.findUnique).mockResolvedValueOnce({
+      payload: JSON.stringify({
+        me: { id: '919876543210@s.whatsapp.net' },
+        account: { details: 'signed' },
+      }),
+    } as never)
+    expect(await hasPairedPostgresCreds('phone_paired')).toBe(true)
+
+    const qrUrl = await renderQrDataUrl(
+      'https://wa.me/settings/linked_devices#2@testRef,noiseKey,identKey,advKey,1',
+    )
+    expect(qrUrl).toMatch(/^data:image\/png;base64,/)
+  })
+
+  it('streams live WhatsApp QR & handshake events over SSE in GET /api/settings/whatsapp/phone/qr-stream', async () => {
+    vi.mocked(prisma.wa_org.findUnique).mockResolvedValue({
+      id: 'wa_org_sse',
+      userId: 'user_test_123',
+      name: 'SSE Org',
+      apiKey: 'wa_sse_key',
+      active: true,
+    } as never)
+
+    vi.mocked(prisma.wa_phone.findFirst).mockResolvedValueOnce({
+      phoneId: 'phone_ready_1',
+      orgId: 'wa_org_sse',
+      orgPhone: '919876543210',
+      displayName: 'Shaurya',
+      isReady: true,
+      waState: 'CONNECTED',
+    } as never)
+
+    const readyRes = await getWaQrStream(
+      new NextRequest('http://localhost/api/settings/whatsapp/phone/qr-stream?phone=phone_ready_1'),
+    )
+    expect(readyRes.status).toBe(200)
+    expect(readyRes.headers.get('content-type')).toContain('text/event-stream')
+    const readyBody = await readyRes.text()
+    expect(readyBody).toContain('event: connected')
+    expect(readyBody).toContain('919876543210')
+
+    vi.mocked(prisma.wa_phone.findFirst).mockResolvedValueOnce({
+      phoneId: 'phone_live_qr_1',
+      orgId: 'wa_org_sse',
+      orgPhone: null,
+      displayName: null,
+      isReady: false,
+      waState: 'WAITING_FOR_QR',
+    } as never)
+    vi.mocked(prisma.wa_worker_node.findFirst).mockResolvedValueOnce({
+      workerId: 'worker_1',
+      hostname: 'node-1',
+      pid: 1,
+      version: '1.0',
+      status: 'online',
+      connectedPhones: 0,
+      processedCommands: 1,
+      startedAt: new Date(),
+      lastHeartbeatAt: new Date(),
+      leaseExpiresAt: new Date(Date.now() + 30_000),
+    } as never)
+    vi.mocked(prisma.wa_worker_command.create).mockResolvedValueOnce({ id: 'cmd_qr_1' } as never)
+    vi.mocked(prisma.wa_worker_command.findUnique).mockResolvedValueOnce({
+      id: 'cmd_qr_1',
+      status: 'completed',
+      result: { ok: true },
+      error: null,
+    } as never)
+    vi.mocked(prisma.wa_phone.findUnique).mockResolvedValueOnce({
+      phoneId: 'phone_live_qr_1',
+      orgId: 'wa_org_sse',
+      orgPhone: '919988776655',
+      displayName: 'Demo User',
+      isReady: true,
+      qrCode: null,
+    } as never)
+
+    const liveRes = await getWaQrStream(
+      new NextRequest(
+        'http://localhost/api/settings/whatsapp/phone/qr-stream?phone=phone_live_qr_1',
+      ),
+    )
+    expect(liveRes.status).toBe(200)
+    const liveBody = await liveRes.text()
+    expect(liveBody).toContain('event: status')
+    expect(liveBody).toContain('event: connected')
+    expect(liveBody).toContain('919988776655')
+    expect(smEvents.listenerCount('org.phone.qr')).toBe(0)
   })
 })

@@ -40,6 +40,7 @@ import { useConfirm } from '@/components/ConfirmDialogProvider'
 import { useSnippetPicker } from '@/components/SnippetPicker'
 import { useToast } from '@/components/ToastProvider'
 import WhatsAppMediaBar, { type WaAttachedMedia } from '@/components/WhatsAppMediaBar'
+import { useLiveWaPairing } from '@/lib/whatsapp/useLiveWaPairing'
 
 interface WaPhone {
   phone_id: string
@@ -765,6 +766,29 @@ export default function WhatsAppHubPage() {
     }
   }
 
+  const livePair = useLiveWaPairing({
+    onQr: (phoneId, dataUrl) => {
+      setQrByPhone((prev) => ({ ...prev, [phoneId]: dataUrl }))
+    },
+    onPairingCode: (code) => {
+      setPairingCode(code)
+      setPairingError(null)
+    },
+    onConnected: ({ orgPhone }) => {
+      toast({
+        title: 'WhatsApp Device Connected!',
+        description: orgPhone
+          ? `+${orgPhone} is linked & ready for automatic outreach.`
+          : 'WhatsApp multi-device session is now connected.',
+        variant: 'success',
+      })
+      setPairingPhoneId(null)
+      setPairingCode(null)
+      setPairingError(null)
+      void loadHub()
+    },
+  })
+
   async function handleAddPhone() {
     setBusy('add_phone')
     try {
@@ -788,34 +812,21 @@ export default function WhatsAppHubPage() {
       setNewPhoneLabel('')
       toast({
         title: 'WhatsApp Session Created',
-        description: 'Click Show QR or Pairing Code to link your WhatsApp device.',
+        description: 'Live QR code active — scan from WhatsApp → Linked Devices → Link a Device.',
         variant: 'success',
       })
       await loadHub()
+      if (created?.phone_id && !created.is_ready) {
+        livePair.startQrStream(created.phone_id)
+      }
     } finally {
       setBusy(null)
     }
   }
 
   async function handleFetchQr(phoneId: string) {
-    setBusy(`qr_${phoneId}`)
-    try {
-      const res = await fetch(`/api/settings/whatsapp/phone/qr?phone=${encodeURIComponent(phoneId)}`)
-      const json = await res.json().catch(() => ({}))
-      if (!res.ok || !json.dataUrl) {
-        toast({
-          title: 'QR not ready yet',
-          description:
-            json.error ||
-            'Live QR & 8-Digit Pairing require the 24/7 Baileys Worker (npm run worker:whatsapp). Without a worker, Serverless wa.me Instant Send works automatically!',
-          variant: 'error',
-        })
-        return
-      }
-      setQrByPhone((prev) => ({ ...prev, [phoneId]: json.dataUrl }))
-    } finally {
-      setBusy(null)
-    }
+    setPairingPhoneId((prev) => (prev === phoneId ? null : prev))
+    livePair.startQrStream(phoneId)
   }
 
   async function handleRequestPairing(phoneId: string) {
@@ -823,36 +834,24 @@ export default function WhatsAppHubPage() {
       setPairingError('Enter your WhatsApp phone number including country code (e.g. 919876543210).')
       return
     }
-    setBusy(`pair_${phoneId}`)
     setPairingError(null)
-    try {
-      const res = await fetch('/api/settings/whatsapp/phone/pairing', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: phoneId, phoneNumber: pairingNumber.trim() }),
-      })
-      const json = await res.json().catch(() => ({}))
-      if (!res.ok || !json.code) {
-        const msg =
-          json.error ||
-          '8-Digit Pairing requires the 24/7 Baileys Worker (npm run worker:whatsapp) to hold a persistent WebSocket. Without a worker, OutreachAI automatically uses Serverless wa.me Instant Send.'
-        setPairingError(msg)
-        toast({
-          title: 'Pairing code unavailable',
-          description: msg,
-          variant: 'error',
-        })
-        return
-      }
-      setPairingCode(json.code)
-    } finally {
-      setBusy(null)
-    }
+    setPairingCode(null)
+    livePair.startPairingStream(phoneId, pairingNumber.trim())
   }
 
   async function handlePhoneAction(action: 'restart' | 'reset' | 'delete', phoneId: string) {
     setBusy(`${action}_${phoneId}`)
     try {
+      if (livePair.activePhoneId === phoneId) {
+        livePair.stopStream()
+      }
+      if (action === 'delete') {
+        setQrByPhone((prev) => {
+          const next = { ...prev }
+          delete next[phoneId]
+          return next
+        })
+      }
       const res = await fetch('/api/settings/whatsapp/phone', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -863,6 +862,9 @@ export default function WhatsAppHubPage() {
         toast({ title: `Phone ${action} failed`, description: j.error || 'Try again.', variant: 'error' })
       }
       await loadHub()
+      if (res.ok && (action === 'restart' || action === 'reset')) {
+        livePair.startQrStream(phoneId)
+      }
     } finally {
       setBusy(null)
     }
@@ -1409,14 +1411,34 @@ export default function WhatsAppHubPage() {
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void loadHub()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {(analytics?.connected_phones ?? 0) === 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTab('phones')
+                  const unpaired = phones.find((p) => !p.is_ready)
+                  if (unpaired) {
+                    livePair.startQrStream(unpaired.phone_id)
+                  } else {
+                    void handleAddPhone()
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-[#25D366] hover:bg-[#1ebe5d] text-slate-950 shadow-xs transition cursor-pointer"
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                Scan QR to Link WhatsApp
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void loadHub()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+          </div>
         </div>
 
         {/* Collapsible 24/7 Unattended Worker Status & Setup Drawer */}
@@ -2325,7 +2347,7 @@ export default function WhatsAppHubPage() {
                   Multi-Device WhatsApp Sessions (Baileys + PostgreSQL Auth State)
                 </div>
                 <p className="text-xs text-gray-600 dark:text-gray-300">
-                  In Docker / persistent Node server deployments, scan a QR code or enter an 8-digit pairing code to send &amp; receive in the background. On stateless serverless (Vercel), 1-Click WhatsApp Web (<code className="font-mono">wa.me</code>) activates automatically!
+                  Scan a live QR code or enter an 8-character phone pairing code to link your WhatsApp directly (persisted in encrypted PostgreSQL auth state), or send anytime via 1-Click WhatsApp Web (<code className="font-mono">wa.me</code>).
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -2353,19 +2375,17 @@ export default function WhatsAppHubPage() {
               </div>
             </div>
 
-            {!workerStatus?.online && (
-              <div className="rounded-2xl border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
-                Note: Live QR &amp; 8-Digit Pairing require the 24/7 Baileys Worker (<code className="font-mono">npm run worker:whatsapp</code>) to hold a persistent WebSocket. Without a worker, OutreachAI automatically uses Serverless <code className="font-mono">wa.me</code> Instant Send.
-              </div>
-            )}
-
             {phones.length === 0 ? (
               <div className="rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-8 text-center text-xs text-gray-500 dark:text-gray-400">
                 No phone sessions added yet — enter an optional label and click <strong>Add WhatsApp Phone</strong> above to generate a QR code or pairing code.
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {phones.map((p) => (
+                {phones.map((p) => {
+                  const isLiveThisPhone = livePair.activePhoneId === p.phone_id
+                  const displayQr =
+                    (isLiveThisPhone && livePair.qrDataUrl) || qrByPhone[p.phone_id] || null
+                  return (
                   <div
                     key={p.phone_id}
                     className="rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-3"
@@ -2395,15 +2415,60 @@ export default function WhatsAppHubPage() {
                       </span>
                     </div>
 
-                    {qrByPhone[p.phone_id] && !p.is_ready && (
-                      <div className="flex flex-col items-center p-3 rounded-xl bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-800">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={qrByPhone[p.phone_id]}
-                          alt="WhatsApp QR Code"
-                          className="w-48 h-48 rounded-lg"
-                        />
-                        <span className="text-[11px] text-gray-500 dark:text-gray-400 mt-2">
+                    {isLiveThisPhone &&
+                      livePair.stage === 'completing_handshake' &&
+                      !p.is_ready && (
+                        <div className="flex flex-col items-center gap-2 p-5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-center">
+                          <Loader2 className="w-7 h-7 animate-spin text-emerald-600" />
+                          <div className="text-xs font-bold text-emerald-900 dark:text-emerald-200">
+                            QR Scanned! Completing encrypted WhatsApp handshake…
+                          </div>
+                          <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
+                            Keep this tab open for ~2 seconds while Signal keys sync.
+                          </p>
+                        </div>
+                      )}
+
+                    {isLiveThisPhone &&
+                      livePair.stage === 'initializing' &&
+                      !displayQr &&
+                      pairingPhoneId !== p.phone_id &&
+                      !p.is_ready && (
+                        <div className="flex flex-col items-center justify-center gap-2 p-6 rounded-xl bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-800">
+                          <Loader2 className="w-6 h-6 animate-spin text-[#25D366]" />
+                          <span className="text-xs text-gray-600 dark:text-gray-300">
+                            {livePair.statusMessage || 'Generating live WhatsApp QR code…'}
+                          </span>
+                        </div>
+                      )}
+
+                    {displayQr &&
+                      !p.is_ready &&
+                      !(isLiveThisPhone && livePair.stage === 'completing_handshake') && (
+                      <div className="flex flex-col items-center p-3.5 rounded-xl bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-800">
+                        <div className="bg-white p-2.5 rounded-xl border border-gray-200 shadow-xs">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={displayQr}
+                            alt="WhatsApp QR Code"
+                            className="w-56 h-56 rounded-lg block"
+                          />
+                        </div>
+                        {isLiveThisPhone && livePair.stage === 'qr_ready' ? (
+                          <div className="mt-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
+                            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                            Live Socket Active · Auto-refreshes in {livePair.expiresIn}s
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void handleFetchQr(p.phone_id)}
+                            className="mt-2 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                          >
+                            Click to activate live scan socket →
+                          </button>
+                        )}
+                        <span className="text-[11px] text-gray-500 dark:text-gray-400 mt-1.5 text-center">
                           Open WhatsApp → Linked Devices → Link a Device
                         </span>
                       </div>
@@ -2424,21 +2489,28 @@ export default function WhatsAppHubPage() {
                           />
                           <button
                             type="button"
-                            disabled={busy === `pair_${p.phone_id}`}
+                            disabled={isLiveThisPhone && livePair.stage === 'initializing'}
                             onClick={() => void handleRequestPairing(p.phone_id)}
-                            className="px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer shrink-0"
+                            className="px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer shrink-0 disabled:opacity-60"
                           >
-                            {busy === `pair_${p.phone_id}` ? 'Requesting…' : 'Get Code'}
+                            {isLiveThisPhone && livePair.stage === 'initializing'
+                              ? 'Requesting…'
+                              : 'Get Code'}
                           </button>
                         </div>
-                        {pairingError && (
+                        {(pairingError || (isLiveThisPhone && livePair.stage === 'error' && livePair.statusMessage)) && (
                           <div role="alert" className="rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 px-2.5 py-2 text-[11px] text-rose-700 dark:text-rose-300 leading-snug">
-                            {pairingError}
+                            {pairingError || livePair.statusMessage}
                           </div>
                         )}
                         {(pairingCode || p.pairing_code) && (
-                          <div className="text-center font-mono text-lg font-extrabold tracking-widest text-indigo-600 dark:text-indigo-400 py-1">
-                            {pairingCode || p.pairing_code}
+                          <div className="space-y-1 text-center py-1">
+                            <div className="font-mono text-lg font-extrabold tracking-widest text-indigo-600 dark:text-indigo-400">
+                              {pairingCode || p.pairing_code}
+                            </div>
+                            <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium">
+                              🟢 Live Socket Active — Enter code in WhatsApp → Linked Devices → Link with phone number
+                            </p>
                           </div>
                         )}
                       </div>
@@ -2486,7 +2558,8 @@ export default function WhatsAppHubPage() {
                       </button>
                     </div>
                   </div>
-                ))}
+                  )
+                })}
               </div>
             )}
           </div>

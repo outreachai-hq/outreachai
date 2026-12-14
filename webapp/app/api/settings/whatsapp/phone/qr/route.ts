@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
-import QRCode from 'qrcode'
 import { auth } from '@/lib/auth'
-import { ensureUserWaOrg, getActiveWorkerStatus, sessionService } from '@/lib/whatsapp'
+import { prisma } from '@/lib/prisma'
+import { ensureUserWaOrg, renderQrDataUrl, sessionService } from '@/lib/whatsapp'
+
+export const runtime = 'nodejs'
+export const dynamic = 'force-dynamic'
+export const maxDuration = 30
 
 export async function GET(req: NextRequest) {
   const session = await auth()
@@ -11,20 +15,36 @@ export async function GET(req: NextRequest) {
   if (!phone) return NextResponse.json({ error: 'phone required' }, { status: 400 })
 
   const org = await ensureUserWaOrg(session.user.id)
+
+  const dbRow = await prisma.wa_phone
+    .findFirst({
+      where: {
+        orgId: org.id,
+        OR: [{ phoneId: phone }, { orgPhone: phone }],
+      },
+      select: { phoneId: true, orgPhone: true, isReady: true },
+    })
+    .catch(() => null)
+
+  if (dbRow?.isReady) {
+    return NextResponse.json({
+      connected: true,
+      phoneId: dbRow.phoneId,
+      orgPhone: dbRow.orgPhone,
+    })
+  }
+
   const raw = await sessionService.getQrCodeAsync(phone, org.id)
   if (!raw) {
-    const workerStatus = await getActiveWorkerStatus().catch(() => ({ online: false }))
     return NextResponse.json(
-      {
-        error: workerStatus.online
-          ? 'QR code is still generating — wait 2 seconds and click Refresh QR (or Restart).'
-          : 'Live QR & 8-Digit Pairing require the 24/7 Baileys Worker (npm run worker:whatsapp) to hold a persistent WebSocket. Without a worker, OutreachAI automatically uses Serverless wa.me Instant Send.',
-        workerOnline: workerStatus.online,
-      },
+      { error: 'Generating encrypted WhatsApp QR code — wait 2 seconds and click Refresh QR.' },
       { status: 404 },
     )
   }
 
-  const dataUrl = await QRCode.toDataURL(raw, { width: 240, margin: 2 })
-  return NextResponse.json({ dataUrl })
+  const dataUrl = await renderQrDataUrl(raw)
+  if (!dataUrl) {
+    return NextResponse.json({ error: 'Could not render QR image' }, { status: 500 })
+  }
+  return NextResponse.json({ dataUrl, qr: raw, phoneId: dbRow?.phoneId ?? phone })
 }

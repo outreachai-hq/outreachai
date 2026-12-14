@@ -23,7 +23,9 @@ import {
 } from '@/lib/whatsapp'
 import type { BroadcastControlAction } from '@/lib/whatsapp/broadcastService'
 
+export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 
 const VAULT_CSP_HEADER =
   "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; sandbox"

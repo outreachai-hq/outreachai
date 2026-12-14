@@ -1,6 +1,8 @@
 import crypto from 'crypto'
 import { EventEmitter } from 'events'
 import makeWASocket, {
+  Browsers,
+  DEFAULT_CONNECTION_CONFIG,
   DisconnectReason,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
@@ -20,7 +22,11 @@ import {
   storeMediaAsset,
   transcribeInboundVoiceNote,
 } from './mediaVault'
-import { clearPostgresAuthState, loadPostgresAuthState } from './postgresAuthState'
+import {
+  clearPostgresAuthState,
+  hasPairedPostgresCreds,
+  loadPostgresAuthState,
+} from './postgresAuthState'
 import { assertSafeOutboundUrl, UnsafeOutboundUrlError } from './urlSafety'
 import { whatsappService } from './whatsappService'
 import {
@@ -66,11 +72,14 @@ export interface WaSession {
   phoneId: string
   orgId: string | null
   orgPhone: string | null
+  displayName?: string | null
   state: 'connecting' | 'waiting_for_qr' | 'connected' | 'disconnected'
+  pairingStage?: 'idle' | 'qr_ready' | 'completing_handshake' | 'connected'
   qrCode: string | null
   qrDataUrl: string | null
   pairingCode?: string | null
   sock: WASocket | null
+  flushAuthSaves?: () => Promise<void>
   deleted?: boolean
   messages: WaMessageRecord[]
   notifications: WaNotificationRecord[]
@@ -401,17 +410,31 @@ export async function persistWaMessageRecord(record: WaMessageRecord) {
   }).catch(() => {})
 }
 
+export async function renderQrDataUrl(qr: string): Promise<string | null> {
+  return QRCode.toDataURL(qr, {
+    width: 320,
+    margin: 2,
+    errorCorrectionLevel: 'L',
+    color: { dark: '#0f172a', light: '#ffffff' },
+  }).catch(() => null)
+}
+
 async function getBaileysVersion(): Promise<[number, number, number]> {
   if (rt.cachedVersion && Date.now() - rt.versionFetchedAt < VERSION_TTL_MS) {
     return rt.cachedVersion
   }
   try {
-    const { version } = await fetchLatestBaileysVersion()
+    const { version } = await Promise.race([
+      fetchLatestBaileysVersion(),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('version_fetch_timeout')), 3_000),
+      ),
+    ])
     rt.cachedVersion = version
     rt.versionFetchedAt = Date.now()
     return version
   } catch {
-    return [2, 3000, 1019707846]
+    return (DEFAULT_CONNECTION_CONFIG.version as [number, number, number]) || [2, 3000, 1057620564]
   }
 }
 
@@ -419,12 +442,21 @@ function phoneData(s: WaSession) {
   return {
     phone_id: s.phoneId,
     org_id: s.orgId,
-    wa_state: s.state === 'connected' ? 'CONNECTED' : 'DISCONNECTED',
+    wa_state:
+      s.state === 'connected'
+        ? 'CONNECTED'
+        : s.state === 'waiting_for_qr'
+          ? 'WAITING_FOR_QR'
+          : s.state === 'connecting'
+            ? 'CONNECTING'
+            : 'DISCONNECTED',
     is_ready: s.state === 'connected',
     org_phone: s.orgPhone,
+    display_name: s.displayName ?? null,
     qr_code: s.qrCode,
     qr_code_data_url: s.qrDataUrl,
     pairing_code: s.pairingCode ?? null,
+    pairing_stage: s.pairingStage ?? 'idle',
     is_browser_open: s.state !== 'disconnected',
   }
 }
@@ -542,21 +574,31 @@ export async function startSession(
       if (effectiveOrgId) session.orgId = effectiveOrgId
     }
 
-    const [{ state, saveCreds, clearState }, version] = await Promise.all([
+    const [{ state, saveCreds, flushPendingSaves, clearState }, version] = await Promise.all([
       loadPostgresAuthState(phoneId),
       getBaileysVersion(),
     ])
+
+    if (session.sock) {
+      try {
+        session.sock.end(undefined)
+      } catch {}
+    }
 
     const sock = makeWASocket({
       version,
       auth: state,
       printQRInTerminal: false,
       logger: pino({ level: 'silent' }) as never,
-      browser: ['OutreachAI WhatsApp', 'Chrome', '126.0.0'],
+      browser: Browsers.macOS('Chrome'),
+      qrTimeout: 25_000,
+      connectTimeoutMs: 20_000,
+      markOnlineOnConnect: false,
       syncFullHistory: false,
     })
 
     session.sock = sock
+    session.flushAuthSaves = flushPendingSaves
 
     sock.ev.on('creds.update', () => {
       void saveCreds().catch(() => {})
@@ -567,6 +609,10 @@ export async function startSession(
         try {
           sock.end(undefined)
         } catch {}
+        return
+      }
+
+      if (session!.sock && session!.sock !== sock) {
         return
       }
 
@@ -587,14 +633,35 @@ export async function startSession(
         }
       }
 
-      const { connection, lastDisconnect, qr } = update
+      const { connection, lastDisconnect, qr, isNewLogin } = update
+
+      if (isNewLogin) {
+        session!.pairingStage = 'completing_handshake'
+        session!.state = 'connecting'
+        session!.qrCode = null
+        session!.qrDataUrl = null
+        await flushPendingSaves().catch(() => {})
+        if (session!.orgId) {
+          await prisma.wa_phone
+            .update({
+              where: { phoneId },
+              data: { waState: 'CONNECTING', qrCode: null },
+            })
+            .catch(() => {})
+        }
+        smEvents.emit('org.phone.status', {
+          orgId: session!.orgId,
+          phone_id: phoneId,
+          stage: 'completing_handshake',
+          message: 'QR scanned! Finalizing encrypted WhatsApp handshake…',
+        })
+      }
 
       if (qr) {
         session!.qrCode = qr
         session!.state = 'waiting_for_qr'
-        session!.qrDataUrl = await QRCode.toDataURL(qr, { width: 256, margin: 2 }).catch(
-          () => null,
-        )
+        session!.pairingStage = 'qr_ready'
+        session!.qrDataUrl = await renderQrDataUrl(qr)
         if (session!.orgId) {
           await prisma.wa_phone
             .upsert({
@@ -626,9 +693,17 @@ export async function startSession(
         rt.reconnectAttempts.set(phoneId, 0)
         const connectedPhone = extractBarePhone(sock.user?.id) || session!.orgPhone
         session!.orgPhone = connectedPhone
+        session!.displayName = sock.user?.name ?? session!.displayName ?? null
         session!.state = 'connected'
+        session!.pairingStage = 'connected'
         session!.qrCode = null
         session!.qrDataUrl = null
+        session!.pairingCode = null
+
+        await flushPendingSaves().catch(() => {})
+        setTimeout(() => {
+          void flushPendingSaves().catch(() => {})
+        }, 700)
 
         if (session!.orgId) {
           await prisma.wa_phone
@@ -641,6 +716,7 @@ export async function startSession(
                 waState: 'CONNECTED',
                 isReady: true,
                 qrCode: null,
+                pairingCode: null,
                 connectedAt: new Date(),
                 displayName: sock.user?.name ?? null,
               },
@@ -649,6 +725,7 @@ export async function startSession(
                 waState: 'CONNECTED',
                 isReady: true,
                 qrCode: null,
+                pairingCode: null,
                 connectedAt: new Date(),
                 displayName: sock.user?.name ?? undefined,
               },
@@ -673,16 +750,44 @@ export async function startSession(
           orgId: session!.orgId,
           phone_id: phoneId,
           org_phone: connectedPhone,
+          display_name: session!.displayName ?? null,
         })
       }
 
       if (connection === 'close') {
+        await flushPendingSaves().catch(() => {})
+
         const statusCode = (
           lastDisconnect?.error as { output?: { statusCode?: number } } | undefined
         )?.output?.statusCode
-        const loggedOut = statusCode === DisconnectReason.loggedOut
+        const loggedOut = statusCode === DisconnectReason.loggedOut || statusCode === 401
+        const isRestartRequired =
+          !loggedOut &&
+          (statusCode === DisconnectReason.restartRequired ||
+            statusCode === 515 ||
+            session!.pairingStage === 'completing_handshake')
+
+        if (isRestartRequired) {
+          rt.reconnectAttempts.set(phoneId, 0)
+          session!.state = 'connecting'
+          session!.qrCode = null
+          session!.qrDataUrl = null
+          smEvents.emit('org.phone.status', {
+            orgId: session!.orgId,
+            phone_id: phoneId,
+            stage: 'completing_handshake',
+            message: 'Completing WhatsApp device registration…',
+          })
+          setTimeout(() => {
+            if (rt.sessions.has(phoneId) && !session!.deleted) {
+              void startSession(phoneId, session!.orgId, session!.orgPhone)
+            }
+          }, 150)
+          return
+        }
 
         session!.state = 'disconnected'
+        session!.pairingStage = 'idle'
         session!.qrCode = null
         session!.qrDataUrl = null
 
@@ -704,6 +809,7 @@ export async function startSession(
           orgId: session!.orgId,
           phone_id: phoneId,
           org_phone: session!.orgPhone,
+          status_code: statusCode ?? null,
         })
 
         if (loggedOut) {
@@ -713,9 +819,9 @@ export async function startSession(
           const attempts = (rt.reconnectAttempts.get(phoneId) ?? 0) + 1
           rt.reconnectAttempts.set(phoneId, attempts)
           if (attempts <= MAX_RECONNECT_ATTEMPTS && rt.sessions.has(phoneId)) {
-            const delay = Math.min(5_000 * Math.pow(2, attempts - 1), 120_000)
+            const delay = Math.min(1_500 * Math.pow(2, attempts - 1), 60_000)
             setTimeout(() => {
-              if (rt.sessions.has(phoneId)) {
+              if (rt.sessions.has(phoneId) && !session!.deleted) {
                 void startSession(phoneId, session!.orgId, session!.orgPhone)
               }
             }, delay)
@@ -1042,29 +1148,28 @@ export async function createPhone(orgId: string) {
       }).catch(() => {})
 
       const row = await prisma.wa_phone.findUnique({ where: { phoneId } }).catch(() => null)
-      const qrDataUrl = row?.qrCode
-        ? await QRCode.toDataURL(row.qrCode, { width: 256, margin: 2 }).catch(() => null)
-        : null
+      const qrDataUrl = row?.qrCode ? await renderQrDataUrl(row.qrCode) : null
       return {
         phone_id: phoneId,
         org_id: orgId,
-        wa_state: row?.isReady ? 'CONNECTED' : 'DISCONNECTED',
+        wa_state: row?.isReady ? 'CONNECTED' : row?.qrCode ? 'WAITING_FOR_QR' : 'CONNECTING',
         is_ready: Boolean(row?.isReady),
         org_phone: row?.orgPhone ?? null,
+        display_name: row?.displayName ?? null,
         qr_code: row?.qrCode ?? null,
         qr_code_data_url: qrDataUrl,
         pairing_code: row?.pairingCode ?? null,
+        pairing_stage: row?.isReady ? 'connected' : row?.qrCode ? 'qr_ready' : 'idle',
         is_browser_open: true,
       }
     }
   }
 
   await startSession(phoneId, orgId)
-  // Wait briefly (up to 1.8s) so Baileys often populates the first QR code immediately
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 18; i++) {
     const cur = rt.sessions.get(phoneId)
     if (cur?.qrCode || cur?.state === 'connected') break
-    await new Promise((r) => setTimeout(r, 300))
+    await new Promise((r) => setTimeout(r, 250))
   }
   const mem = rt.sessions.get(phoneId)
   if (mem) return phoneData(mem)
@@ -1074,9 +1179,11 @@ export async function createPhone(orgId: string) {
     wa_state: 'DISCONNECTED',
     is_ready: false,
     org_phone: null,
+    display_name: null,
     qr_code: null,
     qr_code_data_url: null,
     pairing_code: null,
+    pairing_stage: 'idle',
     is_browser_open: true,
   }
 }
@@ -1091,8 +1198,6 @@ export async function getAllPhonesMerged(orgId: string) {
       : getActiveWorkerStatus(),
   ])
 
-  // When PostgreSQL is reachable, `wa_phones` is authoritative across serverless Lambdas:
-  // evict any stale in-memory session that was deleted on another Lambda instance.
   if (dbRows !== null) {
     const validIds = new Set(dbRows.map((r) => r.phoneId))
     for (const [id, s] of rt.sessions.entries()) {
@@ -1117,19 +1222,37 @@ export async function getAllPhonesMerged(orgId: string) {
   }
 
   for (const row of dbRows ?? []) {
-    if (!memByPhoneId.has(row.phoneId)) {
-      const qrDataUrl = row.qrCode
-        ? await QRCode.toDataURL(row.qrCode, { width: 256, margin: 2 }).catch(() => null)
-        : null
+    const existingMem = memByPhoneId.get(row.phoneId)
+    if (existingMem && row.isReady && !existingMem.is_ready) {
       memByPhoneId.set(row.phoneId, {
         phone_id: row.phoneId,
         org_id: row.orgId,
-        wa_state: row.isReady ? 'CONNECTED' : 'DISCONNECTED',
+        wa_state: 'CONNECTED',
+        is_ready: true,
+        org_phone: row.orgPhone,
+        display_name: row.displayName ?? null,
+        qr_code: null,
+        qr_code_data_url: null,
+        pairing_code: null,
+        pairing_stage: 'connected',
+        is_browser_open: row.isBrowserOpen,
+      })
+      continue
+    }
+
+    if (!existingMem) {
+      const qrDataUrl = row.qrCode ? await renderQrDataUrl(row.qrCode) : null
+      memByPhoneId.set(row.phoneId, {
+        phone_id: row.phoneId,
+        org_id: row.orgId,
+        wa_state: row.isReady ? 'CONNECTED' : row.waState || 'DISCONNECTED',
         is_ready: row.isReady,
         org_phone: row.orgPhone,
+        display_name: row.displayName ?? null,
         qr_code: row.qrCode,
         qr_code_data_url: qrDataUrl,
         pairing_code: row.pairingCode ?? null,
+        pairing_stage: row.isReady ? 'connected' : row.qrCode ? 'qr_ready' : 'idle',
         is_browser_open: row.isBrowserOpen,
       })
     }
@@ -1165,10 +1288,28 @@ export async function getQrCodeAsync(
         ...(orgId ? { orgId } : {}),
         OR: [{ phoneId: phoneOrId }, { orgPhone: phoneOrId }],
       },
-      select: { qrCode: true, orgId: true },
+      select: { phoneId: true, orgId: true, orgPhone: true, isReady: true, qrCode: true },
     })
     .catch(() => null)
   if (row && orgId && row.orgId && row.orgId !== orgId) return null
+  if (row?.isReady) return null
+
+  if (!isDedicatedWorkerProcess() && row) {
+    const workerStatus = await getActiveWorkerStatus()
+    if (!workerStatus.online) {
+      const curMem = rt.sessions.get(row.phoneId)
+      if (!curMem || curMem.state === 'disconnected' || !curMem.sock) {
+        await startSession(row.phoneId, row.orgId, row.orgPhone ?? null)
+      }
+      for (let i = 0; i < 20; i++) {
+        const cur = rt.sessions.get(row.phoneId)
+        if (cur?.qrCode) return cur.qrCode
+        if (cur?.state === 'connected') return null
+        await new Promise((r) => setTimeout(r, 250))
+      }
+    }
+  }
+
   return row?.qrCode || null
 }
 
@@ -1204,23 +1345,41 @@ export async function requestPairingCode(
   }
 
   let session = resolveSession(phoneOrId, orgId, false)
-  if (!session && orgId) {
+  if ((!session || !session.sock || session.state === 'disconnected') && orgId) {
     const existingRow = await prisma.wa_phone
-      .findFirst({ where: { phoneId: phoneOrId, orgId } })
+      .findFirst({
+        where: {
+          orgId,
+          OR: [{ phoneId: phoneOrId }, { orgPhone: phoneOrId }],
+        },
+      })
       .catch(() => null)
     if (!existingRow) {
       throw new Error('Phone session not found')
     }
-    await startSession(phoneOrId, orgId)
-    await new Promise((r) => setTimeout(r, 1400))
-    session = resolveSession(phoneOrId, orgId, false)
+    await startSession(existingRow.phoneId, orgId, existingRow.orgPhone ?? null)
+    session = resolveSession(existingRow.phoneId, orgId, false)
   }
+
+  const targetId = session?.phoneId ?? phoneOrId
+  for (let i = 0; i < 26; i++) {
+    session = resolveSession(targetId, orgId, false)
+    if (session?.state === 'connected') {
+      throw new Error('Phone is already connected')
+    }
+    if (session?.sock && (session.qrCode || session.state === 'waiting_for_qr')) {
+      break
+    }
+    await new Promise((r) => setTimeout(r, 250))
+  }
+
   if (!session) throw new Error('Phone session not found')
   if (!session.sock) throw new Error('Phone is still initializing — try again in 2 seconds')
   if (session.state === 'connected') throw new Error('Phone is already connected')
 
   const code = await session.sock.requestPairingCode(digits)
   session.pairingCode = code
+  await session.flushAuthSaves?.().catch(() => {})
   await prisma.wa_phone
     .update({
       where: { phoneId: session.phoneId },
@@ -1398,13 +1557,65 @@ export async function restartPhone(phoneOrId: string, orgId?: string | null): Pr
   return true
 }
 
+/**
+ * Rehydrates a PostgreSQL-paired Baileys phone session on demand when a cold Vercel
+ * Serverless Lambda handles an outbound message (`workerStatus.online === false`).
+ */
+export async function ensureConnectedSession(
+  phoneOrId: string,
+  orgId?: string | null,
+  timeoutMs = 12_000,
+): Promise<WaSession | null> {
+  const mem = resolveSession(phoneOrId, orgId, true)
+  if (mem?.sock && mem.state === 'connected') return mem
+  if (!orgId) return mem
+
+  const dbPhones = await prisma.wa_phone
+    .findMany({
+      where: { orgId },
+      orderBy: [{ isReady: 'desc' }, { connectedAt: 'desc' }, { createdAt: 'desc' }],
+    })
+    .catch(() => [])
+
+  if (!dbPhones || dbPhones.length === 0) return null
+
+  const cleanTarget = phoneOrId.replace(/\D/g, '')
+  const matched =
+    dbPhones.find(
+      (p) =>
+        p.phoneId === phoneOrId ||
+        (p.orgPhone && (p.orgPhone === phoneOrId || (cleanTarget && p.orgPhone === cleanTarget))),
+    ) ?? dbPhones.find((p) => p.isReady) ?? dbPhones[0]
+
+  if (!matched) return null
+
+  const hasCreds = await hasPairedPostgresCreds(matched.phoneId)
+  if (!hasCreds) return null
+
+  const existing = rt.sessions.get(matched.phoneId)
+  if (!existing || existing.state === 'disconnected' || !existing.sock) {
+    await startSession(matched.phoneId, orgId, matched.orgPhone)
+  }
+
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const cur = rt.sessions.get(matched.phoneId)
+    if (cur?.sock && cur.state === 'connected') return cur
+    if (cur?.deleted) return null
+    await new Promise((r) => setTimeout(r, 200))
+  }
+
+  const finalCheck = rt.sessions.get(matched.phoneId)
+  return finalCheck?.sock && finalCheck.state === 'connected' ? finalCheck : null
+}
+
 export async function sendMessage(
   orgPhone: string,
   chatId: string,
   message: string,
   orgId?: string | null,
 ): Promise<{ message_id: string }> {
-  const s = resolveSession(orgPhone, orgId, true)
+  let s = resolveSession(orgPhone, orgId, true)
   if ((!s?.sock || s.state !== 'connected') && !isDedicatedWorkerProcess() && orgId) {
     const workerStatus = await getActiveWorkerStatus()
     if (workerStatus.online) {
@@ -1422,6 +1633,7 @@ export async function sendMessage(
         delegated.executed ? 'WhatsApp phone session not connected' : delegated.reason,
       )
     }
+    s = await ensureConnectedSession(orgPhone, orgId)
   }
 
   if (!s?.sock || s.state !== 'connected') {
@@ -1431,6 +1643,7 @@ export async function sendMessage(
   const digits = chatId.includes('@') ? '' : chatId.replace(/\D/g, '')
   const jid = chatId.includes('@') ? chatId : `${digits}@s.whatsapp.net`
   const result = await s.sock.sendMessage(jid, { text: message })
+  await s.flushAuthSaves?.().catch(() => {})
   const msgId = result?.key?.id || crypto.randomUUID()
 
   const record: WaMessageRecord = {
@@ -1465,7 +1678,7 @@ export async function sendReply(
   quotedMsgId?: string,
   orgId?: string | null,
 ): Promise<{ message_id: string }> {
-  const s = resolveSession(orgPhone, orgId, true)
+  let s = resolveSession(orgPhone, orgId, true)
   if ((!s?.sock || s.state !== 'connected') && !isDedicatedWorkerProcess() && orgId) {
     const workerStatus = await getActiveWorkerStatus()
     if (workerStatus.online) {
@@ -1483,6 +1696,7 @@ export async function sendReply(
         delegated.executed ? 'WhatsApp phone session not connected' : delegated.reason,
       )
     }
+    s = await ensureConnectedSession(orgPhone, orgId)
   }
 
   if (!s?.sock || s.state !== 'connected') {
@@ -1502,6 +1716,7 @@ export async function sendReply(
         }
       : undefined,
   )
+  await s.flushAuthSaves?.().catch(() => {})
   const msgId = result?.key?.id || crypto.randomUUID()
   const record: WaMessageRecord = {
     unique_id: msgId,
@@ -1535,7 +1750,13 @@ export async function sendReaction(
   emoji: string,
   orgId?: string | null,
 ) {
-  const s = resolveSession(orgPhone, orgId, true)
+  let s = resolveSession(orgPhone, orgId, true)
+  if ((!s?.sock || s.state !== 'connected') && !isDedicatedWorkerProcess() && orgId) {
+    const workerStatus = await getActiveWorkerStatus()
+    if (!workerStatus.online) {
+      s = await ensureConnectedSession(orgPhone, orgId)
+    }
+  }
   if (!s?.sock || s.state !== 'connected') {
     throw new Error('WhatsApp phone session not connected')
   }
@@ -1543,6 +1764,7 @@ export async function sendReaction(
   await s.sock.sendMessage(jid, {
     react: { text: emoji, key: { remoteJid: jid, id: messageId } },
   })
+  await s.flushAuthSaves?.().catch(() => {})
   return { success: true }
 }
 
@@ -1556,12 +1778,10 @@ export async function sendMedia(
   orgId?: string | null,
   durationSec?: number | null,
 ): Promise<{ message_id: string }> {
-  // Fast-path: load directly from PostgreSQL Media Vault if URL matches `/api/v2/wa/media/:id/:token`.
-  // Otherwise, strictly validate external http(s):// URL against SSRF BEFORE worker dispatch or socket fetch!
   const vaultResolved = await resolveVaultBufferFromUrl(url)
   const safeExternalUrl = vaultResolved ? null : assertSafeOutboundUrl(url)
 
-  const s = resolveSession(orgPhone, orgId, true)
+  let s = resolveSession(orgPhone, orgId, true)
   if ((!s?.sock || s.state !== 'connected') && !isDedicatedWorkerProcess() && orgId) {
     const workerStatus = await getActiveWorkerStatus()
     if (workerStatus.online) {
@@ -1587,6 +1807,7 @@ export async function sendMedia(
         delegated.executed ? 'WhatsApp phone session not connected' : delegated.reason,
       )
     }
+    s = await ensureConnectedSession(orgPhone, orgId)
   }
 
   if (!s?.sock || s.state !== 'connected') {
@@ -1664,10 +1885,10 @@ export async function sendMedia(
   const result = await s.sock.sendMessage(jid, payload as never)
   const msgId = result?.key?.id || crypto.randomUUID()
 
-  // For PTT voice notes that also carry an accompanying text caption, send caption immediately after
   if (normalizedType === 'ptt' && caption?.trim()) {
     await s.sock.sendMessage(jid, { text: caption.trim() }).catch(() => {})
   }
+  await s.flushAuthSaves?.().catch(() => {})
 
   const record: WaMessageRecord = {
     unique_id: msgId,
@@ -1703,7 +1924,13 @@ export async function contactCheck(
   contactIds: string[],
   orgId?: string | null,
 ) {
-  const s = resolveSession(orgPhone, orgId, true)
+  let s = resolveSession(orgPhone, orgId, true)
+  if ((!s?.sock || s.state !== 'connected') && !isDedicatedWorkerProcess() && orgId) {
+    const workerStatus = await getActiveWorkerStatus()
+    if (!workerStatus.online) {
+      s = await ensureConnectedSession(orgPhone, orgId)
+    }
+  }
   if (!s?.sock || s.state !== 'connected') {
     throw new Error('WhatsApp phone session not connected')
   }
@@ -1837,7 +2064,9 @@ export const sessionService = {
   getPhone,
   getQrCode,
   getQrCodeAsync,
+  renderQrDataUrl,
   requestPairingCode,
+  ensureConnectedSession,
   getSessionByPhone,
   fetchChat,
   fetchMessage,

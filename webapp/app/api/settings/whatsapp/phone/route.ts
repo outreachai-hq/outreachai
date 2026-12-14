@@ -3,6 +3,10 @@ import { auth } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 import { ensureUserWaOrg, sessionService } from '@/lib/whatsapp'
 
+export const runtime = 'nodejs'
+export const dynamic = 'force-dynamic'
+export const maxDuration = 30
+
 // GET — list all WhatsApp phone sessions from OutreachAI's native Baileys engine
 export async function GET() {
   const session = await auth()
