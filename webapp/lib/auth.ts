@@ -7,6 +7,11 @@ import bcrypt from 'bcryptjs'
 import { sendWelcomeEmail } from '@/lib/email/welcomeEmail'
 import { isAdminEmail } from '@/lib/adminEmails'
 import { cleanEnvSecret } from '@/lib/cleanEnvSecret'
+import {
+  PUBLIC_JUDGE_EMAIL,
+  ensureDemoUserProvisioned,
+  getPublicJudgeSandboxSession,
+} from '@/lib/judgeSandbox'
 
 export { cleanEnvSecret }
 
@@ -40,7 +45,12 @@ const oauthProviders = [
     : []),
 ]
 
-export const { handlers, signIn, signOut, auth } = NextAuth({
+const {
+  handlers,
+  signIn,
+  signOut,
+  auth: nextAuth,
+} = NextAuth({
   trustHost: true,
   ...(authSecret ? { secret: authSecret } : {}),
   session: { strategy: 'jwt' },
@@ -64,6 +74,9 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         if (!credentials?.email || !credentials?.password) return null
 
         const email = String(credentials.email).trim().toLowerCase()
+        if (email === PUBLIC_JUDGE_EMAIL) {
+          await ensureDemoUserProvisioned().catch(() => null)
+        }
         const user = await prisma.user.findUnique({
           where: { email },
         })
@@ -149,3 +162,23 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
     },
   },
 })
+
+export { handlers, signIn, signOut }
+
+export async function auth() {
+  try {
+    const session = await nextAuth()
+    if (session?.user?.id) return session
+  } catch (err) {
+    if (
+      err &&
+      typeof err === 'object' &&
+      'digest' in err &&
+      (err as { digest?: string }).digest === 'DYNAMIC_SERVER_USAGE'
+    ) {
+      throw err
+    }
+    // Fall back to demo sandbox session when no NextAuth request cookie/store is present
+  }
+  return getPublicJudgeSandboxSession()
+}

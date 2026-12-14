@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 import { linkToCompany } from '@/lib/upsertCompany'
+import { applyContactEscrowToLead, isRunContactUnlocked } from '@/lib/booked/contactEscrow'
 
 export async function GET(
   _req: NextRequest,
@@ -20,7 +21,36 @@ export async function GET(
     orderBy: { createdAt: 'asc' },
   })
 
-  return NextResponse.json(leads)
+  const leadIds = leads.map((l) => l.id)
+  const runs =
+    leadIds.length > 0
+      ? await prisma.agentRun
+          .findMany({
+            where: { leadId: { in: leadIds } },
+            select: {
+              leadId: true,
+              currentStep: true,
+              replyClass: true,
+              meetingVerified: true,
+              outcomes: { select: { type: true, status: true } },
+            },
+          })
+          .catch(() => [])
+      : []
+
+  const runByLead = new Map(runs.map((r) => [r.leadId, r]))
+  const safeLeads = leads.map((lead) => {
+    const run = runByLead.get(lead.id)
+    if (!run) return lead
+    const unlocked = isRunContactUnlocked(run)
+    if (unlocked) return lead
+    return {
+      ...applyContactEscrowToLead(lead, false),
+      phone: null,
+    }
+  })
+
+  return NextResponse.json(safeLeads)
 }
 
 export async function POST(

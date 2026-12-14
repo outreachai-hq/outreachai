@@ -1,16 +1,17 @@
 'use client'
 
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { Suspense, useState, useEffect, useCallback, useRef } from 'react'
 import Link from 'next/link'
 import { HelpPanel } from '@/components/HelpPanel'
 import { useToast } from '@/components/ToastProvider'
 import { AddToPipelineButton } from '@/components/AddToPipelineButton'
 import { useSession } from 'next-auth/react'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { useSnippetPicker } from '@/components/SnippetPicker'
 import {
   RefreshCw,
   MessageSquare,
+  MessageCircle,
   ExternalLink,
   Send,
   Sparkles,
@@ -22,6 +23,7 @@ import {
   CheckCheck,
   Calendar,
   PanelRight,
+  Phone,
   Users,
   X,
 } from 'lucide-react'
@@ -50,6 +52,7 @@ interface ConversationSummary {
   subject: string | null
   linkedinProfileId: string | null
   emailThreadKey: string | null
+  smsPhone?: string | null
   participantName: string
   participantEmail: string | null
   participantUrl: string | null
@@ -81,6 +84,38 @@ const FALLBACK_LABELS: { key: string; label: string; color: string }[] = [
   { key: 'favorite',       label: 'Favorite',       color: '#3b82f6' },
   { key: 'meeting_booked', label: 'Meeting',        color: '#8b5cf6' },
 ]
+
+const SENTIMENT_FILTER_CHIPS: { key: string; label: string }[] = [
+  { key: 'interested',     label: 'Interested' },
+  { key: 'meeting_booked', label: 'Meeting booked' },
+  { key: 'out_of_office',  label: 'Out of office' },
+  { key: 'not_interested', label: 'Not interested' },
+]
+
+function isPhoneDigitsOnly(raw: string | null | undefined): boolean {
+  if (!raw) return false
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.includes('@')) return false
+  const digits = trimmed.replace(/\D/g, '')
+  return digits.length >= 7 && /^[\d+\-\s().]+$/.test(trimmed)
+}
+
+function resolveParticipantContact(conv: ConversationSummary): {
+  realEmail: string | null
+  phoneDigits: string | null
+  formattedPhone: string | null
+} {
+  const rawEmail = conv.participantEmail?.trim() || null
+  const emailLooksLikePhone = isPhoneDigitsOnly(rawEmail)
+  const realEmail = rawEmail && !emailLooksLikePhone && rawEmail.includes('@') ? rawEmail : null
+
+  const rawPhone = conv.smsPhone?.trim() || (emailLooksLikePhone ? rawEmail : null)
+  const digits = rawPhone ? rawPhone.replace(/\D/g, '') : ''
+  const phoneDigits = digits.length >= 7 ? digits : null
+  const formattedPhone = phoneDigits ? `+${phoneDigits}` : null
+
+  return { realEmail, phoneDigits, formattedPhone }
+}
 
 function Avatar({ name, url, color, size = 'md' }: { name: string; url?: string | null; color: string; size?: 'sm' | 'md' }) {
   const dim = size === 'sm' ? 'w-8 h-8 text-xs' : 'w-10 h-10 text-sm'
@@ -133,12 +168,13 @@ function ChannelBadge({ channel }: { channel: ConversationSummary['channel'] }) 
   )
 }
 
-// ─── Page ─────────────────────────────────────────────────────────────────────
+// ─── Page Content ─────────────────────────────────────────────────────────────
 
-export default function InboxPage() {
+function InboxPageContent() {
   const { status } = useSession()
   const router = useRouter()
-  const aiConfigured = useAiConfigured()
+  const searchParams = useSearchParams()
+  const aiConfigured = useAiConfigured({ allowBuiltInFallback: true })
   const { toast } = useToast()
   const [conversations, setConversations] = useState<ConversationSummary[]>([])
   const [selected, setSelected] = useState<ConversationSummary | null>(null)
@@ -146,6 +182,8 @@ export default function InboxPage() {
   const [syncing, setSyncing] = useState(false)
   const [channelFilter, setChannelFilter] = useState<ChannelFilter>('all')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('open')
+  const [unreadOnly, setUnreadOnly] = useState(false)
+  const [labelFilter, setLabelFilter] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [replyText, setReplyText] = useState('')
   const [aiLoading, setAiLoading] = useState(false)
@@ -155,6 +193,7 @@ export default function InboxPage() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [meetingSlug, setMeetingSlug] = useState<string | null>(null)
   const [showContext, setShowContext] = useState(false)
+  const appliedDeepLinkRef = useRef<string | null>(null)
   const replyRef = useRef<HTMLTextAreaElement>(null)
   const snippetPicker = useSnippetPicker({ textareaRef: replyRef, value: replyText, onChange: setReplyText })
 
@@ -182,6 +221,7 @@ export default function InboxPage() {
     const url = new URL('/api/conversations', window.location.origin)
     if (channelFilter !== 'all') url.searchParams.set('channel', channelFilter)
     if (statusFilter !== 'open') url.searchParams.set('status', statusFilter)
+    if (labelFilter) url.searchParams.set('label', labelFilter)
     if (search.trim()) url.searchParams.set('q', search.trim())
     const res = await fetch(url.toString())
     if (res.ok) {
@@ -189,7 +229,7 @@ export default function InboxPage() {
       setConversations(data.conversations ?? [])
     }
     setLoading(false)
-  }, [channelFilter, statusFilter, search])
+  }, [channelFilter, statusFilter, labelFilter, search])
 
   const fetchDetail = useCallback(async (id: string) => {
     const res = await fetch(`/api/conversations/${id}`)
@@ -210,12 +250,6 @@ export default function InboxPage() {
     setSendError(null)
   }, [selected?.id])
 
-  const handleSync = useCallback(async () => {
-    setSyncing(true)
-    await fetchList()
-    setSyncing(false)
-  }, [fetchList])
-
   const handleSelect = useCallback(async (conv: ConversationSummary) => {
     setSelected(conv) // optimistic so the right pane swaps instantly
     if (conv.unread) {
@@ -229,6 +263,79 @@ export default function InboxPage() {
     }
     await fetchDetail(conv.id)
   }, [fetchDetail])
+
+  // Auto-select or filter conversation when arriving via deep link (?email=, ?leadId=, ?profileId=, ?name=)
+  useEffect(() => {
+    if (loading) return
+    const qEmail = searchParams.get('email')?.trim() || ''
+    const qLeadId = searchParams.get('leadId')?.trim() || ''
+    const qProfileId = searchParams.get('profileId')?.trim() || ''
+    const qName = searchParams.get('name')?.trim() || ''
+    const key = `${qEmail}|${qLeadId}|${qProfileId}|${qName}`
+    if (key === '|||' || appliedDeepLinkRef.current === key) return
+
+    appliedDeepLinkRef.current = key
+
+    const matchConversation = (list: ConversationSummary[]) =>
+      list.find((c) => {
+        if (qLeadId && (c.leadId === qLeadId || c.contactId === qLeadId || c.id === qLeadId)) {
+          return true
+        }
+        if (qProfileId) {
+          const lower = qProfileId.toLowerCase()
+          if (
+            (c.linkedinProfileId ?? '').toLowerCase() === lower ||
+            c.leadId === qProfileId ||
+            c.contactId === qProfileId ||
+            (c.participantUrl ?? '').toLowerCase().includes(lower)
+          ) {
+            return true
+          }
+        }
+        if (qEmail) {
+          const lowerEmail = qEmail.toLowerCase()
+          if (
+            (c.participantEmail ?? '').toLowerCase() === lowerEmail ||
+            (c.emailThreadKey ?? '').toLowerCase().includes(lowerEmail)
+          ) {
+            return true
+          }
+        }
+        if (qName && c.participantName.toLowerCase().includes(qName.toLowerCase())) {
+          return true
+        }
+        return false
+      })
+
+    const directMatch = matchConversation(conversations)
+    if (directMatch) {
+      void handleSelect(directMatch)
+      return
+    }
+
+    // Check across all statuses (e.g. archived/done threads) before falling back to search filter
+    fetch('/api/conversations?status=all')
+      .then((r) => (r.ok ? r.json() : { conversations: [] }))
+      .then((data) => {
+        const allList: ConversationSummary[] = data.conversations ?? []
+        const found = matchConversation(allList)
+        if (found) {
+          if (found.status !== 'open') setStatusFilter('all')
+          void handleSelect(found)
+        } else if (qEmail || qName) {
+          setSearch(qEmail || qName)
+        }
+      })
+      .catch(() => {
+        if (qEmail || qName) setSearch(qEmail || qName)
+      })
+  }, [loading, conversations, searchParams, handleSelect])
+
+  const handleSync = useCallback(async () => {
+    setSyncing(true)
+    await fetchList()
+    setSyncing(false)
+  }, [fetchList])
 
   const handleMarkDone = useCallback(async () => {
     if (!selected) return
@@ -355,7 +462,6 @@ export default function InboxPage() {
 
   const handleAiSuggest = useCallback(async () => {
     if (!selected) return
-    if (aiConfigured === 'missing') { router.push('/settings#ai-providers'); return }
     setAiLoading(true)
     try {
       let bookingUrl = meetingSlug
@@ -376,6 +482,7 @@ export default function InboxPage() {
         body: JSON.stringify({
           participantName: selected.participantName,
           leadName: selected.participantName,
+          channel: selected.channel,
           lastMessage,
           lastSenderIsMe: selected.lastSenderIsMe,
           context: bookingUrl
@@ -394,7 +501,7 @@ export default function InboxPage() {
       }
     } catch { /* ignore */ }
     setAiLoading(false)
-  }, [selected, aiConfigured, meetingSlug, router])
+  }, [selected, meetingSlug])
 
   const handleSend = useCallback(async () => {
     if (!replyText.trim() || !selected) return
@@ -486,11 +593,14 @@ export default function InboxPage() {
   }
 
   const filtered = conversations.filter((c) => {
+    if (unreadOnly && !c.unread) return false
+    if (labelFilter && !c.labels.includes(labelFilter)) return false
     if (!search) return true
     const q = search.toLowerCase()
     return (
       c.participantName.toLowerCase().includes(q) ||
       (c.participantEmail ?? '').toLowerCase().includes(q) ||
+      (c.smsPhone ?? '').toLowerCase().includes(q) ||
       (c.subject ?? '').toLowerCase().includes(q) ||
       (c.messages?.[0]?.body ?? '').toLowerCase().includes(q)
     )
@@ -500,6 +610,17 @@ export default function InboxPage() {
   const selectedColor = selected
     ? AVATAR_COLORS[Math.abs(selected.id.split('').reduce((h, ch) => h * 31 + ch.charCodeAt(0), 0)) % AVATAR_COLORS.length]
     : AVATAR_COLORS[0]
+
+  const selectedContact = selected ? resolveParticipantContact(selected) : null
+  const callHref = selected
+    ? `/calls?${new URLSearchParams({
+        ...(selectedContact?.formattedPhone ? { phone: selectedContact.formattedPhone } : {}),
+        name: selected.participantName,
+      }).toString()}`
+    : '/calls'
+  const whatsappHref = selectedContact?.phoneDigits
+    ? `/whatsapp?phone=${encodeURIComponent(selectedContact.phoneDigits)}`
+    : '/whatsapp'
 
   return (
     <div className="flex flex-col h-[calc(100vh-64px)] overflow-hidden">
@@ -549,6 +670,27 @@ export default function InboxPage() {
               </button>
             ))}
           </div>
+
+          {/* Unread toggle chip */}
+          <button
+            type="button"
+            onClick={() => setUnreadOnly((v) => !v)}
+            aria-pressed={unreadOnly}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap flex-shrink-0 ${
+              unreadOnly
+                ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                : 'bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700'
+            }`}
+          >
+            <span className={`w-1.5 h-1.5 rounded-full ${unreadOnly ? 'bg-white' : 'bg-blue-500'}`} />
+            Unread
+            {unreadCount > 0 && (
+              <span className={`text-[10px] font-bold px-1.5 rounded-full ${unreadOnly ? 'bg-blue-500 text-white' : 'bg-blue-50 dark:bg-blue-950 text-blue-600 dark:text-blue-300'}`}>
+                {unreadCount}
+              </span>
+            )}
+          </button>
+
           {/* Channel filter tabs */}
           <div className="flex gap-0.5 bg-gray-100 dark:bg-gray-800 rounded-lg p-1 flex-shrink-0">
             {([
@@ -570,6 +712,28 @@ export default function InboxPage() {
                 {label}
               </button>
             ))}
+          </div>
+
+          {/* Label / Sentiment filter chips */}
+          <div className="flex items-center gap-1 flex-shrink-0 pl-1 border-l border-gray-200 dark:border-gray-700">
+            {SENTIMENT_FILTER_CHIPS.map((chip) => {
+              const active = labelFilter === chip.key
+              return (
+                <button
+                  key={chip.key}
+                  type="button"
+                  onClick={() => setLabelFilter((prev) => (prev === chip.key ? null : chip.key))}
+                  aria-pressed={active}
+                  className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                      : 'bg-gray-50 dark:bg-gray-800 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-700'
+                  }`}
+                >
+                  {chip.label}
+                </button>
+              )
+            })}
           </div>
         </div>
       </div>
@@ -627,7 +791,7 @@ export default function InboxPage() {
                       : channelFilter === 'whatsapp'
                       ? 'No WhatsApp messages yet. Leads who reply to your WhatsApp sequence steps will appear here.'
                       : 'No conversations yet. Open LinkedIn messaging to sync.'
-                    : 'No conversations match your search.'}
+                    : 'No conversations match your current filters.'}
                 </p>
               </div>
             ) : (
@@ -735,15 +899,43 @@ export default function InboxPage() {
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-sm font-semibold text-gray-900 dark:text-white truncate">{selected.participantName}</span>
                     <ChannelBadge channel={selected.channel} />
-                    {selected.participantEmail && (
-                      <span className="text-[11px] text-gray-400 truncate hidden sm:inline">{selected.participantEmail}</span>
-                    )}
+                    {selectedContact?.realEmail ? (
+                      <a
+                        href={`mailto:${selectedContact.realEmail}`}
+                        className="text-[11px] text-gray-500 dark:text-gray-400 hover:text-blue-600 truncate hidden sm:inline"
+                      >
+                        {selectedContact.realEmail}
+                      </a>
+                    ) : selectedContact?.formattedPhone ? (
+                      <a
+                        href={`tel:${selectedContact.formattedPhone}`}
+                        className="text-[11px] text-gray-500 dark:text-gray-400 hover:text-emerald-600 truncate hidden sm:inline"
+                      >
+                        Phone / WhatsApp: {selectedContact.formattedPhone}
+                      </a>
+                    ) : null}
                   </div>
                   {selected.subject && (
                     <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">{selected.subject}</p>
                   )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2 flex-shrink-0 ml-auto">
+                  <Link
+                    href={callHref}
+                    title="Open Calls dialer & log call"
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg px-2.5 py-1.5 transition-colors flex-shrink-0"
+                  >
+                    <Phone className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                    <span className="hidden sm:inline">Call</span>
+                  </Link>
+                  <Link
+                    href={whatsappHref}
+                    title="Open in WhatsApp Hub"
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 rounded-lg px-2.5 py-1.5 transition-colors flex-shrink-0"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5 text-[#25D366]" />
+                    <span className="hidden sm:inline">WhatsApp</span>
+                  </Link>
                   <AddToPipelineButton
                     key={`hdr-${selected.id}`}
                     contactId={selected.contactId ?? undefined}
@@ -861,7 +1053,7 @@ export default function InboxPage() {
                       <div className="flex items-center gap-2 px-3 py-2 mb-3 bg-green-50 dark:bg-green-950 border border-green-200 dark:border-green-800 rounded-lg">
                         <MessageSquare className="w-3.5 h-3.5 text-green-500 flex-shrink-0" />
                         <p className="text-xs text-green-700 dark:text-green-200 font-medium">
-                          Sends via WhatsApp through your connected mfapis number.
+                          Sends directly via OutreachAI&apos;s native WhatsApp engine.
                         </p>
                       </div>
                     ) : null}
@@ -878,7 +1070,7 @@ export default function InboxPage() {
                       {snippetPicker.popover}
                     </div>
                     {sendError && <p className="mt-2 text-xs text-red-600 dark:text-red-400">{sendError}</p>}
-                    <div className="flex items-center justify-between gap-2 mt-2 flex-wrap">
+                    <div className="flex items-center justify-between gap-2 mt-2 flex-wrap pr-14">
                       <button
                         type="button"
                         onClick={handleInsertBookingLink}
@@ -896,11 +1088,11 @@ export default function InboxPage() {
                         <button
                           onClick={handleAiSuggest}
                           disabled={aiLoading || aiConfigured === 'loading'}
-                          title={aiConfigured === 'missing' ? 'Add an AI key in Settings to use this' : undefined}
+                          title="Generate a personalized reply draft"
                           className="inline-flex items-center gap-1.5 text-xs font-medium text-violet-600 hover:text-violet-700 border border-violet-200 hover:border-violet-300 bg-violet-50 hover:bg-violet-100 dark:bg-violet-950 dark:border-violet-800 dark:text-violet-400 rounded-lg px-3 py-1.5 transition-colors disabled:opacity-50"
                         >
                           <Sparkles className="w-3.5 h-3.5" />
-                          {aiLoading ? 'Thinking…' : aiConfigured === 'missing' ? 'Setup AI' : 'AI Suggest'}
+                          {aiLoading ? 'Thinking…' : 'AI Suggest'}
                         </button>
                         <button
                           onClick={handleSend}
@@ -938,12 +1130,20 @@ export default function InboxPage() {
                         <h3 className="mt-2.5 text-sm font-bold text-gray-900 dark:text-white break-words">
                           {selected.participantName}
                         </h3>
-                        {selected.participantEmail && (
+                        {selectedContact?.realEmail && (
                           <a
-                            href={`mailto:${selected.participantEmail}`}
+                            href={`mailto:${selectedContact.realEmail}`}
                             className="mt-0.5 text-xs text-gray-500 dark:text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 break-all"
                           >
-                            {selected.participantEmail}
+                            {selectedContact.realEmail}
+                          </a>
+                        )}
+                        {selectedContact?.formattedPhone && (
+                          <a
+                            href={`tel:${selectedContact.formattedPhone}`}
+                            className="mt-0.5 text-xs text-gray-500 dark:text-gray-400 hover:text-emerald-600 dark:hover:text-emerald-400 break-all"
+                          >
+                            Phone / WhatsApp: {selectedContact.formattedPhone}
                           </a>
                         )}
                         <div className="mt-2">
@@ -960,10 +1160,26 @@ export default function InboxPage() {
                           <span className="text-gray-500 dark:text-gray-400">Channel</span>
                           <span className="font-medium text-gray-800 dark:text-gray-200">{channelLabel(selected.channel)}</span>
                         </div>
-                        {selected.participantEmail && (
+                        {selectedContact?.realEmail && (
                           <div className="flex items-center justify-between gap-2 text-xs">
                             <span className="text-gray-500 dark:text-gray-400 flex-shrink-0">Email</span>
-                            <span className="font-medium text-gray-800 dark:text-gray-200 truncate">{selected.participantEmail}</span>
+                            <a
+                              href={`mailto:${selectedContact.realEmail}`}
+                              className="font-medium text-gray-800 dark:text-gray-200 hover:underline truncate"
+                            >
+                              {selectedContact.realEmail}
+                            </a>
+                          </div>
+                        )}
+                        {selectedContact?.formattedPhone && (
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="text-gray-500 dark:text-gray-400 flex-shrink-0">Phone / WhatsApp</span>
+                            <a
+                              href={`tel:${selectedContact.formattedPhone}`}
+                              className="font-medium text-emerald-700 dark:text-emerald-400 hover:underline truncate"
+                            >
+                              {selectedContact.formattedPhone}
+                            </a>
                           </div>
                         )}
                         {selected.participantUrl && (
@@ -1011,6 +1227,20 @@ export default function InboxPage() {
                           Quick actions
                         </p>
                         <div className="flex items-center gap-2 flex-wrap">
+                          <Link
+                            href={callHref}
+                            className="inline-flex items-center gap-1.5 text-xs font-medium text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-md px-2.5 py-1.5 transition-colors"
+                          >
+                            <Phone className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                            Call
+                          </Link>
+                          <Link
+                            href={whatsappHref}
+                            className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 rounded-md px-2.5 py-1.5 transition-colors"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5 text-[#25D366]" />
+                            WhatsApp
+                          </Link>
                           <AddToPipelineButton
                             key={`ctx-${selected.id}`}
                             contactId={selected.contactId ?? undefined}
@@ -1050,11 +1280,19 @@ export default function InboxPage() {
         description='All replies from LinkedIn, email, and WhatsApp in one place. Reply, label, and manage conversations without switching apps.'
         sections={[
         { title: 'Unified inbox', content: "Every reply from every channel appears here — LinkedIn messages, email replies, WhatsApp messages. You don't need to check LinkedIn app or Gmail separately.", example: 'Anjali replies to your LinkedIn message → shows in Inbox under LinkedIn tab. Rajesh replies to your email → shows under Email tab. Both can be replied to from here.', tip: 'Use the "All" tab to see everything at once sorted by time.' },
-        { title: 'Replying to messages', content: 'Click a conversation → type your reply → Send. For LinkedIn, it queues for the Chrome extension to deliver. Email sends via SMTP immediately. WhatsApp sends via mfapis.', example: 'Anjali says "Interested, tell me more" on LinkedIn → click her conversation → type "Great! Are you free Thursday at 3pm for a quick call?" → Send → extension delivers it next time you open LinkedIn.' },
+        { title: 'Replying to messages', content: 'Click a conversation → type your reply → Send. For LinkedIn, it queues for the Chrome extension to deliver. Email sends via SMTP immediately. WhatsApp sends directly via OutreachAI’s native WhatsApp engine.', example: 'Anjali says "Interested, tell me more" on LinkedIn → click her conversation → type "Great! Are you free Thursday at 3pm for a quick call?" → Send → extension delivers it next time you open LinkedIn.' },
         { title: 'Labels and organisation', content: 'Click a label chip (Interested, Not Interested, OOO, Meeting Booked) to categorise conversations. Filter by label to see only interested leads.', example: 'Mark Anjali as "Interested" after she agrees to a call. Filter by Interested → you see all warm leads in one view.', tip: 'Labelling is how you build your pipeline. Every "Interested" label should become a CRM deal.' },
         { title: 'Mark as Done', content: 'Click "Done" to archive a conversation. It moves to the Done tab and stops showing in Open. Does not delete anything.', example: 'Rajesh says "Not the right time" → label as Not Interested → Mark Done → removed from your active view.', tip: 'Review Done conversations monthly — "Not the right time" leads from 3 months ago are worth following up again.' },
         ]}
       />
     </div>
+  )
+}
+
+export default function InboxPage() {
+  return (
+    <Suspense fallback={<div className="p-8 text-center text-gray-400 text-sm">Loading inbox…</div>}>
+      <InboxPageContent />
+    </Suspense>
   )
 }

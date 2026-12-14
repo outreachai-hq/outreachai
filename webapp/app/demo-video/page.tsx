@@ -1,17 +1,37 @@
 'use client'
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
+import Link from 'next/link'
 import { Download, ExternalLink, FileText, Play, Sparkles } from 'lucide-react'
 
+const CHAPTERS = [
+  { sec: 0, time: '0:00', title: '01 · Outcome-Based AI Sales Thesis' },
+  { sec: 15, time: '0:15', title: '02 · Autonomous Agent & Contact PII Escrow' },
+  { sec: 32, time: '0:32', title: '03 · Prepaid Credits & 4 Graduated Meters' },
+  { sec: 50, time: '0:50', title: '04 · Stripe Entitlements & Multi-Currency Checkout' },
+  { sec: 67, time: '1:07', title: '05 · Spend Caps, Auto-Recharge & Deal Closing' },
+  { sec: 85, time: '1:25', title: '06 · Dispute Refunds, Test Clocks & MCP Tools' },
+  { sec: 102, time: '1:42', title: '07 · Zero-Login Live Sandbox Summary' },
+]
+
 const VIDEOS = {
+  judge2min: {
+    label: 'Booked × Stripe — 2-Minute Live Judge Walkthrough (7 Chapters)',
+    subtitled: '/demo/booked-hackathon-demo.mp4',
+    clean: '/demo/Booked_Gamma_Stripe_Demo_Clean_1080p.mp4',
+    srt: '/demo/Booked_Gamma_Stripe_Captions.srt',
+    downloadName: 'Booked_Stripe_2Min_Judge_Walkthrough_1080p.mp4',
+    liveUrl: '/stripe-demo',
+    desc: '1:58 1080p walkthrough with studio voiceover covering Outcome ROI, Contact PII Escrow ($1.50 unlock meter), 4 Graduated Meters, Multi-Currency Embedded Checkout, Spend Caps, Deal Links & 23 MCP Tools.',
+  },
   gamma: {
-    label: 'Booked × Stripe Control Plane (booked-gamma.vercel.app/stripe-demo)',
+    label: 'Booked × Stripe Control Plane Deep-Dive',
     subtitled: '/demo/Booked_Gamma_Stripe_Demo_1080p.mp4',
     clean: '/demo/Booked_Gamma_Stripe_Demo_Clean_1080p.mp4',
     srt: '/demo/Booked_Gamma_Stripe_Captions.srt',
     downloadName: 'Booked_Stripe_Control_Plane_Demo_1080p.mp4',
-    liveUrl: 'https://booked-gamma.vercel.app/stripe-demo',
-    desc: 'Covers all 7 live Stripe stations: 4 graduated outcome meters (including $1.50 Contact Escrow anti-bypass), in-app Embedded Checkout with INR/USD Adaptive Pricing, Budget Cap Alerts + Off-Session Auto-Recharge, Payment Links + Quotes, 1-click Refunds, Test Clocks & MCP tools.',
+    liveUrl: '/stripe-demo',
+    desc: 'Covers all live Stripe stations: 4 graduated outcome meters (including $1.50 Contact Escrow anti-bypass), in-app Embedded Checkout with INR/USD Adaptive Pricing, Budget Cap Alerts + Off-Session Auto-Recharge, Payment Links + Quotes, 1-click Refunds, Test Clocks & MCP tools.',
   },
   fullapp: {
     label: 'OutReachAI End-to-End Flow (Leads → Booked Agent → Billing)',
@@ -19,14 +39,24 @@ const VIDEOS = {
     clean: '/demo/Booked_Stripe_Hackathon_Demo_Clean_1080p.mp4',
     srt: '/demo/Booked_Stripe_Hackathon_Captions.srt',
     downloadName: 'OutReachAI_Stripe_Full_Flow_1080p.mp4',
-    liveUrl: 'https://outreachai.in/booked',
+    liveUrl: '/booked',
     desc: 'Walks through Lead Discovery -> Lead Lists -> Booked AI Agent 1-Click Outreach -> Billing & Plans.',
   },
 } as const
 
+type VideoKey = keyof typeof VIDEOS
+
 export default function DemoVideoPage() {
-  const [selected, setSelected] = useState<'gamma' | 'fullapp'>('gamma')
+  const [selected, setSelected] = useState<VideoKey>('judge2min')
+  const videoRef = useRef<HTMLVideoElement | null>(null)
   const v = VIDEOS[selected]
+
+  const jumpTo = (sec: number) => {
+    const el = videoRef.current
+    if (!el) return
+    el.currentTime = sec
+    void el.play().catch(() => {})
+  }
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
@@ -39,7 +69,7 @@ export default function DemoVideoPage() {
             <div>
               <span className="font-bold text-sm text-white">Booked × Stripe</span>
               <span className="hidden sm:inline text-xs text-slate-400 ml-2">
-                1080p Hackathon Walkthrough Videos (Soft English Voiceover)
+                1080p Hackathon Walkthrough Videos
               </span>
             </div>
           </div>
@@ -53,15 +83,13 @@ export default function DemoVideoPage() {
               <Download className="w-3.5 h-3.5" />
               Download 1080p MP4
             </a>
-            <a
+            <Link
               href={v.liveUrl}
-              target="_blank"
-              rel="noopener noreferrer"
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/15 text-white border border-white/15 transition"
             >
               Open Live Console
               <ExternalLink className="w-3.5 h-3.5" />
-            </a>
+            </Link>
           </div>
         </div>
       </header>
@@ -71,6 +99,17 @@ export default function DemoVideoPage() {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => setSelected('judge2min')}
+            className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold border transition cursor-pointer ${
+              selected === 'judge2min'
+                ? 'bg-indigo-600 text-white border-indigo-400 shadow-md'
+                : 'bg-white/5 text-slate-300 border-white/15 hover:bg-white/10'
+            }`}
+          >
+            1. 2-Min Judge Walkthrough (7 Chapters)
+          </button>
+          <button
+            type="button"
             onClick={() => setSelected('gamma')}
             className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold border transition cursor-pointer ${
               selected === 'gamma'
@@ -78,7 +117,7 @@ export default function DemoVideoPage() {
                 : 'bg-white/5 text-slate-300 border-white/15 hover:bg-white/10'
             }`}
           >
-            1. Stripe Control Plane Demo (booked-gamma.vercel.app/stripe-demo)
+            2. Stripe Control Plane Deep-Dive
           </button>
           <button
             type="button"
@@ -89,14 +128,14 @@ export default function DemoVideoPage() {
                 : 'bg-white/5 text-slate-300 border-white/15 hover:bg-white/10'
             }`}
           >
-            2. Full Product Flow (Leads → Booked → Billing)
+            3. Full Product Flow (Leads → Booked → Billing)
           </button>
         </div>
 
         <div>
           <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-500/20 text-blue-300 border border-blue-400/30 mb-2">
             <Sparkles className="w-3.5 h-3.5" />
-            Full HD 1920×1080 · Soft English Female Voiceover
+            Full HD 1920×1080 · Studio English Voiceover
           </span>
           <h1 className="text-xl sm:text-3xl font-extrabold text-white">{v.label}</h1>
           <p className="text-xs sm:text-sm text-slate-400 mt-1">{v.desc}</p>
@@ -105,16 +144,39 @@ export default function DemoVideoPage() {
         {/* Native HTML5 1080p Video Player */}
         <div className="rounded-2xl overflow-hidden border border-white/15 bg-black shadow-2xl">
           <video
+            ref={videoRef}
             key={v.subtitled}
             controls
             playsInline
             preload="metadata"
+            poster="/screenshots/01-booked-command-center.png"
             className="w-full aspect-video bg-black"
             src={v.subtitled}
           >
             Your browser does not support HTML5 video.
           </video>
         </div>
+
+        {selected === 'judge2min' && (
+          <div className="rounded-2xl border border-white/10 bg-white/5 p-4 space-y-2.5">
+            <div className="text-xs font-bold text-slate-200">
+              Jump to Chapter (Click to Seek &amp; Play)
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+              {CHAPTERS.map((c) => (
+                <button
+                  key={c.title}
+                  type="button"
+                  onClick={() => jumpTo(c.sec)}
+                  className="text-left rounded-xl border border-white/10 hover:border-indigo-400/60 bg-slate-950/70 px-3 py-2 text-xs transition cursor-pointer flex items-center justify-between gap-2"
+                >
+                  <span className="font-medium text-slate-200 truncate">{c.title}</span>
+                  <span className="font-mono text-[11px] text-indigo-300 shrink-0">{c.time}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Download Options Bar */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

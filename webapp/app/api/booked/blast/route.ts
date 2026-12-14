@@ -140,6 +140,153 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true, markedSent: true, runId: run.id })
   }
 
+  // 1-Click Direct WhatsApp Sender (Embedded Baileys / Gateway + wa.me Quick-Send Fallback)
+  if (
+    (body?.action === 'send_whatsapp' || body?.action === 'mark_whatsapp_sent') &&
+    typeof body?.runId === 'string'
+  ) {
+    const run = await prisma.agentRun.findFirst({
+      where: { id: body.runId, agent: { userId } },
+      include: {
+        agent: { include: { user: { select: { id: true, name: true } } } },
+        lead: true,
+      },
+    })
+    if (!run) {
+      return NextResponse.json({ error: 'Agent run not found' }, { status: 404 })
+    }
+
+    const origin = (req.nextUrl ?? new URL(req.url)).origin
+    const meeting = await ensureUserMeetingUrl(userId, origin)
+    const senderName = run.agent.user?.name || 'Our team'
+    const defaultWaText =
+      (run.emailBody && run.emailBody.length <= 650 ? run.emailBody : '') ||
+      `Hi ${run.lead.firstName}${run.lead.company ? ` (${run.lead.company})` : ''} — ${run.agent.offerBrief.slice(0, 180)}${
+        meeting?.url ? `\n\nGrab a quick 15-min slot here: ${meeting.url}` : ''
+      }\n— ${senderName}`
+
+    const messageText =
+      (typeof body.message === 'string' && body.message.trim()) || defaultWaText
+    const rawPhone =
+      (typeof body.phone === 'string' && body.phone.trim()) || run.lead.phone || ''
+
+    const { buildWaMeUrl, normalizeWhatsAppDigits, recordManualWaMeSend, sendWhatsAppSmart } =
+      await import('@/lib/whatsapp')
+
+    if (!rawPhone) {
+      return NextResponse.json({
+        ok: true,
+        needsPhone: true,
+        runId: run.id,
+        leadName: `${run.lead.firstName} ${run.lead.lastName ?? ''}`.trim(),
+        company: run.lead.company,
+        draftMessage: messageText,
+      })
+    }
+
+    const cleanDigits = normalizeWhatsAppDigits(rawPhone)
+    if (!cleanDigits) {
+      return NextResponse.json(
+        { error: 'Enter a valid WhatsApp number with country code (7–15 digits)' },
+        { status: 400 },
+      )
+    }
+
+    // Persist newly supplied phone onto Lead so future steps know it
+    if (run.lead.phone !== cleanDigits) {
+      try {
+        await prisma.lead.update({ where: { id: run.lead.id }, data: { phone: cleanDigits } })
+      } catch {}
+    }
+
+    const leadFullName = `${run.lead.firstName} ${run.lead.lastName ?? ''}`.trim()
+    const mediaUrl =
+      typeof body.mediaUrl === 'string' && body.mediaUrl.trim() ? body.mediaUrl.trim() : null
+    const mediaType =
+      typeof body.mediaType === 'string' && body.mediaType.trim() ? body.mediaType.trim() : null
+    const mediaFilename =
+      typeof body.mediaFilename === 'string' && body.mediaFilename.trim()
+        ? body.mediaFilename.trim()
+        : null
+
+    if (body.action === 'mark_whatsapp_sent') {
+      const rec = await recordManualWaMeSend({
+        userId,
+        toPhone: cleanDigits,
+        leadName: leadFullName,
+        message: messageText,
+        mediaUrl,
+        mediaType,
+        mediaFilename,
+      })
+      try {
+        await prisma.agentRun.update({
+          where: { id: run.id },
+          data: { currentStep: 'waiting_reply', error: null },
+        })
+      } catch {}
+      try {
+        await prisma.agentEvent.create({
+          data: {
+            agentRunId: run.id,
+            type: 'whatsapp_sent',
+            payload: { to: cleanDigits, mode: 'wa_me', messageId: rec.messageId, mediaUrl },
+          },
+        })
+      } catch {}
+      return NextResponse.json({
+        ok: true,
+        sent: true,
+        mode: 'wa_me',
+        waMeUrl: buildWaMeUrl(cleanDigits, messageText, { mediaUrl, mediaType, mediaFilename }),
+      })
+    }
+
+    const smart = await sendWhatsAppSmart({
+      userId,
+      toPhone: cleanDigits,
+      message: messageText,
+      mediaUrl,
+      mediaType,
+      mediaFilename,
+    })
+
+    if (smart.ok) {
+      try {
+        await prisma.agentRun.update({
+          where: { id: run.id },
+          data: { currentStep: 'waiting_reply', error: null },
+        })
+      } catch {}
+      try {
+        await prisma.agentEvent.create({
+          data: {
+            agentRunId: run.id,
+            type: 'whatsapp_sent',
+            payload: { to: cleanDigits, mode: smart.mode, messageId: smart.messageId },
+          },
+        })
+      } catch {}
+      return NextResponse.json({
+        ok: true,
+        sent: true,
+        mode: smart.mode,
+        messageId: smart.messageId,
+      })
+    }
+
+    return NextResponse.json({
+      ok: true,
+      sent: false,
+      fallbackMode: 'wa_me',
+      waMeUrl: smart.waMeUrl,
+      phone: cleanDigits,
+      leadName: leadFullName,
+      company: run.lead.company,
+      draftMessage: messageText,
+    })
+  }
+
   const channels: 'both' | 'email' | 'linkedin' =
     body?.channels === 'email' || body?.channels === 'linkedin' ? body.channels : 'both'
   const runIds = Array.isArray(body?.runIds)

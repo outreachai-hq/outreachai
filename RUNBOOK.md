@@ -52,3 +52,8 @@ Vercel Hobby/Pro plans limit built-in cron granularity. Configure two external t
 ## 7. Deliverability Incident Response
 - Booked automatically pauses any agent whose recent sends hit >3% bounce rate (`checkAgentGates`), emails the user once per 24h, and enforces max 50 cold sends/day/mailbox + Mon–Fri 9am–6pm recipient-timezone send window.
 - Set `BOOKED_STRICT_DELIVERABILITY=true` in Production to require verified SPF + DKIM + DMARC + 14-day warmup age before launching any agent.
+
+## 24/7 WhatsApp Worker & Media Vault
+- **Zero-Ops Command Bus:** Start the persistent Baileys worker anywhere (`cd webapp && npm run worker:whatsapp` or `docker compose up -d wa-worker`) using the same `DATABASE_URL` and `ENCRYPTION_KEY` as Vercel Production (`https://outreachai.in`).
+- **Single-Leader Socket Lease:** The worker maintains a `35s` PostgreSQL heartbeat lease (`wa_worker_nodes` + `wa_phones.lease_owner_id`) so Vercel Serverless never opens a competing Baileys WebSocket (`440 connectionReplaced` protection).
+- **Cloud Worker Deployments:** Ready-to-use `railway.json` and `render.yaml` manifests are included at the repository root (`/healthz` healthcheck on `WA_WORKER_PORT`).

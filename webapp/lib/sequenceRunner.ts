@@ -10,7 +10,6 @@
 
 import nodemailer from 'nodemailer'
 import { prisma } from './prisma'
-import { safeDecrypt } from './encryption'
 import { isWithinSendWindow, parseSendWindow, isWithinSchedule, type ScheduleShape } from './timezone'
 import { pickSenderForCampaign } from './senderRotation'
 import { sendViaAccount, isSESPermanentBounce, isSendGridPermanentBounce } from './email/transport'
@@ -27,13 +26,17 @@ type ABVariant = {
 
 type SequenceStep = {
   id?: string
-  type: 'visit_profile' | 'connection_request' | 'chat_message' | 'email' | 'wait' | 'wait_until_accepted' | 'condition' | 'whatsapp_message'
+  name?: string
+  type: 'visit_profile' | 'connection_request' | 'chat_message' | 'email' | 'wait' | 'wait_until_accepted' | 'condition' | 'whatsapp_message' | 'call_task'
   waitDays?: number
   message?: string
   subject?: string
   emailAccountId?: string | null
   linkedinAccountId?: string | null
   markAsManual?: boolean
+  // Call task fields
+  title?: string
+  notes?: string
   // A/B testing
   abEnabled?: boolean
   variants?: ABVariant[]
@@ -614,34 +617,21 @@ export async function runStepForCampaignLead(
     }
     const body = stripHtml(applyVars(step.message ?? '', vars))
 
-    // Load user WA settings
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { waApiKey: true, waPhone: true, waBaseUrl: true },
-    })
-    const waApiKey  = user?.waApiKey  ? (safeDecrypt(user.waApiKey)  ?? null) : null
-    const waPhone   = user?.waPhone   ?? null
-    const waBaseUrl = user?.waBaseUrl ?? null
-
-    if (waApiKey && waPhone && waBaseUrl) {
-      // WhatsApp JID format: strip non-digits then append @s.whatsapp.net
-      const chatId = `${cl.lead.phone.replace(/\D/g, '')}@s.whatsapp.net`
-      const res = await fetch(`${waBaseUrl}/api/v2/wa/message/send`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${waApiKey}`,
-          'x-phone': waPhone,
-        },
-        body: JSON.stringify({ chat_id: chatId, message: body }),
+    // Send via OutreachAI's native embedded Baileys WhatsApp engine
+    try {
+      const { sendWhatsAppSmart } = await import('@/lib/whatsapp')
+      const smart = await sendWhatsAppSmart({
+        userId,
+        toPhone: cl.lead.phone,
+        message: body,
       })
-      if (!res.ok) {
-        const errText = await res.text().catch(() => res.statusText)
-        return { errors: [`WhatsApp send failed for lead ${cl.id}: ${errText.slice(0, 200)}`] }
+      if (smart.ok) {
+        await prisma.campaignLead.update({ where: { id: cl.id }, data: advanceData })
+        Activity.whatsappSent({ userId, leadId: cl.leadId, campaignId: cl.campaignId, phone: cl.lead.phone }).catch(() => {})
+        return { tasksCreated: 1 }
       }
-      await prisma.campaignLead.update({ where: { id: cl.id }, data: advanceData })
-      Activity.whatsappSent({ userId, leadId: cl.leadId, campaignId: cl.campaignId, phone: cl.lead.phone }).catch(() => {})
-      return { tasksCreated: 1 } // reuse tasksCreated counter for whatsapp sends
+    } catch {
+      // Fall back to creating a manual WhatsApp task below
     }
 
     // Fallback: create a manual Task
@@ -660,6 +650,45 @@ export async function runStepForCampaignLead(
       userId, leadId: cl.leadId, campaignId: cl.campaignId,
       taskId: task.id, title: task.title, type: 'whatsapp',
     }).catch(() => {})
+    return { tasksCreated: 1 }
+  }
+
+  // ── CALL TASK STEP ──────────────────────────────────────────────────────────
+  if (step.type === 'call_task') {
+    const vars = {
+      firstName: cl.lead.firstName,
+      lastName: cl.lead.lastName ?? '',
+      company: cl.lead.company ?? '',
+      headline: cl.lead.headline ?? '',
+      aiOpener: cl.lead.aiOpener ?? '',
+    }
+    const rawTitle = step.title?.trim() || step.name?.trim() || 'Call prospect'
+    const taskTitle = stripHtml(applyVars(rawTitle, vars)) || 'Call prospect'
+    const rawNotes = step.notes ?? step.message ?? ''
+    const taskNotes = rawNotes ? stripHtml(applyVars(rawNotes, vars)) : null
+
+    const task = await prisma.task.create({
+      data: {
+        userId,
+        leadId: cl.leadId,
+        campaignId: cl.campaignId,
+        type: 'call',
+        title: taskTitle,
+        notes: taskNotes,
+        dueAt: new Date(),
+      },
+    })
+    await prisma.campaignLead.update({ where: { id: cl.id }, data: advanceData })
+    if (task?.id) {
+      Activity.taskCreated({
+        userId,
+        leadId: cl.leadId,
+        campaignId: cl.campaignId,
+        taskId: task.id,
+        title: taskTitle,
+        type: 'call',
+      }).catch(() => {})
+    }
     return { tasksCreated: 1 }
   }
 

@@ -178,7 +178,7 @@ export function BillingCreditsSection({
   hidden?: boolean
   returnPath?: '/billing' | '/settings'
 } = {}) {
-  const { update: updateSession } = useSession()
+  const { data: session, update: updateSession } = useSession()
   const [data, setData] = useState<BillingState | null>(null)
   const [inspector, setInspector] = useState<LiveControlPlanePreview | null>(null)
   const [simLoading, setSimLoading] = useState(false)
@@ -200,11 +200,16 @@ export function BillingCreditsSection({
   const [notice, setNotice] = useState<string | null>(null)
 
   const refreshBalance = useCallback(async () => {
+    // Fetch live Stripe Control Plane preview independently so local wallet renders immediately
+    void fetch('/api/stripe/preview')
+      .then((prevRes) => (prevRes.ok ? (prevRes.json() as Promise<LiveControlPlanePreview>) : null))
+      .then((pJson) => {
+        if (pJson) setInspector(pJson)
+      })
+      .catch(() => {})
+
     try {
-      const [res, prevRes] = await Promise.all([
-        fetch('/api/billing/balance'),
-        fetch('/api/stripe/preview').catch(() => null),
-      ])
+      const res = await fetch('/api/billing/balance')
       if (!res.ok) {
         const err = await res.json().catch(() => ({}))
         setError(err.error || 'Could not load billing balance.')
@@ -212,10 +217,6 @@ export function BillingCreditsSection({
       }
       const json: BillingState = await res.json()
       setData(json)
-      if (prevRes && prevRes.ok) {
-        const pJson = (await prevRes.json().catch(() => null)) as LiveControlPlanePreview | null
-        if (pJson) setInspector(pJson)
-      }
       setError(null)
     } catch {
       setError('Network error loading billing details.')
@@ -271,21 +272,22 @@ export function BillingCreditsSection({
         if (active) setNotice('Stripe Checkout was canceled — no charge was made.')
       }
 
+      // Kick off slow Stripe Control Plane preview without blocking /api/billing/balance
+      void fetch('/api/stripe/preview')
+        .then((pr) => (pr.ok ? (pr.json() as Promise<LiveControlPlanePreview>) : null))
+        .then((pJson) => {
+          if (active && pJson) setInspector(pJson)
+        })
+        .catch(() => {})
+
       try {
-        const [r, pr] = await Promise.all([
-          fetch('/api/billing/balance'),
-          fetch('/api/stripe/preview').catch(() => null),
-        ])
+        const r = await fetch('/api/billing/balance')
         if (!r.ok) {
           const err = await r.json().catch(() => ({}))
           throw new Error(err.error || 'Failed to load billing')
         }
         const json = (await r.json()) as BillingState
         if (active) setData(json)
-        if (pr && pr.ok) {
-          const pJson = (await pr.json().catch(() => null)) as LiveControlPlanePreview | null
-          if (active && pJson) setInspector(pJson)
-        }
       } catch (err) {
         if (active) setError(err instanceof Error ? err.message : 'Failed to load billing')
       } finally {
@@ -490,7 +492,8 @@ export function BillingCreditsSection({
     setTimeout(() => setCopiedCard(false), 2000)
   }
 
-  const activePlan = (data?.plan || 'free').toLowerCase()
+  const sessionPlan = (session?.user as { plan?: string } | undefined)?.plan
+  const activePlan = (data?.plan || sessionPlan || 'free').toLowerCase()
   const activeEntitlements = data?.activeEntitlements ?? []
   const isProEntitled =
     Boolean(data?.hasProSubscription) ||

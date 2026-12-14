@@ -30,6 +30,7 @@ export async function GET(
               firstName: true,
               lastName: true,
               email: true,
+              phone: true,
               company: true,
               linkedinUrl: true,
               headline: true,
@@ -108,4 +109,24 @@ export async function PATCH(
   })
 
   return NextResponse.json(updated)
+}
+
+export async function DELETE(
+  _req: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const session = await auth()
+  if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const { id } = await params
+
+  const existing = await prisma.campaign.findFirst({
+    where: { id, userId: session.user.id },
+    select: { id: true },
+  })
+  if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+
+  await prisma.campaign.delete({ where: { id: existing.id } })
+
+  return NextResponse.json({ ok: true, success: true })
 }

@@ -3,7 +3,7 @@
 import { useState, useEffect, useLayoutEffect } from 'react'
 import Link from 'next/link'
 import { useSession, signOut } from 'next-auth/react'
-import { Copy, Check, User, Puzzle, Plus, Trash2, Mail, Bot, Eye, EyeOff, Webhook, Loader2, Terminal, Lock, Search, CheckCircle2, CalendarDays, Globe, ArrowRight, Circle } from 'lucide-react'
+import { Copy, Check, User, Puzzle, Plus, Trash2, Mail, Bot, Eye, EyeOff, Webhook, Loader2, Terminal, Lock, Search, CheckCircle2, CalendarDays, Globe, ArrowRight, Circle, Phone, TrendingUp } from 'lucide-react'
 import { cn } from '@/lib/cn'
 import { WEBHOOK_EVENTS, type WebhookEvent } from '@/lib/webhooks'
 import { SnippetsSection } from '@/components/SnippetsSection'
@@ -641,15 +641,13 @@ export default function SettingsPage() {
     }))
   }
 
-  // ── WhatsApp (mfapis) ──────────────────────────────────────────────────────
-  const WA_DEFAULT_BASE_URL = 'https://app2.mfapis.club'
+  // ── WhatsApp (Native OutreachAI Baileys Engine — zero external gateway) ────
   type WaPhone = { phone_id: string; org_phone: string | null; wa_state: string; is_ready: boolean; qr_code: string | null }
-  const [waForm, setWaForm]       = useState({ waApiKey: '', waBaseUrl: WA_DEFAULT_BASE_URL, waWebhookSecret: '' })
-  const [waSaved, setWaSaved]     = useState<Record<string, string>>({ waApiKey: '', waPhone: '', waBaseUrl: '', waWebhookSecret: '' })
+  const [waForm, setWaForm]       = useState({ waWebhookSecret: '' })
+  const [waSaved, setWaSaved]     = useState<Record<string, string>>({ waApiKey: '', waPhone: '', waWebhookSecret: '', orgId: '' })
   const [waSaving, setWaSaving]   = useState(false)
   const [waError, setWaError]     = useState<string | null>(null)
   const [waOk, setWaOk]           = useState(false)
-  const [waShowKey, setWaShowKey] = useState(false)
   const [waShowSecret, setWaShowSecret] = useState(false)
   // Phone connection
   const [waPhones, setWaPhones]   = useState<WaPhone[]>([])
@@ -667,22 +665,7 @@ export default function SettingsPage() {
   const [waPairLoading, setWaPairLoading]   = useState(false)
   const [waPairConnected, setWaPairConnected] = useState(false)
 
-  const waCredentialsSet = !!(waSaved.waApiKey && waSaved.waBaseUrl)
-
-  useEffect(() => {
-    fetch('/api/settings/whatsapp')
-      .then(r => r.json())
-      .then(d => {
-        const baseUrl = d.waBaseUrl ?? ''
-        setWaSaved({ waApiKey: d.waApiKey ?? '', waPhone: d.waPhone ?? '', waBaseUrl: baseUrl, waWebhookSecret: d.waWebhookSecret ?? '' })
-        // Pre-fill form with saved base URL (or keep the default)
-        if (baseUrl) setWaForm(prev => ({ ...prev, waBaseUrl: baseUrl }))
-      })
-      .catch(() => {})
-  }, [])
-
   const loadWaPhones = (showSpinner = false) => {
-    if (!waCredentialsSet) return
     if (showSpinner) setWaPhoneLoading(true)
     fetch('/api/settings/whatsapp/phone')
       .then(r => r.json())
@@ -703,17 +686,28 @@ export default function SettingsPage() {
   }
 
   useEffect(() => {
-    if (waCredentialsSet) loadWaPhones(true)
-  }, [waCredentialsSet]) // eslint-disable-line react-hooks/exhaustive-deps
+    fetch('/api/settings/whatsapp')
+      .then(r => r.json())
+      .then(d => {
+        setWaSaved({
+          waApiKey: d.waApiKey ?? '',
+          waPhone: d.waPhone ?? '',
+          waWebhookSecret: d.waWebhookSecret ?? '',
+          orgId: d.orgId ?? '',
+        })
+      })
+      .catch(() => {})
+    loadWaPhones(true)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Poll every 5s while any phone is not connected
+  // Poll every 5s while any phone session is waiting to connect
   useEffect(() => {
-    if (!waCredentialsSet) return
+    if (waPhones.length === 0 || waPhones.every(p => p.wa_state === 'CONNECTED')) return
     const t = setInterval(() => {
-      if (!waPhones.every(p => p.wa_state === 'CONNECTED')) loadWaPhones()
+      loadWaPhones()
     }, 5000)
     return () => clearInterval(t)
-  }, [waCredentialsSet, waPhones]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [waPhones]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Auto-close QR/pair dialogs when phone connects
   useEffect(() => {
@@ -733,24 +727,21 @@ export default function SettingsPage() {
   async function saveWaSettings() {
     setWaSaving(true); setWaError(null)
     const payload: Record<string, string> = {}
-    if (waForm.waApiKey.trim())        payload.waApiKey        = waForm.waApiKey.trim()
-    if (waForm.waBaseUrl.trim())       payload.waBaseUrl       = waForm.waBaseUrl.trim()
     if (waForm.waWebhookSecret.trim()) payload.waWebhookSecret = waForm.waWebhookSecret.trim()
-    if (Object.keys(payload).length === 0) { setWaError('Fill in at least one field'); setWaSaving(false); return }
+    if (Object.keys(payload).length === 0) { setWaError('Enter a webhook secret to save'); setWaSaving(false); return }
     const res = await fetch('/api/settings/whatsapp', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
     })
     if (!res.ok) { const d = await res.json(); setWaError(d.error ?? 'Failed'); setWaSaving(false); return }
     setWaSaved(prev => ({ ...prev, ...payload }))
-    setWaForm({ waApiKey: '', waBaseUrl: '', waWebhookSecret: '' })
+    setWaForm({ waWebhookSecret: '' })
     setWaOk(true); setTimeout(() => setWaOk(false), 2500)
     setWaSaving(false)
-    loadWaPhones(true)
   }
 
   async function disconnectWa() {
     await fetch('/api/settings/whatsapp', { method: 'DELETE' })
-    setWaSaved({ waApiKey: '', waPhone: '', waBaseUrl: '', waWebhookSecret: '' })
+    setWaSaved(prev => ({ ...prev, waPhone: '', waWebhookSecret: '' }))
     setWaPhones([])
   }
 
@@ -923,12 +914,26 @@ export default function SettingsPage() {
             Connect your email, LinkedIn, AI engine, and outreach preferences in one place.
           </p>
         </div>
-        <Link
-          href="/billing"
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition-colors"
-        >
-          Plans &amp; Billing <ArrowRight className="w-3.5 h-3.5" />
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/settings/pipeline"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 shadow-sm transition-colors"
+          >
+            <TrendingUp className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" /> Pipeline Stages
+          </Link>
+          <Link
+            href="/calls"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 shadow-sm transition-colors"
+          >
+            <Phone className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> Calls &amp; Dialer
+          </Link>
+          <Link
+            href="/billing"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition-colors"
+          >
+            Plans &amp; Billing <ArrowRight className="w-3.5 h-3.5" />
+          </Link>
+        </div>
       </div>
 
       {/* Quick Setup Cards */}
@@ -1081,6 +1086,27 @@ export default function SettingsPage() {
                 </div>
               </div>
             ))}
+            <div className="pt-2 border-t border-gray-100 dark:border-gray-800">
+              <p className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-1 px-2.5">
+                CRM &amp; Voice
+              </p>
+              <div className="space-y-0.5">
+                <Link
+                  href="/settings/pipeline"
+                  className="w-full flex items-center justify-between px-2.5 py-2 text-xs sm:text-sm rounded-xl text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 font-medium transition-colors"
+                >
+                  <span>Pipeline Stages</span>
+                  <ArrowRight className="w-3.5 h-3.5 text-gray-400" />
+                </Link>
+                <Link
+                  href="/calls"
+                  className="w-full flex items-center justify-between px-2.5 py-2 text-xs sm:text-sm rounded-xl text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 font-medium transition-colors"
+                >
+                  <span>Calls &amp; Dialer</span>
+                  <ArrowRight className="w-3.5 h-3.5 text-gray-400" />
+                </Link>
+              </div>
+            </div>
           </nav>
         </aside>
 
@@ -1549,12 +1575,12 @@ export default function SettingsPage() {
                         <p className="text-sm font-medium text-gray-900 dark:text-white">{acc.name}</p>
                         <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
                           {acc.provider === 'ses'
-                            ? <>{acc.email} · AWS SES · {(acc as any).awsRegion}</>
+                            ? <>{acc.email} · AWS SES{(acc as { awsRegion?: string }).awsRegion ? ` · ${(acc as { awsRegion?: string }).awsRegion}` : ''}</>
                             : acc.provider === 'sendgrid'
                             ? <>{acc.email} · SendGrid</>
                             : acc.provider === 'resend'
                             ? <>{acc.email} · <span className="text-emerald-600 dark:text-emerald-400">Verified Link · Reply-To Active</span></>
-                            : <>{acc.email} · {acc.smtpHost}:{acc.smtpPort}</>
+                            : <>{acc.email}{acc.smtpHost ? ` · ${acc.smtpHost}:${acc.smtpPort ?? 587}` : ''}</>
                           }
                           {acc.dailyLimit !== undefined && <> · {acc.dailyLimit}/day</>}
                           {acc.warmupActive && <> · <span className="text-amber-600">warming</span></>}
@@ -1908,92 +1934,128 @@ export default function SettingsPage() {
           </div>
         </div>
 
-        {/* WhatsApp */}
+        {/* WhatsApp — Native OutreachAI Baileys Engine */}
         <div id="whatsapp" hidden={!isSectionVisible('whatsapp')} className={cn('bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6', !isSectionVisible('whatsapp') && 'hidden')}>
-          <div className="flex items-center justify-between mb-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
             <div className="flex items-center gap-3">
               <div className="flex items-center justify-center w-9 h-9 rounded-lg" style={{ backgroundColor: '#dcfce7' }}>
                 <span className="text-lg leading-none">📱</span>
               </div>
               <div>
-                <h2 className="text-base font-semibold text-gray-900 dark:text-white">WhatsApp</h2>
-                <p className="text-xs text-gray-500 dark:text-gray-400">Connect your mfapis instance to send and receive WhatsApp messages in sequences.</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-base font-semibold text-gray-900 dark:text-white">WhatsApp</h2>
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300">
+                    Native Baileys Engine · Built-In
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300">
+                    24/7 Worker Bus + Media Vault Ready
+                  </span>
+                </div>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  Link your WhatsApp device directly via QR or 8-digit pairing code — powered natively by OutreachAI&apos;s built-in multi-device engine &amp; PostgreSQL chat persistence (zero external gateway required).
+                </p>
               </div>
             </div>
-            {(waSaved.waApiKey || waSaved.waBaseUrl) && (
-              <button onClick={disconnectWa} className="text-xs text-red-500 hover:text-red-700 font-medium">Disconnect</button>
-            )}
+            <div className="flex items-center gap-2">
+              <a
+                href="/whatsapp"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800"
+              >
+                Open WhatsApp Hub →
+              </a>
+              {waSaved.waPhone && (
+                <button onClick={disconnectWa} className="text-xs text-red-500 hover:text-red-700 font-medium">Disconnect</button>
+              )}
+            </div>
           </div>
 
-          {/* WhatsApp setup guide */}
           {waShowGuide && (
             <div className="mb-5 border border-green-200 dark:border-green-900 rounded-xl overflow-hidden">
-              <div className="px-4 py-3 bg-green-50 dark:bg-green-950/30 border-b border-green-100 dark:border-green-900/50 space-y-3">
-                <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">3 steps · takes ~10 minutes</p>
-                <div className="flex gap-3">
-                  <div className="w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 mt-0.5 text-white text-xs font-bold" style={{ backgroundColor: '#25D366' }}>1</div>
-                  <div>
-                    <p className="text-sm font-medium text-gray-800 dark:text-gray-200">Get a hosted mfapis account</p>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">mfapis is the backend service that bridges WhatsApp Web and OutreachAI. You need a Base URL and an Org API Key from your mfapis instance.</p>
-                    <a href="https://app2.mfapis.club" target="_blank" rel="noopener noreferrer" className="inline-block mt-1.5 text-xs font-medium hover:underline" style={{ color: '#25D366' }}>app2.mfapis.club →</a>
-                  </div>
-                </div>
-                <div className="flex gap-3">
-                  <div className="w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 mt-0.5 text-white text-xs font-bold" style={{ backgroundColor: '#25D366' }}>2</div>
-                  <div>
-                    <p className="text-sm font-medium text-gray-800 dark:text-gray-200">Copy your Base URL and Org API Key</p>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">In your mfapis dashboard, find the Base URL (e.g. <code className="bg-gray-100 dark:bg-gray-700 px-1 rounded text-[11px]">https://app2.mfapis.club</code>) and your organisation&apos;s API key. Paste both below.</p>
-                  </div>
-                </div>
-                <div className="flex gap-3">
-                  <div className="w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 mt-0.5 text-white text-xs font-bold" style={{ backgroundColor: '#25D366' }}>3</div>
-                  <div>
-                    <p className="text-sm font-medium text-gray-800 dark:text-gray-200">Register the inbound webhook URL</p>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">In mfapis, add this webhook URL so incoming WhatsApp replies reach OutreachAI:</p>
-                    <code className="block mt-1 bg-gray-100 dark:bg-gray-800 px-2 py-1 rounded text-[11px] font-mono break-all text-gray-700 dark:text-gray-300">
-                      {typeof window !== 'undefined' ? window.location.origin : 'https://outreachai.in'}/api/webhooks/whatsapp
-                    </code>
-                  </div>
-                </div>
+              <div className="px-4 py-3 bg-green-50 dark:bg-green-950/30 border-b border-green-100 dark:border-green-900/50 space-y-2.5 text-xs text-gray-700 dark:text-gray-300">
+                <p className="font-semibold uppercase tracking-wider text-gray-500">How Native WhatsApp Linking Works</p>
+                <p>1. Click <strong>Add phone</strong> below to create an encrypted PostgreSQL-backed Baileys session.</p>
+                <p>2. Scan the <strong>QR</strong> code (or click <strong>Link</strong> for an 8-digit pairing code) from WhatsApp → Linked Devices.</p>
+                <p>3. All inbound &amp; outbound messages, scheduled queues, AI auto-replies, tickets, and signed webhooks run natively inside OutreachAI.</p>
               </div>
             </div>
           )}
 
-          {/* Step 1 — credentials */}
+          {/* Connected Phones — Always available natively */}
           <div className="space-y-3 mb-5">
             <div className="flex items-center justify-between">
-              <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide">Step 1 — mfapis credentials</p>
-              <button onClick={() => setWaShowGuide(g => !g)} className="text-xs text-gray-500 dark:text-gray-400 hover:underline">
-                {waShowGuide ? 'Hide setup guide ↑' : 'Setup guide ↓'}
-              </button>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Base URL</label>
-              <input type="url" placeholder={WA_DEFAULT_BASE_URL}
-                value={waForm.waBaseUrl}
-                onChange={e => setWaForm(p => ({ ...p, waBaseUrl: e.target.value }))}
-                className="w-full px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#25D366]"
-              />
-              {waSaved.waBaseUrl && <p className="text-xs text-gray-400 mt-1">Saved: {waSaved.waBaseUrl}</p>}
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Org API Key</label>
-              <div className="relative">
-                <input type={waShowKey ? 'text' : 'password'} placeholder="mfapis org API key"
-                  value={waForm.waApiKey}
-                  onChange={e => setWaForm(p => ({ ...p, waApiKey: e.target.value }))}
-                  className="w-full pr-9 pl-3 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#25D366]"
-                />
-                <button type="button" onClick={() => setWaShowKey(p => !p)} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600">
-                  {waShowKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              <div className="flex items-center gap-3">
+                <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide">Connected WhatsApp Sessions</p>
+                <button onClick={() => setWaShowGuide(g => !g)} className="text-xs text-gray-500 dark:text-gray-400 hover:underline">
+                  {waShowGuide ? 'Hide guide ↑' : 'How it works ↓'}
                 </button>
               </div>
-              {waSaved.waApiKey && <p className="text-xs text-gray-400 mt-1">Saved: {waSaved.waApiKey}</p>}
+              <button onClick={addWaPhone} disabled={waPhoneAdding}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-white px-3 py-1.5 rounded-lg disabled:opacity-50 transition-colors cursor-pointer"
+                style={{ backgroundColor: '#25D366' }}>
+                {waPhoneAdding ? <Loader2 className="w-3 h-3 animate-spin" /> : <Plus className="w-3 h-3" />}
+                Add phone
+              </button>
             </div>
+
+            {waPhoneLoading ? (
+              <p className="text-xs text-gray-400">Loading phones…</p>
+            ) : waPhones.length === 0 ? (
+              <p className="text-xs text-gray-400">No phones linked yet. Click &ldquo;Add phone&rdquo; to create a native session, then scan the QR code or use an 8-digit pairing code.</p>
+            ) : (
+              <div className="space-y-2">
+                {waPhones.map(phone => {
+                  const connected = phone.wa_state === 'CONNECTED'
+                  return (
+                    <div key={phone.phone_id} className={`flex items-center gap-3 p-3 rounded-lg border text-sm transition-colors ${connected ? 'border-green-200 bg-green-50 dark:border-green-800 dark:bg-green-950/30' : 'border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800'}`}>
+                      <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 text-sm ${connected ? 'bg-green-100 dark:bg-green-900' : 'bg-gray-200 dark:bg-gray-700'}`}>
+                        {connected ? '✅' : '📵'}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="font-medium text-gray-900 dark:text-white text-xs">
+                          {phone.org_phone ? `+${phone.org_phone}` : `Session ${phone.phone_id.slice(0, 8)}`}
+                        </p>
+                        <p className={`text-xs mt-0.5 ${connected ? 'text-green-600' : 'text-gray-400'}`}>
+                          {connected ? 'Connected' : phone.qr_code ? 'Waiting for scan' : 'Disconnected'}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {!connected && (
+                          <>
+                            <button onClick={() => showWaQr(phone)}
+                              className="text-xs px-2 py-1 rounded-md border border-gray-200 dark:border-gray-700 hover:bg-white dark:hover:bg-gray-700 transition-colors cursor-pointer">
+                              QR
+                            </button>
+                            <button onClick={() => { setWaPairPhone(phone); setWaPairCode(null); setWaPairNumber(''); setWaPairOpen(true) }}
+                              className="text-xs px-2 py-1 rounded-md border border-gray-200 dark:border-gray-700 hover:bg-white dark:hover:bg-gray-700 transition-colors cursor-pointer">
+                              Link
+                            </button>
+                          </>
+                        )}
+                        <button onClick={() => deleteWaPhone(phone)} className="text-xs px-2 py-1 rounded-md text-red-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950 transition-colors cursor-pointer">
+                          ✕
+                        </button>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Native API & Webhook Signing Settings */}
+          <div className="border-t border-gray-100 dark:border-gray-800 pt-5 space-y-3">
+            <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide">Native API &amp; Webhook Security</p>
+            {waSaved.waApiKey && (
+              <div className="p-3 bg-gray-50 dark:bg-gray-800 rounded-lg text-xs text-gray-500 dark:text-gray-400 font-mono">
+                Native Organization API Key: <span className="text-gray-700 dark:text-gray-300">{waSaved.waApiKey}</span>
+                <br />
+                Native REST Base Path: <span className="text-gray-700 dark:text-gray-300">{typeof window !== 'undefined' ? window.location.origin : 'https://outreachai.in'}/api/v2/wa</span>
+              </div>
+            )}
             <div>
-              <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Webhook Secret <span className="font-normal text-gray-400">(optional)</span></label>
+              <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Inbound Webhook HMAC Secret <span className="font-normal text-gray-400">(optional)</span></label>
               <div className="relative">
-                <input type={waShowSecret ? 'text' : 'password'} placeholder="HMAC secret for verifying inbound webhooks"
+                <input type={waShowSecret ? 'text' : 'password'} placeholder="Optional HMAC secret for /api/webhooks/whatsapp"
                   value={waForm.waWebhookSecret}
                   onChange={e => setWaForm(p => ({ ...p, waWebhookSecret: e.target.value }))}
                   className="w-full pr-9 pl-3 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#25D366]"
@@ -2003,78 +2065,13 @@ export default function SettingsPage() {
                 </button>
               </div>
             </div>
-            <div className="p-3 bg-gray-50 dark:bg-gray-800 rounded-lg text-xs text-gray-500 dark:text-gray-400 font-mono">
-              Inbound webhook URL (register this in mfapis):<br />
-              <span className="text-gray-700 dark:text-gray-300 break-all select-all">
-                {typeof window !== 'undefined' ? window.location.origin : 'https://outreachai.in'}/api/webhooks/whatsapp
-              </span>
-            </div>
             {waError && <p className="text-xs text-red-500">{waError}</p>}
             <button onClick={saveWaSettings} disabled={waSaving}
-              className="px-4 py-2 text-sm font-semibold text-white rounded-lg transition-colors disabled:opacity-50"
+              className="px-4 py-2 text-sm font-semibold text-white rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
               style={{ backgroundColor: '#25D366' }}>
-              {waOk ? '✓ Saved' : waSaving ? 'Saving…' : 'Save credentials'}
+              {waOk ? '✓ Saved' : waSaving ? 'Saving…' : 'Save webhook secret'}
             </button>
           </div>
-
-          {/* Step 2 — phone connection (only shown once credentials saved) */}
-          {waCredentialsSet && (
-            <div className="border-t border-gray-100 dark:border-gray-800 pt-5 space-y-3">
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide">Step 2 — connect a phone</p>
-                <button onClick={addWaPhone} disabled={waPhoneAdding}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-white px-3 py-1.5 rounded-lg disabled:opacity-50 transition-colors"
-                  style={{ backgroundColor: '#25D366' }}>
-                  {waPhoneAdding ? <Loader2 className="w-3 h-3 animate-spin" /> : <Plus className="w-3 h-3" />}
-                  Add phone
-                </button>
-              </div>
-
-              {waPhoneLoading ? (
-                <p className="text-xs text-gray-400">Loading phones…</p>
-              ) : waPhones.length === 0 ? (
-                <p className="text-xs text-gray-400">No phones yet. Click &ldquo;Add phone&rdquo; to create a session, then scan the QR code.</p>
-              ) : (
-                <div className="space-y-2">
-                  {waPhones.map(phone => {
-                    const connected = phone.wa_state === 'CONNECTED'
-                    return (
-                      <div key={phone.phone_id} className={`flex items-center gap-3 p-3 rounded-lg border text-sm transition-colors ${connected ? 'border-green-200 bg-green-50 dark:border-green-800 dark:bg-green-950/30' : 'border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800'}`}>
-                        <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 text-sm ${connected ? 'bg-green-100 dark:bg-green-900' : 'bg-gray-200 dark:bg-gray-700'}`}>
-                          {connected ? '✅' : '📵'}
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <p className="font-medium text-gray-900 dark:text-white text-xs">
-                            {phone.org_phone ? `+${phone.org_phone}` : 'Linking…'}
-                          </p>
-                          <p className={`text-xs mt-0.5 ${connected ? 'text-green-600' : 'text-gray-400'}`}>
-                            {connected ? 'Connected' : phone.qr_code ? 'Waiting for scan' : 'Disconnected'}
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {!connected && (
-                            <>
-                              <button onClick={() => showWaQr(phone)}
-                                className="text-xs px-2 py-1 rounded-md border border-gray-200 dark:border-gray-700 hover:bg-white dark:hover:bg-gray-700 transition-colors">
-                                QR
-                              </button>
-                              <button onClick={() => { setWaPairPhone(phone); setWaPairCode(null); setWaPairNumber(''); setWaPairOpen(true) }}
-                                className="text-xs px-2 py-1 rounded-md border border-gray-200 dark:border-gray-700 hover:bg-white dark:hover:bg-gray-700 transition-colors">
-                                Link
-                              </button>
-                            </>
-                          )}
-                          <button onClick={() => deleteWaPhone(phone)} className="text-xs px-2 py-1 rounded-md text-red-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950 transition-colors">
-                            ✕
-                          </button>
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
-          )}
         </div>
 
         {/* QR code modal */}

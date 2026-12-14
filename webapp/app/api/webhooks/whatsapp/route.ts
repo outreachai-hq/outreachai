@@ -25,7 +25,9 @@ function phonesMatch(a: string, b: string): boolean {
 function verifySignature(body: string, secret: string, header: string | null): boolean {
   if (!secret || !header) return !secret // allow through if no secret configured
   const expected = crypto.createHmac('sha256', secret).update(body).digest('hex')
-  return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(header))
+  const normalizedHeader = header.replace(/^sha256=/i, '').trim()
+  if (expected.length !== normalizedHeader.length) return false
+  return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(normalizedHeader))
 }
 
 export async function POST(req: NextRequest) {
@@ -76,7 +78,11 @@ export async function POST(req: NextRequest) {
   }
 
   // Only handle inbound messages (from_me = false)
-  if (eventType !== 'message.created' && eventType !== 'org.message.new') {
+  if (
+    eventType !== 'message.created' &&
+    eventType !== 'message.received' &&
+    eventType !== 'org.message.new'
+  ) {
     return NextResponse.json({ ok: true })
   }
 
@@ -88,6 +94,19 @@ export async function POST(req: NextRequest) {
   if (!chatId) return NextResponse.json({ ok: true })
 
   const senderPhone = jidToPhone(chatId)
+
+  // Trigger autonomous Booked reply loop, meeting CONFIRM/RESCHEDULE, and STOP opt-out even if no CampaignLead matches
+  if (body?.trim()) {
+    import('@/lib/booked/whatsappReplyHandler')
+      .then(({ handleInboundWhatsAppMessage }) =>
+        handleInboundWhatsAppMessage({
+          userId: user.id,
+          fromPhone: senderPhone,
+          body,
+        }),
+      )
+      .catch(() => {})
+  }
 
   // Find the lead by phone number
   const leads = await prisma.lead.findMany({

@@ -8,6 +8,7 @@ export const STRIPE_API_VERSION = '2026-05-27.dahlia' as const
 /** Base Tier-1 outcome unit prices in USD cents. */
 export const PRICE_CENTS = {
   lead_researched: 5,
+  contact_unlocked: 150,
   positive_reply: 200,
   meeting_verified: 2500,
 } as const
@@ -40,6 +41,18 @@ export const METER_SPECS: Record<
       { upTo: 1000, unitAmountCents: 5 },
       { upTo: 10000, unitAmountCents: 4 },
       { upTo: 'inf', unitAmountCents: 3 },
+    ],
+  },
+  contact_unlocked: {
+    displayName: 'Contact Escrow Unlock',
+    eventName: 'booked_contact_unlocked',
+    lookupKey: 'booked_contact_unlocked_tiered_v1',
+    legacyLookupKey: 'booked_contact_unlocked',
+    unitAmountCents: PRICE_CENTS.contact_unlocked,
+    tiers: [
+      { upTo: 100, unitAmountCents: 150 },
+      { upTo: 500, unitAmountCents: 125 },
+      { upTo: 'inf', unitAmountCents: 100 },
     ],
   },
   positive_reply: {
@@ -476,7 +489,9 @@ export async function ensureCustomer(userId: string): Promise<string> {
     where: { id: userId },
     select: { id: true, email: true, name: true, stripeCustomerId: true },
   })
-  if (user.stripeCustomerId) return user.stripeCustomerId
+  if (user.stripeCustomerId && !user.stripeCustomerId.startsWith('cus_sandbox_')) {
+    return user.stripeCustomerId
+  }
 
   const stripe = getStripe()
   const customer = await stripe.customers.create({
@@ -505,7 +520,9 @@ export async function ensureMeteredSubscription(
     where: { id: userId },
     select: { stripeSubscriptionId: true },
   })
-  if (user.stripeSubscriptionId) return user.stripeSubscriptionId
+  if (user.stripeSubscriptionId && !user.stripeSubscriptionId.startsWith('sub_sandbox_')) {
+    return user.stripeSubscriptionId
+  }
 
   const stripe = getStripe()
   const tieredKeys = (Object.keys(METER_SPECS) as OutcomeType[]).map(

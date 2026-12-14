@@ -2,6 +2,12 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getUserId } from '@/lib/getUserId'
 import { prisma } from '@/lib/prisma'
 import { applyTransition } from '@/lib/booked/runner'
+import {
+  applyContactEscrowToLead,
+  getRunUnlockReason,
+  getUnlockBuyoutPriceCents,
+  maskEmail,
+} from '@/lib/booked/contactEscrow'
 
 const NON_RESUMABLE_STEPS = new Set(['failed', 'closed', 'completed'])
 
@@ -74,7 +80,20 @@ export async function GET(
       : Promise.resolve(null),
   ])
 
-  return NextResponse.json({ run, messages, booking })
+  const unlockReason = getRunUnlockReason(run)
+  const unlocked = unlockReason !== null
+  const safeRun = {
+    ...run,
+    contactEscrowed: !unlocked,
+    unlockReason,
+    unlockPriceCents: getUnlockBuyoutPriceCents(0),
+    lead: applyContactEscrowToLead(run.lead, unlocked),
+  }
+  const safeMessages = unlocked
+    ? messages
+    : messages.map((m) => ({ ...m, to: maskEmail(m.to) || '••••@••••.com' }))
+
+  return NextResponse.json({ run: safeRun, messages: safeMessages, booking })
 }
 
 export async function POST(

@@ -24,24 +24,32 @@ export async function GET(
   if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const { id } = await params
 
-  const company = await prisma.company.findFirst({
-    where: { id, userId: session.user.id },
-    include: {
-      contacts: {
-        orderBy: { createdAt: 'desc' },
-        select: { id: true, name: true, headline: true, linkedinUrl: true, status: true },
-        take: 200,
+  const userId = session.user.id
+  const [company, deals] = await Promise.all([
+    prisma.company.findFirst({
+      where: { id, userId },
+      include: {
+        contacts: {
+          orderBy: { createdAt: 'desc' },
+          select: { id: true, name: true, headline: true, linkedinUrl: true, status: true },
+          take: 200,
+        },
+        leads: {
+          orderBy: { createdAt: 'desc' },
+          select: { id: true, firstName: true, lastName: true, email: true, headline: true, status: true, leadListId: true },
+          take: 200,
+        },
       },
-      leads: {
-        orderBy: { createdAt: 'desc' },
-        select: { id: true, firstName: true, lastName: true, email: true, headline: true, status: true, leadListId: true },
-        take: 200,
-      },
-    },
-  })
+    }),
+    prisma.deal.findMany({
+      where: { companyId: id, userId },
+      include: { stage: true },
+      orderBy: { createdAt: 'desc' },
+    }),
+  ])
   if (!company) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
-  return NextResponse.json({ company })
+  return NextResponse.json({ company: { ...company, deals } })
 }
 
 export async function PATCH(

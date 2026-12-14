@@ -23,13 +23,14 @@ import {
 type DraftRecipient = {
   name: string
   email?: string | null
+  phone?: string | null
   company?: string | null
   linkedinUrl?: string | null
 }
 
 type Draft = {
   id:             string
-  channel:        'email' | 'linkedin' | 'sms'
+  channel:        'email' | 'linkedin' | 'sms' | 'whatsapp'
   subject:        string | null
   body:           string
   conversationId: string | null
@@ -57,11 +58,13 @@ const CHANNEL_FILTERS: Array<{ key: string; label: string }> = [
   { key: '',         label: 'All'      },
   { key: 'email',    label: 'Email'    },
   { key: 'linkedin', label: 'LinkedIn' },
+  { key: 'whatsapp', label: 'WhatsApp' },
 ]
 
 function channelIcon(c: Draft['channel']) {
   if (c === 'email')    return <Mail className="w-3.5 h-3.5" />
   if (c === 'linkedin') return <Link2 className="w-3.5 h-3.5" />
+  if (c === 'whatsapp') return <MessageSquare className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
   return <MessageSquare className="w-3.5 h-3.5" />
 }
 
@@ -559,6 +562,11 @@ export default function OutreachQueuePage() {
                       >
                         <div className="flex items-center gap-1.5 mb-1">
                           <span className="text-gray-400 flex-shrink-0">{channelIcon(d.channel)}</span>
+                          {d.channel === 'whatsapp' && (
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-900/40 border border-emerald-200 dark:border-emerald-800 px-1.5 py-0.5 rounded">
+                              WhatsApp
+                            </span>
+                          )}
                           {d.createdByAi && (
                             <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-200 bg-violet-100 dark:bg-violet-900/40 px-1.5 py-0.5 rounded">
                               <Sparkles className="w-2.5 h-2.5" /> AI
@@ -662,6 +670,12 @@ export default function OutreachQueuePage() {
                             </span>
                           )}
                         </span>
+                        {selected.channel === 'whatsapp' && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-900/40 border border-emerald-200 dark:border-emerald-800 px-2 py-0.5 rounded-full">
+                            <MessageSquare className="w-3 h-3" />
+                            WhatsApp
+                          </span>
+                        )}
                         {selected.recipient?.company && (
                           <span className="inline-flex items-center gap-1 text-xs text-gray-600 dark:text-gray-300 bg-gray-100 dark:bg-gray-800 px-2 py-0.5 rounded-full">
                             <Building2 className="w-3 h-3 text-gray-400" />
@@ -671,6 +685,11 @@ export default function OutreachQueuePage() {
                         {selected.recipient?.email && (
                           <span className="text-xs text-gray-500 dark:text-gray-400">
                             {selected.recipient.email}
+                          </span>
+                        )}
+                        {selected.recipient?.phone && (
+                          <span className="text-xs text-gray-500 dark:text-gray-400">
+                            {selected.recipient.phone}
                           </span>
                         )}
                         {selected.recipient?.linkedinUrl && (

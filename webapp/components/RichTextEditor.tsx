@@ -52,7 +52,7 @@ export function RichTextEditor({ value, onChange, disabled, placeholder }: RichT
   const prompt = usePrompt()
   const editor = useEditor({
     extensions: [
-      StarterKit.configure({ codeBlock: false }),
+      StarterKit.configure({ link: false, codeBlock: false }),
       Link.configure({ openOnClick: false, HTMLAttributes: { class: 'text-blue-600 underline cursor-pointer' } }),
       Placeholder.configure({ placeholder: placeholder ?? 'Write your email body here…' }),
     ],

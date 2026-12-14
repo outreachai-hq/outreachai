@@ -11,9 +11,9 @@ export async function PATCH(
   if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const { id } = await params
-  const body = await req.json()
+  const body = await req.json().catch(() => ({}))
 
-  if (body.status !== 'cancelled') {
+  if (!body || typeof body !== 'object' || body.status !== 'cancelled') {
     return NextResponse.json({ error: 'Only cancellation is supported' }, { status: 400 })
   }
 
@@ -29,6 +29,10 @@ export async function PATCH(
 
   if (booking.meetingPage.userId !== session.user.id) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+
+  if (new Date(booking.startAt).getTime() <= Date.now()) {
+    return NextResponse.json({ error: 'Cannot cancel a past meeting' }, { status: 400 })
   }
 
   const updated = await prisma.booking.update({

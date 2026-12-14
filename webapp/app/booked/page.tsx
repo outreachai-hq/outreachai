@@ -12,20 +12,25 @@ import {
   CreditCard,
   ExternalLink,
   Loader2,
+  Lock,
   Mail,
+  MessageCircle,
   Pause,
   Play,
   RefreshCw,
   Search,
   Send,
   Settings2,
+  ShieldCheck,
   Sparkles,
+  Unlock,
   X,
   Zap,
 } from 'lucide-react'
 import AppShell from '@/components/AppShell'
 import { ConnectEmailForm } from '@/components/ConnectEmailForm'
 import { useToast } from '@/components/ToastProvider'
+import WhatsAppMediaBar, { type WaAttachedMedia } from '@/components/WhatsAppMediaBar'
 import { BookedWizard } from '@/components/booked/BookedWizard'
 import { BookedRunDrawer } from '@/components/booked/BookedRunDrawer'
 import { LinkedInAutopilotBanner } from '@/components/LinkedInAutopilotBanner'
@@ -52,15 +57,18 @@ const NO_DM_STEPS = new Set([
 ])
 
 const FUNNEL_LABELS: Array<{ key: string; label: string }> = [
+  { key: 'research', label: 'Researching' },
   { key: 'draft', label: 'Drafting' },
   { key: 'awaiting_approval', label: 'Approval Queue' },
   { key: 'send', label: 'Ready to Send' },
   { key: 'waiting_reply', label: 'Waiting Reply' },
+  { key: 'reply_received', label: 'Reply Received' },
   { key: 'classifying', label: 'Classifying' },
   { key: 'handling_objection', label: 'Rebuttal' },
   { key: 'booking', label: 'Booking' },
   { key: 'meeting_proposed', label: 'Meeting Pending' },
   { key: 'meeting_verified', label: 'Verified' },
+  { key: 'completed', label: 'Completed' },
   { key: 'closed', label: 'Closed' },
   { key: 'failed', label: 'Failed' },
 ]
@@ -135,6 +143,16 @@ export default function BookedPage() {
   const [editBody, setEditBody] = useState('')
   const [copiedQuickEmail, setCopiedQuickEmail] = useState(false)
   const [smtpFallbackReason, setSmtpFallbackReason] = useState<string | null>(null)
+
+  // Quick WhatsApp Send Modal (Baileys embedded + wa.me instant fallback)
+  const [waModal, setWaModal] = useState<{
+    runId: string
+    leadName: string
+    company: string | null
+    phone: string
+    message: string
+  } | null>(null)
+  const [waModalMedia, setWaModalMedia] = useState<WaAttachedMedia | null>(null)
 
   useEffect(() => {
     setAutopilotBatch(loadAutopilotBatchFromSession())
@@ -256,6 +274,155 @@ export default function BookedPage() {
     } catch {
       setError('Network error generating Stripe Payment Link')
       toast({ title: 'Network error generating Stripe Payment Link', variant: 'error' })
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
+  async function handleSendWhatsApp(run: AgentRunSummary) {
+    setBusyAction(`wa_${run.id}`)
+    setError(null)
+    try {
+      const res = await fetch('/api/booked/blast', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'send_whatsapp', runId: run.id }),
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        const errMsg = json.error || 'Could not initiate WhatsApp message'
+        setError(errMsg)
+        toast({ title: 'WhatsApp error', description: errMsg, variant: 'error' })
+        return
+      }
+      if (json.sent) {
+        const msg = `Sent personalized WhatsApp message to ${run.lead.firstName}!`
+        setActionMsg(msg)
+        toast({ title: 'WhatsApp Sent', description: msg, variant: 'success' })
+        await refreshAll()
+        return
+      }
+      setWaModal({
+        runId: run.id,
+        leadName: json.leadName || `${run.lead.firstName} ${run.lead.lastName ?? ''}`.trim(),
+        company: json.company ?? run.lead.company,
+        phone: json.phone || run.lead.phone || '',
+        message: json.draftMessage || '',
+      })
+    } catch {
+      setError('Network error preparing WhatsApp message')
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
+  async function handleLaunchWaMeModal() {
+    if (!waModal) return
+    const digits = waModal.phone.replace(/\D/g, '')
+    if (digits.length < 7) {
+      toast({
+        title: 'Phone number required',
+        description: 'Enter the prospect WhatsApp number including country code (e.g. 919876543210 or 14155552671).',
+        variant: 'error',
+      })
+      return
+    }
+    setBusyAction(`wa_modal_${waModal.runId}`)
+    try {
+      const mediaSuffix = waModalMedia
+        ? `\n\n${waModalMedia.mediaType === 'ptt' ? '🎙️ Voice Note' : '📄 Attachment'} (${waModalMedia.mediaFilename}): ${waModalMedia.mediaUrl}`
+        : ''
+      const fullText = `${waModal.message}${mediaSuffix}`.trim()
+      const waMeUrl = `https://wa.me/${digits}?text=${encodeURIComponent(fullText)}`
+      window.open(waMeUrl, '_blank', 'noopener,noreferrer')
+      const res = await fetch('/api/booked/blast', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'mark_whatsapp_sent',
+          runId: waModal.runId,
+          phone: digits,
+          message: waModal.message,
+          mediaUrl: waModalMedia?.mediaUrl ?? null,
+          mediaType: waModalMedia?.mediaType ?? null,
+          mediaFilename: waModalMedia?.mediaFilename ?? null,
+        }),
+      })
+      if (res.ok) {
+        const msg = `Opened WhatsApp chat for ${waModal.leadName} & synced to Unified Inbox!`
+        setActionMsg(msg)
+        toast({ title: 'WhatsApp Launched', description: msg, variant: 'success' })
+        setWaModal(null)
+        setWaModalMedia(null)
+        await refreshAll()
+      }
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
+  async function handleSimulateWhatsAppReply(run: AgentRunSummary) {
+    setBusyAction(`wa_sim_${run.id}`)
+    setError(null)
+    try {
+      const res = await fetch('/api/booked/simulate-whatsapp-reply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          runId: run.id,
+          replyText: `Hi! Yes, very interested in exploring this for ${run.lead.company || 'our team'} — send over your calendar link for Tuesday!`,
+        }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json.ok) {
+        const errMsg = json.error || 'Could not process WhatsApp reply'
+        setError(errMsg)
+        toast({ title: 'WhatsApp reply error', description: errMsg, variant: 'error' })
+        return
+      }
+      const metered = json.meteredOutcome
+        ? ` · $${((json.meteredOutcome.amountCents ?? 200) / 100).toFixed(2)} positive_reply metered via Stripe!`
+        : ''
+      const msg = `Classified inbound WhatsApp from ${run.lead.firstName} as "${json.classification}"${metered}`
+      setActionMsg(msg)
+      toast({
+        title: 'Autonomous WhatsApp Reply Loop Executed!',
+        description: msg,
+        variant: 'success',
+      })
+      await refreshAll()
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
+  async function handleUnlockContact(run: AgentRunSummary) {
+    setBusyAction(`unlock_${run.id}`)
+    setError(null)
+    try {
+      const res = await fetch(`/api/booked/runs/${run.id}/unlock-contact`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        const errMsg = json.error || 'Could not unlock contact PII'
+        setError(errMsg)
+        toast({ title: 'Unlock failed', description: errMsg, variant: 'error' })
+        return
+      }
+      const fullName = `${json.lead?.firstName ?? ''} ${json.lead?.lastName ?? ''}`.trim()
+      const emailStr = json.lead?.email ? ` (${json.lead.email})` : ''
+      const priceUsd = ((json.chargedCents ?? 150) / 100).toFixed(2)
+      const msg = json.alreadyUnlocked
+        ? `Contact already unlocked: ${fullName}${emailStr}`
+        : `Unlocked Contact Escrow for ${fullName}${emailStr} — $${priceUsd} metered via Stripe Billing!`
+      setActionMsg(msg)
+      toast({ title: 'Contact Unlocked', description: msg, variant: 'success' })
+      await refreshAll()
+    } catch {
+      setError('Network error unlocking contact PII')
+      toast({ title: 'Network error unlocking contact PII', variant: 'error' })
     } finally {
       setBusyAction(null)
     }
@@ -680,7 +847,8 @@ export default function BookedPage() {
               <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-4 space-y-1">
                 <span className="text-xs text-gray-500">Leads Researched ($0.05)</span>
                 <p className="text-2xl font-bold text-gray-900 dark:text-gray-100">
-                  {dash.agent.leadsResearched}
+                  {(dash as BookedDashboardData & { countsByType?: Record<string, number> })
+                    .countsByType?.lead_researched ?? dash.agent.leadsResearched}
                 </p>
                 <p className="text-xs text-gray-500">
                   Spend: ${(dash.spendByType.lead_researched / 100).toFixed(2)} · ICP &ge; {dash.agent.minScore}
@@ -692,7 +860,8 @@ export default function BookedPage() {
                   Positive Replies ($2.00) <Sparkles className="w-3.5 h-3.5 text-amber-500" />
                 </span>
                 <p className="text-2xl font-bold text-gray-900 dark:text-gray-100">
-                  {dash.agent.repliesReceived}
+                  {(dash as BookedDashboardData & { countsByType?: Record<string, number> })
+                    .countsByType?.positive_reply ?? dash.agent.repliesReceived}
                 </p>
                 <p className="text-xs text-gray-500">
                   Spend: ${(dash.spendByType.positive_reply / 100).toFixed(2)}
@@ -704,7 +873,8 @@ export default function BookedPage() {
                   Verified Meetings ($25) <CalendarCheck className="w-3.5 h-3.5 text-emerald-600" />
                 </span>
                 <p className="text-2xl font-bold text-gray-900 dark:text-gray-100">
-                  {dash.agent.meetingsBooked}
+                  {(dash as BookedDashboardData & { countsByType?: Record<string, number> })
+                    .countsByType?.meeting_verified ?? dash.agent.meetingsBooked}
                 </p>
                 <p className="text-xs text-gray-500">
                   Spend: ${(dash.spendByType.meeting_verified / 100).toFixed(2)}
@@ -871,12 +1041,28 @@ export default function BookedPage() {
                         className="p-3 sm:p-4 flex flex-wrap items-center justify-between gap-3 hover:bg-gray-50/70 dark:hover:bg-gray-800/30"
                       >
                         <div className="min-w-0 space-y-0.5">
-                          <p className="text-sm font-semibold text-gray-900 dark:text-gray-100 truncate">
-                            {r.lead.firstName} {r.lead.lastName ?? ''}
-                            {r.lead.company ? (
-                              <span className="font-normal text-gray-500"> · {r.lead.company}</span>
-                            ) : null}
-                          </p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-sm font-semibold text-gray-900 dark:text-gray-100 truncate">
+                              {r.lead.firstName} {r.lead.lastName ?? ''}
+                              {r.lead.company ? (
+                                <span className="font-normal text-gray-500"> · {r.lead.company}</span>
+                              ) : null}
+                            </p>
+                            {r.contactEscrowed ? (
+                              <span
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800"
+                                title="Anti-leakage Contact Escrow: PII is masked until prospect replies positively, books a verified meeting, or is unlocked via Stripe Billing."
+                              >
+                                <Lock className="w-2.5 h-2.5" />
+                                PII Escrowed
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800">
+                                <ShieldCheck className="w-2.5 h-2.5" />
+                                Contact Unlocked
+                              </span>
+                            )}
+                          </div>
                           <p className="text-xs text-gray-500 truncate">
                             {r.lead.email || 'No email'} · ICP {r.lead.score}/100 · Follow-ups {r.followUpsSent} · Events {r._count.events}
                           </p>
@@ -887,7 +1073,23 @@ export default function BookedPage() {
                           )}
                         </div>
                         <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
-                          {r.lead.email && r.currentStep !== 'waiting_reply' && r.currentStep !== 'meeting_verified' && (
+                          {r.contactEscrowed && (
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() => void handleUnlockContact(r)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-amber-500 hover:bg-amber-600 text-white shadow-2xs disabled:opacity-50 transition-colors cursor-pointer"
+                              title="Unlock raw email, surname, company & LinkedIn URL immediately via Stripe Billing Meter"
+                            >
+                              {busyAction === `unlock_${r.id}` ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Unlock className="w-3 h-3" />
+                              )}
+                              Unlock (${((r.unlockPriceCents ?? 150) / 100).toFixed(2)})
+                            </button>
+                          )}
+                          {!r.contactEscrowed && r.lead.email && r.currentStep !== 'waiting_reply' && r.currentStep !== 'meeting_verified' && (
                             <button
                               type="button"
                               disabled={busyAction !== null}
@@ -902,6 +1104,38 @@ export default function BookedPage() {
                               )}
                               Email
                             </button>
+                          )}
+                          {!r.contactEscrowed && r.currentStep !== 'meeting_verified' && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={busyAction !== null}
+                                onClick={() => void handleSendWhatsApp(r)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-[#25D366]/15 hover:bg-[#25D366]/25 text-[#128C7E] dark:text-[#25D366] border border-[#25D366]/40 disabled:opacity-50 transition-colors cursor-pointer"
+                                title="Send personalized WhatsApp message (via connected WhatsApp phone or 1-click WhatsApp Web)"
+                              >
+                                {busyAction === `wa_${r.id}` ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <MessageCircle className="w-3 h-3" />
+                                )}
+                                WhatsApp
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyAction !== null}
+                                onClick={() => void handleSimulateWhatsAppReply(r)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800 disabled:opacity-50 transition-colors cursor-pointer"
+                                title="Simulate inbound prospect WhatsApp reply → AI classification → $2.00 Stripe meter → booking link reply"
+                              >
+                                {busyAction === `wa_sim_${r.id}` ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Sparkles className="w-3 h-3" />
+                                )}
+                                WA Reply ($2)
+                              </button>
+                            </>
                           )}
                           {r.lead.linkedinUrl && (
                             <button
@@ -1183,6 +1417,90 @@ export default function BookedPage() {
                   />
                 </div>
               )}
+            </div>
+          </div>
+        )}
+
+        {/* Centered 1-Click Send via WhatsApp Modal */}
+        {waModal && (
+          <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+            <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-200 dark:border-gray-800 shadow-2xl w-full max-w-lg overflow-hidden">
+              <div className="px-5 py-4 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                    <MessageCircle className="w-4 h-4 text-[#25D366]" />
+                    Send Personalized WhatsApp · {waModal.leadName}
+                  </h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                    Opens pre-filled in WhatsApp Web/App in 1 click, or connect a QR phone in{' '}
+                    <Link href="/whatsapp" className="text-[#128C7E] underline font-semibold">
+                      WhatsApp Hub
+                    </Link>{' '}
+                    for background auto-sending.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setWaModal(null)}
+                  className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800"
+                  aria-label="Close WhatsApp modal"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-3.5">
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">
+                    WhatsApp Number (with country code, e.g. 919876543210 or 14155552671)
+                  </label>
+                  <input
+                    type="tel"
+                    value={waModal.phone}
+                    onChange={(e) => setWaModal({ ...waModal, phone: e.target.value })}
+                    placeholder="919876543210"
+                    className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2 text-xs sm:text-sm text-gray-900 dark:text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">
+                    Personalized WhatsApp Message (Includes Booking Link)
+                  </label>
+                  <textarea
+                    rows={5}
+                    value={waModal.message}
+                    onChange={(e) => setWaModal({ ...waModal, message: e.target.value })}
+                    className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2 text-xs sm:text-sm text-gray-900 dark:text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">
+                    Attach 1-Pager PDF, Image, or Voice Note (Optional)
+                  </label>
+                  <WhatsAppMediaBar value={waModalMedia} onChange={setWaModalMedia} compact />
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setWaModal(null)}
+                    className="px-3.5 py-2 rounded-xl text-xs font-semibold border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => void handleLaunchWaMeModal()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-[#25D366] hover:bg-[#1ebe5d] text-slate-950 shadow-xs transition cursor-pointer"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Open in WhatsApp &amp; Sync Inbox
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         )}

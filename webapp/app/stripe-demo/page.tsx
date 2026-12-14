@@ -6,19 +6,20 @@ import Link from 'next/link'
 import {
   Activity,
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
   ArrowUpRight,
-  Bot,
-  CalendarCheck,
+  Check,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Copy,
   CreditCard,
-  DollarSign,
   ExternalLink,
-  FileText,
+  Film,
   Globe,
-  Layers,
   Loader2,
+  Lock,
   PauseCircle,
   Play,
   RefreshCw,
@@ -26,13 +27,17 @@ import {
   ShieldCheck,
   Sparkles,
   Terminal,
-  TrendingUp,
+  Wallet,
   Zap,
 } from 'lucide-react'
-import AppShell from '@/components/AppShell'
 import { EmbeddedCheckoutDrawer } from '@/components/EmbeddedCheckoutDrawer'
+import { normalizeMcpToolResult, reconcileStripeCreditSummary } from '@/lib/mcp/server'
 
-type OutcomeType = 'lead_researched' | 'positive_reply' | 'meeting_verified'
+type OutcomeType =
+  | 'lead_researched'
+  | 'contact_unlocked'
+  | 'positive_reply'
+  | 'meeting_verified'
 
 interface DemoSnapshot {
   stripeConfigured: boolean
@@ -109,6 +114,8 @@ interface DemoSnapshot {
       stripeAvailableCents: number
       stripeLedgerCents: number
       localWalletCents: number
+      sandboxCreditGrantCents?: number
+      sandboxSeedOffsetCents?: number
       inSync: boolean
     } | null
     upcomingInvoice: {
@@ -197,13 +204,51 @@ function makeLogEntry(entry: Omit<ApiEventLog, 'id' | 'ts'>): ApiEventLog {
   }
 }
 
-const STRIPE_18_APIS = [
-  'billing.meters',
+const TOUR_STEPS = [
+  {
+    num: 1,
+    short: 'Fund Wallet & Pro',
+    title: 'Step 1 · Fund Your Prepaid Wallet or Unlock Pro',
+    subtitle:
+      'Booked charges $0 per seat. Preload a Stripe Credit Grant wallet or subscribe to Pro in 5 local currencies using in-app Embedded Checkout.',
+  },
+  {
+    num: 2,
+    short: 'Bill Outcomes',
+    title: 'Step 2 · Trigger Verified Agent Outcomes',
+    subtitle:
+      'Click any outcome below to watch Booked debit the wallet atomically and emit a graduated Stripe Billing Meter event — keeping $0.05 leads masked in escrow until unlocked.',
+  },
+  {
+    num: 3,
+    short: 'Spend Guardrails',
+    title: 'Step 3 · Test Spend Caps & Auto-Recharge',
+    subtitle:
+      'See how Stripe Billing Alerts protect your budget while you sleep: pause the agent at 100% cap, then auto-recharge $20 off-session to resume immediately.',
+  },
+  {
+    num: 4,
+    short: 'Close the Deal',
+    title: 'Step 4 · Send Buyer Payment Link & Close Deal',
+    subtitle:
+      'Once a meeting is booked, Booked generates a Stripe Quote & Payment Link for your buyer — and marks the CRM deal Closed Won automatically when paid.',
+  },
+  {
+    num: 5,
+    short: 'Refunds & Proof',
+    title: 'Step 5 · Instant Refunds, 30-Day Invoice & AI MCP',
+    subtitle:
+      'Prospect no-showed? Cancel the Stripe meter event in 1 click. Plus, fast-forward 30 days with a Stripe Test Clock or query live via MCP.',
+  },
+] as const
+
+const STRIPE_20_APIS = [
+  'billing.meters (4 meters)',
   'billing.meterEvents (v1)',
   'v2.billing.meterEventSession',
   'meters.listEventSummaries',
   'billing.meterEventAdjustments',
-  'prices (graduated + FX)',
+  'prices (graduated + 5 FX)',
   'billing.creditGrants',
   'creditBalanceSummaries',
   'creditBalanceTransactions',
@@ -213,8 +258,10 @@ const STRIPE_18_APIS = [
   'entitlements.activeEntitlements',
   'checkout.sessions (embedded)',
   'Adaptive Pricing + Tax ID',
-  'paymentLinks + quotes',
+  'paymentLinks.create',
+  'quotes.finalizeQuote',
   'invoices.createPreview',
+  'billingPortal.sessions',
   'testHelpers.testClocks + MCP',
 ]
 
@@ -227,7 +274,15 @@ export default function StripeDemoHubPage() {
   const [guidedStep, setGuidedStep] = useState<string | null>(null)
   const [logs, setLogs] = useState<ApiEventLog[]>([])
 
-  // Station state
+  // Progressive disclosure navigation state
+  const [activeStep, setActiveStep] = useState<number>(1)
+  const [visitedSteps, setVisitedSteps] = useState<number[]>([1])
+  const [rightTab, setRightTab] = useState<'stream' | 'ledger'>('stream')
+  const [step5Tab, setStep5Tab] = useState<'refund' | 'clock' | 'mcp'>('refund')
+  const [showTierCalc, setShowTierCalc] = useState(false)
+  const [showAllApis, setShowAllApis] = useState(false)
+
+  // Optional station states
   const [v2Session, setV2Session] = useState<{
     id: string
     expiresAt: string
@@ -250,10 +305,8 @@ export default function StripeDemoHubPage() {
   } | null>(null)
   const [copiedUrl, setCopiedUrl] = useState(false)
 
-  // Test Clock state
+  // Test Clock & MCP state
   const [clockResult, setClockResult] = useState<ClockSimulationResult | null>(null)
-
-  // MCP Playground state
   const [mcpOutput, setMcpOutput] = useState<string | null>(null)
   const [activeMcpTool, setActiveMcpTool] = useState<string>('stripe_get_credit_budget')
 
@@ -263,38 +316,55 @@ export default function StripeDemoHubPage() {
   const [drawerSessionId, setDrawerSessionId] = useState<string | null>(null)
   const [drawerTitle, setDrawerTitle] = useState('Top Up Prepaid Agent Credits')
 
+  const goToStep = useCallback((stepNum: number) => {
+    const clamped = Math.min(5, Math.max(1, stepNum))
+    setActiveStep(clamped)
+    setVisitedSteps((prev) => (prev.includes(clamped) ? prev : [...prev, clamped]))
+  }, [])
+
   const pushLog = useCallback((entry: Omit<ApiEventLog, 'id' | 'ts'>) => {
     const next = makeLogEntry(entry)
     setLogs((prev) => [next, ...prev.slice(0, 24)])
+    setRightTab('stream')
   }, [])
 
-  const refresh = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true)
-    try {
-      const { res, latencyMs } = await timedFetch('/api/stripe/demo?publicDemo=1', {
-        cache: 'no-store',
-      })
-      if (!res.ok) return
-      const json = (await res.json()) as DemoSnapshot
-      setData(json)
-      if (!silent) {
-        pushLog({
-          api: 'GET /api/stripe/demo',
-          summary:
-            'Loaded live creditBalanceSummaries, invoices.createPreview, meters.listEventSummaries & agent state',
-          resourceIds: [
-            json.user?.stripeCustomerId,
-            json.user?.stripeSubscriptionId,
-            json.user?.stripeProSubscriptionId,
-          ].filter(Boolean) as string[],
-          latencyMs,
-          status: 'ok',
+  const refresh = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true)
+      try {
+        const { res, latencyMs } = await timedFetch('/api/stripe/demo?publicDemo=1', {
+          cache: 'no-store',
         })
+        if (!res.ok) return
+        const json = (await res.json()) as DemoSnapshot
+        if (json.inspector?.creditSummary) {
+          json.inspector = {
+            ...json.inspector,
+            creditSummary: reconcileStripeCreditSummary(json.inspector.creditSummary, {
+              ledger: json.ledger,
+              outcomesBilledCents: json.inspector.unitEconomics?.outcomesBilledCents,
+            }),
+          }
+        }
+        setData(json)
+        if (!silent) {
+          pushLog({
+            api: 'GET /api/stripe/demo',
+            summary: 'Connected to live Stripe Sandbox wallet, meters & entitlements',
+            resourceIds: [
+              json.user?.stripeCustomerId,
+              json.user?.stripeSubscriptionId,
+            ].filter(Boolean) as string[],
+            latencyMs,
+            status: 'ok',
+          })
+        }
+      } finally {
+        if (!silent) setLoading(false)
       }
-    } finally {
-      if (!silent) setLoading(false)
-    }
-  }, [pushLog])
+    },
+    [pushLog],
+  )
 
   useEffect(() => {
     if (authStatus !== 'loading') {
@@ -306,7 +376,14 @@ export default function StripeDemoHubPage() {
     async (
       key: string,
       payload: Record<string, unknown>,
-      logMeta: { api: string; onSuccess: (res: Record<string, unknown>) => { summary: string; ids?: string[]; url?: string } },
+      logMeta: {
+        api: string
+        onSuccess: (res: Record<string, unknown>) => {
+          summary: string
+          ids?: string[]
+          url?: string
+        }
+      },
     ) => {
       setBusyKey(key)
       try {
@@ -344,7 +421,6 @@ export default function StripeDemoHubPage() {
     [pushLog, refresh],
   )
 
-  // Graduated calculator math
   const tierPreview = useMemo(() => {
     const leadCents = calcGraduatedCents(simLeads, [
       { upTo: 1000, unitCents: 5 },
@@ -368,12 +444,10 @@ export default function StripeDemoHubPage() {
       replyCents,
       meetingCents,
       graduatedTotal,
-      flatTotal,
       savedCents: Math.max(0, flatTotal - graduatedTotal),
     }
   }, [simLeads, simReplies, simMeetings])
 
-  // Open Embedded Checkout Drawer (Top-Up or Pro Subscription)
   const openEmbeddedCheckout = useCallback(
     async (opts: {
       mode: 'payment' | 'subscription'
@@ -392,6 +466,7 @@ export default function StripeDemoHubPage() {
             amountCents: opts.amountCents,
             currency: opts.currency,
             embedded: true,
+            returnToDemo: true,
             returnPath: '/stripe-demo',
           }),
         })
@@ -413,8 +488,8 @@ export default function StripeDemoHubPage() {
         }
 
         pushLog({
-          api: 'stripe.checkout.sessions.create (ui_mode: embedded_page)',
-          summary: `Initialized ${opts.title} with Adaptive Pricing & B2B Tax ID collection`,
+          api: 'checkout.sessions.create (embedded)',
+          summary: `Opened ${opts.title} with Adaptive Pricing & Tax ID collection`,
           resourceIds: json.sessionId ? [json.sessionId] : [],
           latencyMs,
           status: 'ok',
@@ -451,8 +526,8 @@ export default function StripeDemoHubPage() {
         const json = (await res.json()) as { url?: string; error?: string }
         if (!res.ok || !json.url) {
           pushLog({
-            api: 'stripe.billingPortal.sessions.create',
-            summary: json.error || 'Bootstrap customer first before opening Portal',
+            api: 'billingPortal.sessions.create',
+            summary: json.error || 'Click "Instant $50 Grant" in Step 1 first to initialize customer',
             resourceIds: [],
             latencyMs,
             status: 'warn',
@@ -460,10 +535,8 @@ export default function StripeDemoHubPage() {
           return
         }
         pushLog({
-          api: 'stripe.billingPortal.sessions.create',
-          summary: flow
-            ? 'Generated Customer Portal deep-link (payment_method_update)'
-            : 'Generated Customer Portal session (invoices, cards & plan management)',
+          api: 'billingPortal.sessions.create',
+          summary: 'Opened Stripe Customer Portal in new tab',
           resourceIds: [],
           externalUrl: json.url,
           latencyMs,
@@ -500,7 +573,7 @@ export default function StripeDemoHubPage() {
       }
       if (!res.ok || !json.url || !json.dealId || !json.paymentLinkId) {
         pushLog({
-          api: 'stripe.paymentLinks.create + quotes.finalizeQuote',
+          api: 'paymentLinks.create + quotes.finalizeQuote',
           summary: json.error || 'Failed to generate Deal Payment Link',
           resourceIds: [],
           latencyMs,
@@ -516,9 +589,9 @@ export default function StripeDemoHubPage() {
       }
       setLatestDealArtifact(artifact)
       pushLog({
-        api: 'stripe.paymentLinks.create + quotes.finalizeQuote',
-        summary: `Created live Payment Link & finalized B2B Quote for "${dealTitle}"`,
-        resourceIds: [json.paymentLinkId, json.quoteId ?? '', json.dealId].filter(Boolean),
+        api: 'paymentLinks.create + quotes.finalizeQuote',
+        summary: `Generated live Payment Link & finalized Quote for "${dealTitle}"`,
+        resourceIds: [json.paymentLinkId, json.quoteId ?? ''].filter(Boolean),
         externalUrl: json.url,
         latencyMs,
         status: 'ok',
@@ -545,8 +618,8 @@ export default function StripeDemoHubPage() {
         })
         const json = (await res.json()) as {
           ok?: boolean
+          refundCents?: number
           refundedCents?: number
-          stripeAction?: string
           error?: string
         }
         if (!res.ok || !json.ok) {
@@ -559,9 +632,10 @@ export default function StripeDemoHubPage() {
           })
           return
         }
+        const creditedCents = json.refundCents ?? json.refundedCents ?? 0
         pushLog({
           api: 'billing.meterEventAdjustments.create (cancel)',
-          summary: `Cancelled meter event & re-credited ${fmtUsd(json.refundedCents ?? 0)} to agent wallet`,
+          summary: `Cancelled meter event & refunded ${fmtUsd(creditedCents)} back to wallet`,
           resourceIds: [outcomeId],
           latencyMs,
           status: 'ok',
@@ -588,7 +662,11 @@ export default function StripeDemoHubPage() {
           prepaidCreditCents: 10000,
         }),
       })
-      const json = (await res.json()) as ClockSimulationResult & { error?: string }
+      const json = (await res.json()) as ClockSimulationResult & {
+        clockId?: string
+        status?: string | null
+        error?: string
+      }
       if (!res.ok || json.error) {
         pushLog({
           api: 'testHelpers.testClocks (30-day advance)',
@@ -599,11 +677,16 @@ export default function StripeDemoHubPage() {
         })
         return
       }
-      setClockResult(json)
+      const normalizedClock: ClockSimulationResult = {
+        ...json,
+        testClockId: json.testClockId || json.clockId || '',
+        invoiceStatus: json.invoiceStatus || json.status || 'paid',
+      }
+      setClockResult(normalizedClock)
       pushLog({
-        api: 'testHelpers.testClocks.advance → invoices.finalizeInvoice',
-        summary: `30-day cycle finalized: ${fmtUsd(json.subtotalCents)} subtotal, -${fmtUsd(json.creditAppliedCents)} CreditGrant → ${fmtUsd(json.amountPaidCents)} paid`,
-        resourceIds: [json.testClockId, json.creditGrantId, json.invoiceId],
+        api: 'testHelpers.testClocks.advance → finalizeInvoice',
+        summary: `30-day invoice finalized: ${fmtUsd(json.subtotalCents)} − ${fmtUsd(json.creditAppliedCents)} credit = ${fmtUsd(json.amountPaidCents)} paid`,
+        resourceIds: [normalizedClock.testClockId, json.invoiceId].filter(Boolean),
         externalUrl: json.hostedInvoiceUrl ?? undefined,
         latencyMs,
         status: 'ok',
@@ -617,7 +700,12 @@ export default function StripeDemoHubPage() {
     setActiveMcpTool(toolName)
     const args =
       toolName === 'stripe_create_deal_payment_link'
-        ? { title: 'MCP Autonomous Deal — FinStack SG', amountCents: 180000, currency: 'sgd', createQuote: true }
+        ? {
+            title: 'MCP Autonomous Deal — FinStack SG',
+            amountCents: 180000,
+            currency: 'sgd',
+            createQuote: true,
+          }
         : {}
     const res = await callDemoAction(
       `mcp_${toolName}`,
@@ -625,147 +713,173 @@ export default function StripeDemoHubPage() {
       {
         api: `POST /api/mcp (${toolName})`,
         onSuccess: () => ({
-          summary: `Executed JSON-RPC MCP tool "${toolName}" against live Stripe Control Plane`,
+          summary: `Executed MCP tool "${toolName}" against live Stripe Control Plane`,
         }),
       },
     )
     if (res?.result) {
-      setMcpOutput(JSON.stringify(res.result, null, 2))
+      const normalized = normalizeMcpToolResult(toolName, res.result, {
+        ledger: data?.ledger,
+        outcomesBilledCents: data?.inspector?.unitEconomics?.outcomesBilledCents,
+      })
+      setMcpOutput(JSON.stringify(normalized, null, 2))
     }
   }
 
-  // 1-Click Guided End-to-End Hackathon Walkthrough
+  // Visual 5-Step Auto-Guided Walkthrough (moves step-by-step so user sees everything!)
   const runGuidedFullDemo = async () => {
-    setGuidedStep('1/6 Bootstrapping Stripe Customer, Metered Subscription & $50 Credit Grant…')
+    goToStep(1)
+    setGuidedStep('Step 1/5 · Funding $50 Stripe Credit Grant & syncing Pro Entitlements…')
     await callDemoAction(
       'guided',
       { action: 'bootstrap' },
       {
         api: 'customers.create + subscriptions.create + creditGrants.create',
         onSuccess: (r) => ({
-          summary: 'Provisioned Stripe Customer, 3-meter graduated subscription, budget alerts & prepaid grant',
-          ids: [String(r.customerId ?? ''), String(r.subscriptionId ?? ''), String(r.creditGrantId ?? '')],
+          summary: 'Provisioned Stripe Customer, 4-meter subscription & $50 Credit Grant',
+          ids: [String(r.customerId ?? ''), String(r.creditGrantId ?? '')],
         }),
       },
     )
-
-    setGuidedStep('2/6 Minting Stripe v2 High-Throughput Meter Event Stream Session…')
-    const v2 = await callDemoAction(
-      'guided',
-      { action: 'mint_v2_session' },
-      {
-        api: 'stripe.v2.billing.meterEventSession.create()',
-        onSuccess: (r) => ({
-          summary: `Issued v2 stream auth session (expires ${String(r.expiresAt ?? '')})`,
-          ids: [String(r.id ?? '')],
-        }),
-      },
-    )
-    if (v2) {
-      setV2Session({
-        id: String(v2.id),
-        expiresAt: String(v2.expiresAt),
-        tokenPreview: String(v2.tokenPreview),
-      })
-    }
-
-    setGuidedStep('3/6 Syncing Booked Pro Entitlements (SGD Multi-Currency)…')
     await callDemoAction(
       'guided',
       { action: 'activate_pro_entitlements', currency: proCurrency },
       {
         api: 'subscriptions.create + entitlements.activeEntitlements.list',
         onSuccess: (r) => ({
-          summary: `Unlocked Booked Pro Entitlements (${((r.activeEntitlements as string[]) ?? []).join(', ')})`,
+          summary: `Activated Booked Pro (${String(r.currency ?? proCurrency).toUpperCase()}) entitlements`,
           ids: [String(r.proSubscriptionId ?? '')],
         }),
       },
     )
 
-    setGuidedStep('4/6 Firing Verified Calendar Meeting ($25) → Wallet Debit + Billing Meter Event…')
+    goToStep(2)
+    setGuidedStep('Step 2/5 · Emitting Verified Meeting ($25) on Stripe Billing Meter…')
     await callDemoAction(
       'guided',
       { action: 'fire_outcome', outcomeType: 'meeting_verified' },
       {
         api: 'billing.meterEvents.create (booked_meeting_verified)',
         onSuccess: (r) => ({
-          summary: `Debited ${fmtUsd(Number(r.chargedCents ?? 2500))} & synced verified meeting meter event to Stripe`,
+          summary: `Debited ${fmtUsd(Number(r.chargedCents ?? 2500))} & synced verified meeting meter event`,
           ids: [String(r.outcomeId ?? '')],
         }),
       },
     )
 
-    setGuidedStep('5/6 Creating Agentic Deal Payment Link + Finalized B2B Quote → Marking CRM Closed Won…')
+    goToStep(3)
+    setGuidedStep('Step 3/5 · Testing Off-Session Wallet Auto-Recharge (+$20)…')
+    await callDemoAction(
+      'guided',
+      { action: 'auto_recharge', amountCents: 2000 },
+      {
+        api: 'paymentIntents.create (off_session) + creditGrants.create',
+        onSuccess: (r) => ({
+          summary: 'Charged saved Visa $20 off-session, minted CreditGrant & kept agent running',
+          ids: [String(r.paymentIntentId ?? ''), String(r.creditGrantId ?? '')],
+        }),
+      },
+    )
+
+    goToStep(4)
+    setGuidedStep('Step 4/5 · Generating Buyer Payment Link & Marking Deal Closed Won…')
     const dealArt = await handleGenerateDealLink()
     if (dealArt?.dealId) {
       await callDemoAction(
         'guided',
-        { action: 'mark_deal_won', dealId: dealArt.dealId, amountCents: dealAmountUsd * 100, currency: dealCurrency },
         {
-          api: 'webhook: checkout.session.completed → CRM Deal Closed Won',
+          action: 'mark_deal_won',
+          dealId: dealArt.dealId,
+          amountCents: dealAmountUsd * 100,
+          currency: dealCurrency,
+        },
+        {
+          api: 'webhook: checkout.session.completed → Closed Won',
           onSuccess: (r) => ({
-            summary: 'Buyer payment verified — transitioned CRM Deal to Closed Won (100% probability)!',
+            summary: 'Buyer payment verified — marked CRM Deal Closed Won!',
             ids: [String(r.dealId ?? '')],
           }),
         },
       )
     }
 
-    setGuidedStep('6/6 Simulating Low-Balance Alert → Off-Session Auto-Recharge ($20) + CreditGrant…')
-    await callDemoAction(
-      'guided',
-      { action: 'auto_recharge', amountCents: 2000 },
-      {
-        api: 'paymentIntents.create (off_session) + billing.creditGrants.create',
-        onSuccess: (r) => ({
-          summary: 'Charged saved Visa off-session ($20.00), issued CreditGrant & kept agent running!',
-          ids: [String(r.paymentIntentId ?? ''), String(r.creditGrantId ?? '')],
-        }),
-      },
-    )
+    goToStep(5)
+    setStep5Tab('mcp')
+    setGuidedStep('Step 5/5 · Querying Live Budget via Agentic MCP Server…')
+    await handleRunMcpTool('stripe_get_credit_budget')
 
     setGuidedStep(null)
   }
 
   const walletCents = data?.user?.creditBalanceCents ?? 0
-  const stripeGrantCents = data?.inspector?.creditSummary?.stripeAvailableCents ?? walletCents
   const activeEnts = data?.user?.activeEntitlements ?? []
-  const agentStatus = data?.agent?.status ?? 'idle'
+  const agentStatus = data?.agent?.status ?? 'running'
+  const grossMargin = data?.inspector?.unitEconomics.grossMarginPercent ?? 99.5
   const wonDealsValue = (data?.deals ?? [])
     .filter((d) => d.status === 'won')
     .reduce((acc, d) => acc + (d.value ?? 0), 0)
+  const currentStepMeta = TOUR_STEPS[activeStep - 1]
+  const refundableOutcomes = (data?.outcomes ?? []).filter((o) => o.status === 'charged')
 
   return (
-    <AppShell>
-      <div className="p-4 sm:p-6 max-w-[1440px] mx-auto space-y-5">
-        {/* ── Hero Command Header ── */}
-        <div className="rounded-2xl border border-indigo-200/80 dark:border-indigo-900/60 bg-gradient-to-r from-slate-950 via-indigo-950 to-slate-900 text-white p-5 sm:p-6 shadow-lg">
-          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-            <div className="space-y-1.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
-                  <Sparkles className="w-3.5 h-3.5" />
-                  18 Live Stripe APIs · Zero Mocks
-                </span>
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-white/10 text-indigo-200 border border-white/15">
-                  {data?.stripeTestMode ? 'Stripe Test Sandbox Active' : 'Interactive Judge Sandbox'}
-                </span>
-                {(data?.publicSandboxActive || authStatus === 'unauthenticated') && (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/20 text-amber-200 border border-amber-400/30">
-                    Public Judge Access · No Login Needed
-                  </span>
-                )}
-                {data?.user?.stripeCustomerId && (
-                  <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-black/30 text-slate-300 border border-white/10">
-                    {data.user.stripeCustomerId}
-                  </span>
-                )}
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      {/* ── Clean Distraction-Free Top Bar ── */}
+      <header className="sticky top-0 z-30 border-b border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-950/90 backdrop-blur">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <Link href="/pitch" className="flex items-center gap-2">
+              <span className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-indigo-600 text-white font-black text-sm">
+                B
+              </span>
+              <span className="font-bold text-sm text-slate-900 dark:text-white">
+                Booked <span className="text-indigo-600">×</span> Stripe
+              </span>
+            </Link>
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              Live Sandbox · No Login Needed
+            </span>
+          </div>
+
+          <nav className="flex items-center gap-2 text-xs font-semibold">
+            <Link
+              href="/demo-video"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+            >
+              <Film className="w-3.5 h-3.5 text-indigo-500" />
+              <span className="hidden sm:inline">2-Min Video</span>
+            </Link>
+            <Link
+              href="/booked"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+            >
+              Agent App (/booked)
+            </Link>
+            <Link
+              href="/pitch"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 transition"
+            >
+              Pitch Deck
+            </Link>
+          </nav>
+        </div>
+      </header>
+
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+        {/* ── Simple Welcome Banner + 3 Core Live Metrics ── */}
+        <section className="rounded-2xl bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white p-5 sm:p-6 shadow-md">
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+            <div className="space-y-1 max-w-xl">
+              <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-300">
+                <Sparkles className="w-3.5 h-3.5" />
+                Interactive 5-Step Walkthrough
               </div>
-              <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
-                Booked × Stripe — Single-Page Interactive Demo Command Center
+              <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight">
+                Pay Only for Verified AI Sales Outcomes
               </h1>
-              <p className="text-xs sm:text-sm text-slate-300 max-w-3xl">
-                Every Stripe Billing &amp; Agentic Commerce primitive in one unified console: outcome meters (v1 &amp; v2), graduated pricing, prepaid credit grants, embedded checkout, multi-currency Pro entitlements, budget alerts, off-session auto-recharge, closed-loop deal links/quotes, 30-day test clocks, and MCP tools.
+              <p className="text-xs sm:text-sm text-slate-300">
+                Click through Steps 1 → 5 below at your own pace, or hit{' '}
+                <strong className="text-white">Auto-Play Tour</strong> to watch every real Stripe API execute automatically.
               </p>
             </div>
 
@@ -774,1078 +888,1159 @@ export default function StripeDemoHubPage() {
                 type="button"
                 disabled={Boolean(busyKey) || Boolean(guidedStep)}
                 onClick={() => void runGuidedFullDemo()}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md transition disabled:opacity-60 cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md transition disabled:opacity-60 cursor-pointer"
               >
                 {guidedStep ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
                   <Play className="w-4 h-4 fill-current" />
                 )}
-                Run Guided Full-Stack Demo
+                {guidedStep ? 'Running Tour…' : 'Auto-Play 30s Tour'}
               </button>
-
               <button
                 type="button"
-                disabled={Boolean(busyKey)}
-                onClick={() =>
-                  void callDemoAction(
-                    'bootstrap',
-                    { action: 'bootstrap' },
-                    {
-                      api: 'POST /api/stripe/demo (bootstrap)',
-                      onSuccess: (r) => ({
-                        summary: 'Bootstrapped Stripe Customer, graduated metered sub & $50 CreditGrant',
-                        ids: [
-                          String(r.customerId ?? ''),
-                          String(r.subscriptionId ?? ''),
-                          String(r.creditGrantId ?? ''),
-                        ],
-                      }),
-                    },
-                  )
-                }
-                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/20 text-white border border-white/20 transition disabled:opacity-50 cursor-pointer"
-              >
-                {busyKey === 'bootstrap' ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Zap className="w-3.5 h-3.5 text-amber-300" />
-                )}
-                Bootstrap Customer &amp; $50 Grant
-              </button>
-
-              <button
-                type="button"
+                disabled={loading}
                 onClick={() => void refresh(false)}
-                className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-medium bg-white/5 hover:bg-white/15 text-slate-200 border border-white/15 transition cursor-pointer"
+                title="Refresh live Stripe state"
+                className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/15 text-white border border-white/15 transition cursor-pointer"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
                 Sync
               </button>
-
-              <Link
-                href="/pitch"
-                target="_blank"
-                className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-semibold bg-indigo-500/25 hover:bg-indigo-500/40 text-indigo-200 border border-indigo-400/30 transition"
-              >
-                Pitch Deck
-                <ExternalLink className="w-3.5 h-3.5" />
-              </Link>
             </div>
           </div>
 
           {guidedStep && (
-            <div className="mt-4 rounded-xl bg-emerald-500/15 border border-emerald-400/30 px-4 py-2.5 text-xs font-medium text-emerald-200 flex items-center gap-2">
-              <Loader2 className="w-4 h-4 animate-spin shrink-0 text-emerald-300" />
+            <div className="mt-4 rounded-xl bg-emerald-500/15 border border-emerald-400/30 px-3.5 py-2 text-xs text-emerald-200 flex items-center gap-2">
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
               <span>{guidedStep}</span>
             </div>
           )}
-        </div>
 
-        {/* ── 6-Card Live KPI Telemetry Strip ── */}
-        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-          <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-3.5">
-            <div className="flex items-center justify-between text-[11px] font-medium text-gray-500">
-              <span>Prepaid Credit Wallet</span>
-              <CreditCard className="w-3.5 h-3.5 text-blue-600" />
-            </div>
-            <div className="text-xl font-bold text-gray-900 dark:text-white mt-1">
-              {fmtUsd(walletCents)}
-            </div>
-            <div className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-0.5">
-              Stripe Grant: {fmtUsd(stripeGrantCents)}
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-3.5">
-            <div className="flex items-center justify-between text-[11px] font-medium text-gray-500">
-              <span>Autonomous Agent State</span>
-              <Bot className="w-3.5 h-3.5 text-indigo-600" />
-            </div>
-            <div className="mt-1 flex items-center gap-1.5">
+          {/* Compact 3-Metric Status Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-5 pt-5 border-t border-white/10">
+            <div className="rounded-xl bg-white/5 border border-white/10 px-4 py-3 flex items-center justify-between">
+              <div>
+                <div className="text-[11px] text-slate-400 font-medium">Prepaid Credit Wallet</div>
+                <div className="text-xl font-extrabold text-white mt-0.5">{fmtUsd(walletCents)}</div>
+              </div>
               <span
-                className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold capitalize ${
+                className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
                   agentStatus === 'running'
-                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                    : agentStatus === 'paused'
-                      ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                      : agentStatus === 'out_of_credits'
-                        ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                        : 'bg-gray-100 text-gray-700 border border-gray-200'
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30'
+                    : 'bg-amber-500/20 text-amber-200 border border-amber-400/30'
                 }`}
               >
-                {agentStatus.replace(/_/g, ' ')}
+                Agent: {agentStatus === 'running' ? 'Running' : 'Paused'}
               </span>
             </div>
-            <div className="text-[11px] text-gray-500 truncate mt-1">
-              {data?.agent?.pausedReason || 'Budget check active on every step'}
-            </div>
-          </div>
 
-          <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-3.5">
-            <div className="flex items-center justify-between text-[11px] font-medium text-gray-500">
-              <span>Stripe Entitlements</span>
-              <ShieldCheck className="w-3.5 h-3.5 text-violet-600" />
-            </div>
-            <div className="text-xl font-bold text-gray-900 dark:text-white mt-1">
-              {activeEnts.length} / 3 Pro
-            </div>
-            <div className="text-[11px] text-violet-600 dark:text-violet-400 mt-0.5">
-              {activeEnts.length >= 3 ? 'Autopilot · 200/d · Multi-ICP' : 'Upgrade to unlock Pro'}
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-3.5">
-            <div className="flex items-center justify-between text-[11px] font-medium text-gray-500">
-              <span>Upcoming Meter Invoice</span>
-              <FileText className="w-3.5 h-3.5 text-sky-600" />
-            </div>
-            <div className="text-xl font-bold text-gray-900 dark:text-white mt-1">
-              {fmtUsd(data?.inspector?.upcomingInvoice?.subtotalCents ?? 0)}
-            </div>
-            <div className="text-[11px] text-gray-500 mt-0.5">
-              Net card due: {fmtUsd(data?.inspector?.upcomingInvoice?.amountDueCents ?? 0)}
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-3.5">
-            <div className="flex items-center justify-between text-[11px] font-medium text-gray-500">
-              <span>Agent Gross Margin</span>
-              <TrendingUp className="w-3.5 h-3.5 text-emerald-600" />
-            </div>
-            <div className="text-xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
-              {data?.inspector?.unitEconomics.grossMarginPercent ?? 99.5}%
-            </div>
-            <div className="text-[11px] text-gray-500 mt-0.5">
-              {fmtUsd(data?.inspector?.unitEconomics.outcomesBilledCents ?? 0)} billed vs{' '}
-              {fmtUsd(data?.inspector?.unitEconomics.estimatedAiComputeCents ?? 0)} AI
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-3.5">
-            <div className="flex items-center justify-between text-[11px] font-medium text-gray-500">
-              <span>Closed-Loop CRM Won</span>
-              <DollarSign className="w-3.5 h-3.5 text-emerald-600" />
-            </div>
-            <div className="text-xl font-bold text-gray-900 dark:text-white mt-1">
-              ${wonDealsValue.toLocaleString()}
-            </div>
-            <div className="text-[11px] text-gray-500 mt-0.5">
-              {(data?.deals ?? []).filter((d) => d.status === 'won').length} Won ·{' '}
-              {(data?.deals ?? []).filter((d) => d.status !== 'won').length} Open Deals
-            </div>
-          </div>
-        </div>
-
-        {/* ── Main 2-Column Workbench ── */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* LEFT: All 7 Interactive Demo Stations */}
-          <div className="lg:col-span-8 space-y-5">
-            {/* STATION 1: Outcome Metering (v1 & v2) + Graduated Volume Pricing */}
-            <section className="rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-blue-600">
-                    Station 1 · Outcome Metering (v1 &amp; v2) + Graduated Tiers
-                  </span>
-                  <h2 className="text-base font-bold text-gray-900 dark:text-white">
-                    Fire Live Billable Agent Outcomes &amp; Stream Meter Events
-                  </h2>
+            <div className="rounded-xl bg-white/5 border border-white/10 px-4 py-3 flex items-center justify-between">
+              <div>
+                <div className="text-[11px] text-slate-400 font-medium">Plan &amp; Stripe Entitlements</div>
+                <div className="text-xl font-extrabold text-white mt-0.5">
+                  {activeEnts.length >= 3 ? 'Booked Pro' : 'Pay-As-You-Go'}
                 </div>
-                <button
-                  type="button"
-                  disabled={Boolean(busyKey)}
-                  onClick={async () => {
-                    const res = await callDemoAction(
-                      'v2_session',
-                      { action: 'mint_v2_session' },
-                      {
-                        api: 'stripe.v2.billing.meterEventSession.create()',
-                        onSuccess: (r) => ({
-                          summary: `Minted v2 high-throughput meter session (expires ${String(r.expiresAt)})`,
-                          ids: [String(r.id)],
-                        }),
-                      },
-                    )
-                    if (res) {
-                      setV2Session({
-                        id: String(res.id),
-                        expiresAt: String(res.expiresAt),
-                        tokenPreview: String(res.tokenPreview),
-                      })
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 transition cursor-pointer"
-                >
-                  {busyKey === 'v2_session' ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Zap className="w-3.5 h-3.5" />
-                  )}
-                  Mint Stripe v2 Meter Stream Session
-                </button>
               </div>
+              <span className="text-xs font-semibold text-indigo-300">
+                {activeEnts.length}/3 Active
+              </span>
+            </div>
 
-              {v2Session && (
-                <div className="rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 px-3.5 py-2 text-xs flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-medium text-indigo-900 dark:text-indigo-200">
-                    Active <code className="font-mono">v2.billing.meterEventSession</code>:{' '}
-                    <strong className="font-mono">{v2Session.id}</strong>
-                  </span>
-                  <span className="text-[11px] text-indigo-700 dark:text-indigo-300 font-mono">
-                    Token: {v2Session.tokenPreview} · Expires{' '}
-                    {new Date(v2Session.expiresAt).toLocaleTimeString()}
-                  </span>
+            <div className="rounded-xl bg-white/5 border border-white/10 px-4 py-3 flex items-center justify-between">
+              <div>
+                <div className="text-[11px] text-slate-400 font-medium">Closed-Won Deals</div>
+                <div className="text-xl font-extrabold text-white mt-0.5">
+                  ${wonDealsValue.toLocaleString()}
                 </div>
-              )}
+              </div>
+              <span className="text-xs font-semibold text-emerald-300">
+                {grossMargin.toFixed(1)}% Margin
+              </span>
+            </div>
+          </div>
+        </section>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {[
-                  {
-                    type: 'lead_researched' as const,
-                    title: 'Lead Researched',
-                    price: '$0.05 → $0.03',
-                    sub: 'booked_lead_researched',
-                    count: data?.agent?.leadsResearched ?? 0,
-                    btnClass: 'bg-slate-900 hover:bg-slate-800 text-white',
-                  },
-                  {
-                    type: 'positive_reply' as const,
-                    title: 'Positive Prospect Reply',
-                    price: '$2.00 → $1.50',
-                    sub: 'booked_positive_reply',
-                    count: data?.agent?.repliesReceived ?? 0,
-                    btnClass: 'bg-blue-600 hover:bg-blue-700 text-white',
-                  },
-                  {
-                    type: 'meeting_verified' as const,
-                    title: 'Verified Calendar Meeting',
-                    price: '$25.00 → $20.00',
-                    sub: 'booked_meeting_verified',
-                    count: data?.agent?.meetingsBooked ?? 0,
-                    btnClass: 'bg-emerald-600 hover:bg-emerald-700 text-white',
-                  },
-                ].map((item) => (
+        {/* ── Clear 5-Step Horizontal Stepper ── */}
+        <nav
+          aria-label="Demo steps"
+          className="grid grid-cols-2 sm:grid-cols-5 gap-2"
+        >
+          {TOUR_STEPS.map((s) => {
+            const isActive = activeStep === s.num
+            const isVisited = visitedSteps.includes(s.num) && !isActive
+            return (
+              <button
+                key={s.num}
+                type="button"
+                onClick={() => goToStep(s.num)}
+                className={`group rounded-xl p-3 text-left border transition cursor-pointer flex items-center gap-2.5 ${
+                  isActive
+                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800 hover:border-indigo-300'
+                }`}
+              >
+                <span
+                  className={`w-6 h-6 rounded-full text-xs font-extrabold flex items-center justify-center shrink-0 ${
+                    isActive
+                      ? 'bg-white text-indigo-600'
+                      : isVisited
+                        ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  {isVisited ? <Check className="w-3.5 h-3.5" /> : s.num}
+                </span>
+                <div className="min-w-0">
                   <div
-                    key={item.type}
-                    className="rounded-xl border border-gray-200 dark:border-gray-800 p-3.5 flex flex-col justify-between gap-3 bg-gray-50/60 dark:bg-gray-950/40"
+                    className={`text-[10px] font-bold uppercase tracking-wider ${
+                      isActive ? 'text-indigo-200' : 'text-slate-400'
+                    }`}
                   >
-                    <div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-gray-900 dark:text-white">
-                          {item.title}
-                        </span>
-                        <span className="text-[11px] font-semibold text-blue-600">{item.price}</span>
+                    Step {s.num}
+                  </div>
+                  <div className="text-xs font-bold truncate">{s.short}</div>
+                </div>
+              </button>
+            )
+          })}
+        </nav>
+
+        {/* ── Main Two-Column Workspace: Focused Active Step (Left) + Compact Live Activity (Right) ── */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* LEFT (8 cols): ONLY the Active Step Card */}
+          <div className="lg:col-span-8 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs overflow-hidden">
+            {/* Step Header */}
+            <div className="p-5 sm:p-6 border-b border-slate-100 dark:border-slate-800 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300">
+                  Step {activeStep} of 5
+                </span>
+                {data?.user?.stripeCustomerId && (
+                  <span className="text-[11px] font-mono text-slate-400">
+                    {data.user.stripeCustomerId}
+                  </span>
+                )}
+              </div>
+              <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
+                {currentStepMeta.title}
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                {currentStepMeta.subtitle}
+              </p>
+            </div>
+
+            {/* Step Body */}
+            <div className="p-5 sm:p-6 space-y-5">
+              {/* ─────────── STEP 1: FUND WALLET & PRO ─────────── */}
+              {activeStep === 1 && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* Card A: Prepaid Credit Grant */}
+                  <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-5 flex flex-col justify-between gap-4">
+                    <div className="space-y-2">
+                      <div className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-600 dark:text-blue-400">
+                        <Wallet className="w-4 h-4" />
+                        Option A · Prepaid Agent Credits
                       </div>
-                      <p className="text-[11px] font-mono text-gray-500 mt-0.5">{item.sub}</p>
-                      <p className="text-xs text-gray-600 dark:text-gray-400 mt-2">
-                        Agent count: <strong>{item.count}</strong>
+                      <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                        Top Up Stripe Credit Grant
+                      </h3>
+                      <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                        Prepaid credits automatically offset monthly metered usage. Try an instant sandbox grant or open live Stripe Embedded Checkout.
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      disabled={Boolean(busyKey)}
-                      onClick={() =>
-                        void callDemoAction(
-                          `outcome_${item.type}`,
-                          { action: 'fire_outcome', outcomeType: item.type },
-                          {
-                            api: `billing.meterEvents.create (${item.sub})`,
-                            onSuccess: (r) => ({
-                              summary: r.insufficient
-                                ? 'Paused agent: insufficient prepaid balance!'
-                                : `Charged ${fmtUsd(Number(r.chargedCents ?? 0))} & emitted ${item.sub} meter event`,
-                              ids: r.outcomeId ? [String(r.outcomeId)] : [],
-                            }),
-                          },
-                        )
-                      }
-                      className={`w-full py-2 px-3 rounded-lg text-xs font-semibold transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${item.btnClass}`}
-                    >
-                      {busyKey === `outcome_${item.type}` ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Zap className="w-3.5 h-3.5" />
-                      )}
-                      Emit {item.title}
-                    </button>
-                  </div>
-                ))}
-              </div>
 
-              {/* Interactive Graduated Volume Tier Calculator */}
-              <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-50/80 dark:bg-gray-950/50 p-3.5 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-gray-800 dark:text-gray-200 flex items-center gap-1.5">
-                    <Layers className="w-3.5 h-3.5 text-blue-600" />
-                    Interactive Graduated Volume Tier Calculator
-                  </span>
-                  <div className="text-xs font-semibold text-gray-900 dark:text-white">
-                    Monthly Invoice: <span className="text-blue-600">{fmtUsd(tierPreview.graduatedTotal)}</span>
-                    {tierPreview.savedCents > 0 && (
-                      <span className="ml-2 text-[11px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
-                        Volume Discount Saves {fmtUsd(tierPreview.savedCents)}
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                  <label className="space-y-1">
-                    <div className="flex justify-between">
-                      <span className="text-gray-600">Leads: <strong>{simLeads}</strong></span>
-                      <span className="font-mono text-gray-700">{fmtUsd(tierPreview.leadCents)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={12000}
-                      step={250}
-                      value={simLeads}
-                      onChange={(e) => setSimLeads(Number(e.target.value))}
-                      className="w-full accent-blue-600"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <div className="flex justify-between">
-                      <span className="text-gray-600">Replies: <strong>{simReplies}</strong></span>
-                      <span className="font-mono text-gray-700">{fmtUsd(tierPreview.replyCents)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={300}
-                      step={5}
-                      value={simReplies}
-                      onChange={(e) => setSimReplies(Number(e.target.value))}
-                      className="w-full accent-blue-600"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <div className="flex justify-between">
-                      <span className="text-gray-600">Meetings: <strong>{simMeetings}</strong></span>
-                      <span className="font-mono text-gray-700">{fmtUsd(tierPreview.meetingCents)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={60}
-                      step={1}
-                      value={simMeetings}
-                      onChange={(e) => setSimMeetings(Number(e.target.value))}
-                      className="w-full accent-emerald-600"
-                    />
-                  </label>
-                </div>
-              </div>
-            </section>
-
-            {/* STATION 2: Embedded Checkout Drawer, Multi-Currency Adaptive Pricing & Pro Entitlements */}
-            <section className="rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-violet-600">
-                    Station 2 · Embedded Checkout + Cross-Border Multi-Currency + Entitlements
-                  </span>
-                  <h2 className="text-base font-bold text-gray-900 dark:text-white">
-                    In-App Prepaid Credit Packs, Booked Pro Entitlements &amp; Customer Portal
-                  </h2>
-                </div>
-                <button
-                  type="button"
-                  disabled={Boolean(busyKey)}
-                  onClick={() => void openPortal()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 text-gray-800 dark:text-gray-200 transition cursor-pointer"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  Open Stripe Customer Portal
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {[
-                  { cents: 5000, label: '$50 Starter Pack', desc: '1,000 leads or 2 meetings' },
-                  { cents: 10000, label: '$100 Growth Pack', desc: '2,000+ leads or 4 meetings' },
-                  { cents: 25000, label: '$250 Scale Pack', desc: 'High-volume tier unlock' },
-                ].map((pack) => (
-                  <button
-                    key={pack.cents}
-                    type="button"
-                    disabled={Boolean(busyKey)}
-                    onClick={() =>
-                      void openEmbeddedCheckout({
-                        mode: 'payment',
-                        amountCents: pack.cents,
-                        title: `Top Up ${pack.label} (Prepaid Agent Credits)`,
-                      })
-                    }
-                    className="rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/40 hover:bg-blue-50 dark:bg-blue-950/20 p-3.5 text-left transition cursor-pointer"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-bold text-gray-900 dark:text-white">
-                        {pack.label}
-                      </span>
-                      <CreditCard className="w-4 h-4 text-blue-600" />
-                    </div>
-                    <p className="text-[11px] text-gray-500 mt-1">{pack.desc}</p>
-                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 mt-2">
-                      Open Embedded Checkout →
-                    </span>
-                  </button>
-                ))}
-              </div>
-
-              <div className="rounded-xl border border-violet-200 dark:border-violet-900/50 bg-violet-50/40 dark:bg-violet-950/20 p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Globe className="w-4 h-4 text-violet-600" />
-                    <span className="text-xs font-bold text-gray-900 dark:text-white">
-                      Booked Pro Subscription — Multi-Currency (currency_options) &amp; Stripe Entitlements
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      value={proCurrency}
-                      onChange={(e) => setProCurrency(e.target.value)}
-                      className="rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-2.5 py-1.5 text-xs font-medium"
-                    >
-                      <option value="usd">USD ($49/mo)</option>
-                      <option value="eur">EUR (€45/mo)</option>
-                      <option value="gbp">GBP (£39/mo)</option>
-                      <option value="sgd">SGD (S$65/mo)</option>
-                      <option value="inr">INR (₹3,999/mo)</option>
-                    </select>
-                    <button
-                      type="button"
-                      disabled={Boolean(busyKey)}
-                      onClick={() =>
-                        void openEmbeddedCheckout({
-                          mode: 'subscription',
-                          currency: proCurrency,
-                          title: `Subscribe Booked Pro (${proCurrency.toUpperCase()})`,
-                        })
-                      }
-                      className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-violet-600 hover:bg-violet-700 text-white transition cursor-pointer"
-                    >
-                      Embedded Pro Checkout
-                    </button>
-                    <button
-                      type="button"
-                      disabled={Boolean(busyKey)}
-                      onClick={() =>
-                        void callDemoAction(
-                          'activate_pro',
-                          { action: 'activate_pro_entitlements', currency: proCurrency },
-                          {
-                            api: 'subscriptions.create + entitlements.activeEntitlements.list',
-                            onSuccess: (r) => ({
-                              summary: `Activated Pro (${String(r.currency).toUpperCase()}) & synced ${((r.activeEntitlements as string[]) ?? []).length} Stripe Entitlements`,
-                              ids: [String(r.proSubscriptionId ?? '')],
-                            }),
-                          },
-                        )
-                      }
-                      className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white dark:bg-gray-900 hover:bg-violet-100 text-violet-700 border border-violet-300 transition cursor-pointer"
-                    >
-                      {busyKey === 'activate_pro' ? 'Syncing…' : '1-Click Activate & Sync Entitlements'}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  {(data?.availableEntitlements ?? []).map((ent) => {
-                    const unlocked = activeEnts.includes(ent.lookupKey)
-                    return (
-                      <div
-                        key={ent.lookupKey}
-                        className="rounded-lg bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 p-2.5 flex items-start justify-between gap-2"
+                    <div className="space-y-2.5">
+                      <button
+                        type="button"
+                        disabled={Boolean(busyKey)}
+                        onClick={() =>
+                          void callDemoAction(
+                            'bootstrap',
+                            { action: 'bootstrap' },
+                            {
+                              api: 'billing.creditGrants.create ($50.00)',
+                              onSuccess: (r) => ({
+                                summary: 'Provisioned Stripe Customer, 4-meter subscription & $50 Credit Grant',
+                                ids: [String(r.customerId ?? ''), String(r.creditGrantId ?? '')],
+                              }),
+                            },
+                          )
+                        }
+                        className="w-full py-2.5 px-4 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                       >
-                        <div>
-                          <div className="text-xs font-semibold text-gray-900 dark:text-white">
-                            {ent.name}
-                          </div>
-                          <div className="text-[10px] font-mono text-gray-500">{ent.lookupKey}</div>
-                        </div>
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            unlocked
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-gray-100 text-gray-600'
-                          }`}
-                        >
-                          {unlocked ? 'Active' : 'Locked'}
-                        </span>
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-            </section>
-
-            {/* STATION 3: Webhook State Machine, Budget Alerts & Autonomous Off-Session Auto-Recharge */}
-            <section className="rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-4">
-              <div>
-                <span className="text-[11px] font-bold uppercase tracking-wider text-amber-600">
-                  Station 3 · Webhook State Machine, Budget Alerts &amp; Off-Session Auto-Recharge
-                </span>
-                <h2 className="text-base font-bold text-gray-900 dark:text-white">
-                  Failed Payments &amp; Budget Caps Pause Work — Off-Session Top-Up Resumes Automatically
-                </h2>
-              </div>
-
-              {agentStatus !== 'running' && data?.agent && (
-                <div className="rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/30 p-3.5 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 text-xs text-amber-900 dark:text-amber-200">
-                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                    <span>
-                      <strong>Agent Paused ({data.agent.status}):</strong>{' '}
-                      {data.agent.pausedReason || 'Waiting for payment recovery or credit grant'}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void openPortal('payment_method_update')}
-                    className="text-xs font-semibold text-amber-900 underline cursor-pointer"
-                  >
-                    Update Card in Stripe Portal →
-                  </button>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <button
-                  type="button"
-                  disabled={Boolean(busyKey)}
-                  onClick={() =>
-                    void callDemoAction(
-                      'sim_fail',
-                      { action: 'simulate_payment_failure' },
-                      {
-                        api: 'webhook: invoice.payment_failed',
-                        onSuccess: () => ({
-                          summary: 'Invoice failed — Booked agent automatically paused (stripe_payment_failed)',
-                        }),
-                      },
-                    )
-                  }
-                  className="rounded-xl border border-amber-200 bg-amber-50/60 hover:bg-amber-100/70 p-3.5 text-left transition cursor-pointer"
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-amber-900">
-                    <PauseCircle className="w-4 h-4 text-amber-600" />
-                    1. Simulate Invoice Failed
-                  </div>
-                  <p className="text-[11px] text-amber-800/80 mt-1">
-                    Triggers <code className="font-mono">invoice.payment_failed</code> state → pauses autonomous agent.
-                  </p>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={Boolean(busyKey)}
-                  onClick={() =>
-                    void callDemoAction(
-                      'sim_cap',
-                      { action: 'simulate_cap_stop' },
-                      {
-                        api: 'webhook: billing.alert.triggered ([CAP])',
-                        onSuccess: () => ({
-                          summary: '[CAP] Stripe Billing Alert fired — halted agent at monthly spend ceiling',
-                        }),
-                      },
-                    )
-                  }
-                  className="rounded-xl border border-rose-200 bg-rose-50/60 hover:bg-rose-100/70 p-3.5 text-left transition cursor-pointer"
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-rose-900">
-                    <AlertTriangle className="w-4 h-4 text-rose-600" />
-                    2. Trigger [CAP] Budget Alert
-                  </div>
-                  <p className="text-[11px] text-rose-800/80 mt-1">
-                    Fires <code className="font-mono">billing.alert.triggered</code> cap guard → stops outbound spend.
-                  </p>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={Boolean(busyKey)}
-                  onClick={() =>
-                    void callDemoAction(
-                      'auto_recharge',
-                      { action: 'auto_recharge', amountCents: 2000 },
-                      {
-                        api: 'paymentIntents.create (off_session) + creditGrants.create',
-                        onSuccess: (r) => ({
-                          summary: 'Charged saved Visa $20 off-session, minted CreditGrant & resumed agent!',
-                          ids: [String(r.paymentIntentId ?? ''), String(r.creditGrantId ?? '')],
-                        }),
-                      },
-                    )
-                  }
-                  className="rounded-xl border border-emerald-300 bg-emerald-50/80 hover:bg-emerald-100 p-3.5 text-left transition cursor-pointer"
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-900">
-                    {busyKey === 'auto_recharge' ? (
-                      <Loader2 className="w-4 h-4 animate-spin text-emerald-700" />
-                    ) : (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                    )}
-                    3. Off-Session Auto-Recharge (+$20)
-                  </div>
-                  <p className="text-[11px] text-emerald-800/90 mt-1">
-                    Runs live <code className="font-mono">paymentIntents.create</code> +{' '}
-                    <code className="font-mono">CreditGrant</code> → resumes agent!
-                  </p>
-                </button>
-              </div>
-            </section>
-
-            {/* STATION 4: Closed-Loop Agentic Deal Closing (Payment Link + B2B Quote -> CRM Closed Won) */}
-            <section className="rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-4">
-              <div>
-                <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-600">
-                  Station 4 · Closed-Loop Agentic Revenue (Payment Links + Finalized B2B Quotes)
-                </span>
-                <h2 className="text-base font-bold text-gray-900 dark:text-white">
-                  Generate Prospect Payment Link &amp; Stripe Quote → Auto-Close CRM Deal on Payment
-                </h2>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-                <input
-                  type="text"
-                  value={dealTitle}
-                  onChange={(e) => setDealTitle(e.target.value)}
-                  placeholder="Deal title"
-                  className="sm:col-span-6 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2 text-xs"
-                />
-                <input
-                  type="number"
-                  min={10}
-                  value={dealAmountUsd}
-                  onChange={(e) => setDealAmountUsd(Number(e.target.value))}
-                  className="sm:col-span-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2 text-xs"
-                />
-                <select
-                  value={dealCurrency}
-                  onChange={(e) => setDealCurrency(e.target.value)}
-                  className="sm:col-span-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-950 px-2.5 py-2 text-xs uppercase"
-                >
-                  <option value="usd">USD</option>
-                  <option value="eur">EUR</option>
-                  <option value="sgd">SGD</option>
-                  <option value="inr">INR</option>
-                </select>
-                <button
-                  type="button"
-                  disabled={Boolean(busyKey)}
-                  onClick={() => void handleGenerateDealLink()}
-                  className="sm:col-span-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 py-2 flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50"
-                >
-                  {busyKey === 'deal_link' ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <ArrowUpRight className="w-3.5 h-3.5" />
-                  )}
-                  Create Link
-                </button>
-              </div>
-
-              {latestDealArtifact && (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 dark:bg-emerald-950/25 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="space-y-0.5">
-                    <div className="font-bold text-emerald-900 dark:text-emerald-200">
-                      Live Stripe Payment Link + Finalized Quote Ready
-                    </div>
-                    <div className="font-mono text-[11px] text-emerald-800 dark:text-emerald-300 break-all">
-                      {latestDealArtifact.url}{' '}
-                      {latestDealArtifact.quoteId && `· Quote: ${latestDealArtifact.quoteId}`}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void navigator.clipboard?.writeText(latestDealArtifact.url)
-                        setCopiedUrl(true)
-                        setTimeout(() => setCopiedUrl(false), 1800)
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-emerald-300 text-emerald-800 font-semibold cursor-pointer"
-                    >
-                      <Copy className="w-3 h-3" />
-                      {copiedUrl ? 'Copied!' : 'Copy'}
-                    </button>
-                    <a
-                      href={latestDealArtifact.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold"
-                    >
-                      Open Link <ExternalLink className="w-3 h-3" />
-                    </a>
-                  </div>
-                </div>
-              )}
-
-              {(data?.deals ?? []).length > 0 && (
-                <div className="space-y-2">
-                  <div className="text-[11px] font-semibold uppercase text-gray-500">
-                    CRM Pipeline Deals (Webhook Auto-Closes on Payment)
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {(data?.deals ?? []).slice(0, 4).map((deal) => (
-                      <div
-                        key={deal.id}
-                        className="rounded-xl border border-gray-200 dark:border-gray-800 p-3 flex items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold text-gray-900 dark:text-white truncate">
-                            {deal.title}
-                          </div>
-                          <div className="text-[11px] text-gray-500">
-                            {deal.currency.toUpperCase()} {(deal.value ?? 0).toLocaleString()} ·{' '}
-                            {deal.stageName}
-                          </div>
-                        </div>
-                        {deal.status === 'won' ? (
-                          <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 shrink-0">
-                            Closed Won ✓
-                          </span>
+                        {busyKey === 'bootstrap' ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
                         ) : (
+                          <Zap className="w-4 h-4" />
+                        )}
+                        1-Click Instant $50 Sandbox Credit
+                      </button>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        {[
+                          { cents: 5000, label: 'Checkout $50' },
+                          { cents: 10000, label: 'Checkout $100' },
+                        ].map((pack) => (
                           <button
+                            key={pack.cents}
                             type="button"
                             disabled={Boolean(busyKey)}
                             onClick={() =>
-                              void callDemoAction(
-                                `won_${deal.id}`,
-                                {
-                                  action: 'mark_deal_won',
-                                  dealId: deal.id,
-                                  amountCents: Math.round((deal.value ?? 2500) * 100),
-                                  currency: deal.currency,
-                                },
-                                {
-                                  api: 'webhook: checkout.session.completed (booked_deal_payment)',
-                                  onSuccess: () => ({
-                                    summary: `Marked "${deal.title}" Closed Won (100% probability)!`,
-                                    ids: [deal.id],
-                                  }),
-                                },
-                              )
+                              void openEmbeddedCheckout({
+                                mode: 'payment',
+                                amountCents: pack.cents,
+                                title: `Top Up ${pack.label} Credit Grant`,
+                              })
                             }
-                            className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 shrink-0 cursor-pointer"
+                            className="py-2 px-3 rounded-xl text-xs font-semibold bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 transition flex items-center justify-center gap-1.5 cursor-pointer"
                           >
-                            Mark Paid → Won
+                            <CreditCard className="w-3.5 h-3.5 text-indigo-600" />
+                            {pack.label}
                           </button>
-                        )}
+                        ))}
                       </div>
-                    ))}
+                    </div>
+                  </div>
+
+                  {/* Card B: Multi-Currency Pro Plan */}
+                  <div className="rounded-2xl border border-violet-200 dark:border-violet-900/60 bg-violet-50/40 dark:bg-violet-950/20 p-5 flex flex-col justify-between gap-4">
+                    <div className="space-y-2">
+                      <div className="inline-flex items-center gap-1.5 text-xs font-bold text-violet-600 dark:text-violet-400">
+                        <Globe className="w-4 h-4" />
+                        Option B · Multi-Currency Pro Plan
+                      </div>
+                      <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                        Unlock Stripe Entitlements
+                      </h3>
+                      <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                        Unlocks Autopilot sending, 200 leads/day, and Multi-ICP agents in 5 native regional currencies with Tax ID support.
+                      </p>
+
+                      <div className="pt-1">
+                        <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                          Billing Currency
+                        </label>
+                        <select
+                          value={proCurrency}
+                          onChange={(e) => setProCurrency(e.target.value)}
+                          className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold"
+                        >
+                          <option value="sgd">Singapore Dollar — S$65 / month</option>
+                          <option value="usd">US Dollar — $49 / month</option>
+                          <option value="eur">Euro — €45 / month</option>
+                          <option value="gbp">British Pound — £39 / month</option>
+                          <option value="inr">Indian Rupee — ₹3,999 / month</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        disabled={Boolean(busyKey)}
+                        onClick={() =>
+                          void openEmbeddedCheckout({
+                            mode: 'subscription',
+                            currency: proCurrency,
+                            title: `Subscribe Booked Pro (${proCurrency.toUpperCase()})`,
+                          })
+                        }
+                        className="w-full py-2.5 px-4 rounded-xl text-xs font-bold bg-violet-600 hover:bg-violet-700 text-white transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                      >
+                        <CreditCard className="w-4 h-4" />
+                        Open Embedded Pro Checkout ({proCurrency.toUpperCase()})
+                      </button>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          disabled={Boolean(busyKey)}
+                          onClick={() =>
+                            void callDemoAction(
+                              'activate_pro',
+                              { action: 'activate_pro_entitlements', currency: proCurrency },
+                              {
+                                api: 'subscriptions.create + entitlements.activeEntitlements.list',
+                                onSuccess: (r) => ({
+                                  summary: `Activated Pro (${String(r.currency).toUpperCase()}) & unlocked 3 Stripe Entitlements`,
+                                  ids: [String(r.proSubscriptionId ?? '')],
+                                }),
+                              },
+                            )
+                          }
+                          className="flex-1 py-2 px-3 rounded-xl text-xs font-semibold bg-white dark:bg-slate-900 border border-violet-200 dark:border-violet-800 text-violet-700 dark:text-violet-300 hover:bg-violet-100/50 transition cursor-pointer"
+                        >
+                          Instant Demo Activate
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(busyKey)}
+                          onClick={() => void openPortal()}
+                          className="py-2 px-3 rounded-xl text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 transition inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          Portal <ExternalLink className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 </div>
               )}
-            </section>
 
-            {/* STATION 5: 1-Click Dispute Refund (<24h MeterEventAdjustment vs >24h CreditGrant) */}
-            <section className="rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-3">
-              <div>
-                <span className="text-[11px] font-bold uppercase tracking-wider text-rose-600">
-                  Station 5 · 7-Day Outcome Dispute Protection (meterEventAdjustments.create)
-                </span>
-                <h2 className="text-base font-bold text-gray-900 dark:text-white">
-                  1-Click Outcome Dispute Cancels Stripe Meter Event &amp; Re-Credits Wallet
-                </h2>
-              </div>
-
-              {(data?.outcomes ?? []).length === 0 ? (
-                <p className="text-xs text-gray-500">
-                  Emit any billable outcome in Station 1 above to test 1-click Stripe meter cancellation &amp; instant wallet refund.
-                </p>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead>
-                      <tr className="text-left text-[11px] text-gray-500 border-b border-gray-200 dark:border-gray-800">
-                        <th className="py-2 pr-3">Outcome</th>
-                        <th className="py-2 pr-3">Amount</th>
-                        <th className="py-2 pr-3">Stripe Meter Sync</th>
-                        <th className="py-2 pr-3">Status</th>
-                        <th className="py-2 text-right">Dispute Action</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
-                      {(data?.outcomes ?? []).slice(0, 5).map((o) => (
-                        <tr key={o.id}>
-                          <td className="py-2 pr-3 font-medium capitalize text-gray-900 dark:text-white">
-                            {o.type.replace(/_/g, ' ')}
-                          </td>
-                          <td className="py-2 pr-3 font-mono">{fmtUsd(o.amountCents)}</td>
-                          <td className="py-2 pr-3 text-[11px] text-emerald-600">
-                            {o.stripeSyncedAt ? 'Synced to Meter' : 'Queued'}
-                          </td>
-                          <td className="py-2 pr-3">
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold capitalize ${
-                                o.status === 'refunded'
-                                  ? 'bg-gray-100 text-gray-600'
-                                  : 'bg-emerald-50 text-emerald-700'
-                              }`}
-                            >
-                              {o.status}
+              {/* ─────────── STEP 2: BILL OUTCOMES (4 GRADUATED METERS) ─────────── */}
+              {activeStep === 2 && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    {[
+                      {
+                        type: 'lead_researched' as const,
+                        title: '1. Lead Researched',
+                        price: '$0.05',
+                        tierHint: 'Drops to $0.03 at volume · PII Escrowed',
+                        desc: 'AI finds & scores a matching buyer. Raw email stays masked until reply or buyout.',
+                        btn: 'bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 text-white',
+                      },
+                      {
+                        type: 'contact_unlocked' as const,
+                        title: '2. Unlock Escrowed Contact',
+                        price: '$1.50',
+                        tierHint: 'Drops to $1.00 at volume · Anti-Scraping',
+                        desc: 'Instant 1-click buyout to reveal raw email, company & LinkedIn before a reply.',
+                        btn: 'bg-amber-500 hover:bg-amber-600 text-white',
+                      },
+                      {
+                        type: 'positive_reply' as const,
+                        title: '3. Positive Prospect Reply',
+                        price: '$2.00',
+                        tierHint: 'Drops to $1.50 at volume · Unlocks PII Free',
+                        desc: 'Prospect replies with interest — automatically unlocks full contact details free.',
+                        btn: 'bg-blue-600 hover:bg-blue-700 text-white',
+                      },
+                      {
+                        type: 'meeting_verified' as const,
+                        title: '4. Verified Calendar Meeting',
+                        price: '$25.00',
+                        tierHint: 'Drops to $20.00 at volume · Highest Value',
+                        desc: 'Calendar-confirmed discovery call on your rep’s calendar.',
+                        btn: 'bg-emerald-600 hover:bg-emerald-700 text-white',
+                      },
+                    ].map((item) => (
+                      <div
+                        key={item.type}
+                        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 p-4 flex flex-col justify-between gap-3"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-sm font-bold text-slate-900 dark:text-white">
+                              {item.title}
                             </span>
-                          </td>
-                          <td className="py-2 text-right">
-                            {o.status === 'charged' ? (
+                            <span className="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-indigo-600 dark:text-indigo-300">
+                              {item.price}
+                            </span>
+                          </div>
+                          <p className="text-[11px] font-medium text-slate-500">{item.tierHint}</p>
+                          <p className="text-xs text-slate-600 dark:text-slate-400 pt-1">
+                            {item.desc}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={Boolean(busyKey)}
+                          onClick={() =>
+                            void callDemoAction(
+                              `outcome_${item.type}`,
+                              { action: 'fire_outcome', outcomeType: item.type },
+                              {
+                                api: `billing.meterEvents.create (booked_${item.type})`,
+                                onSuccess: (r) => ({
+                                  summary: r.insufficient
+                                    ? 'Paused agent: insufficient prepaid wallet balance!'
+                                    : `Debited ${fmtUsd(Number(r.chargedCents ?? 0))} & synced booked_${item.type} to Stripe`,
+                                  ids: r.outcomeId ? [String(r.outcomeId)] : [],
+                                }),
+                              },
+                            )
+                          }
+                          className={`w-full py-2.5 px-3.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${item.btn}`}
+                        >
+                          {busyKey === `outcome_${item.type}` ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Zap className="w-3.5 h-3.5" />
+                          )}
+                          Simulate {item.price} Outcome
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Clean Upcoming Invoice Strip */}
+                  <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-900/50 bg-indigo-50/50 dark:bg-indigo-950/20 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div className="space-y-0.5">
+                      <div className="font-bold text-slate-900 dark:text-white">
+                        Live Stripe Upcoming Invoice Preview (<code className="font-mono">invoices.createPreview</code>)
+                      </div>
+                      <div className="text-slate-600 dark:text-slate-300">
+                        Metered Subtotal:{' '}
+                        <strong>{fmtUsd(data?.inspector?.upcomingInvoice?.subtotalCents ?? 0)}</strong>{' '}
+                        − Prepaid Credit Applied:{' '}
+                        <strong className="text-emerald-600">
+                          {fmtUsd(data?.inspector?.upcomingInvoice?.creditAppliedCents ?? 0)}
+                        </strong>{' '}
+                        ={' '}
+                        <strong>
+                          Net Card Due: {fmtUsd(data?.inspector?.upcomingInvoice?.amountDueCents ?? 0)}
+                        </strong>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowTierCalc((v) => !v)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                    >
+                      {showTierCalc ? 'Hide' : 'Volume Tier Calculator'}
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 transition ${showTierCalc ? 'rotate-180' : ''}`}
+                      />
+                    </button>
+                  </div>
+
+                  {/* Optional Expandable Volume Calculator & v2 Stream */}
+                  {showTierCalc && (
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 bg-slate-50/60 dark:bg-slate-950/40 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold">Graduated Volume Discount Simulator</span>
+                        <span>
+                          Est. Monthly Total: <strong className="text-indigo-600">{fmtUsd(tierPreview.graduatedTotal)}</strong>
+                          {tierPreview.savedCents > 0 && (
+                            <span className="ml-2 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold">
+                              Saves {fmtUsd(tierPreview.savedCents)}
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <label className="space-y-1">
+                          <div className="flex justify-between">
+                            <span>Leads: <strong>{simLeads}</strong></span>
+                            <span>{fmtUsd(tierPreview.leadCents)}</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={12000}
+                            step={250}
+                            value={simLeads}
+                            onChange={(e) => setSimLeads(Number(e.target.value))}
+                            className="w-full accent-indigo-600"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <div className="flex justify-between">
+                            <span>Replies: <strong>{simReplies}</strong></span>
+                            <span>{fmtUsd(tierPreview.replyCents)}</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={300}
+                            step={5}
+                            value={simReplies}
+                            onChange={(e) => setSimReplies(Number(e.target.value))}
+                            className="w-full accent-indigo-600"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <div className="flex justify-between">
+                            <span>Meetings: <strong>{simMeetings}</strong></span>
+                            <span>{fmtUsd(tierPreview.meetingCents)}</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={60}
+                            step={1}
+                            value={simMeetings}
+                            onChange={(e) => setSimMeetings(Number(e.target.value))}
+                            className="w-full accent-emerald-600"
+                          />
+                        </label>
+                      </div>
+                      <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-slate-500">
+                          {v2Session
+                            ? `v2 Stream Active: ${v2Session.id} (token ${v2Session.tokenPreview})`
+                            : 'Need >1,000 events/sec? Mint a Stripe v2 Meter Event Stream session:'}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={Boolean(busyKey)}
+                          onClick={async () => {
+                            const res = await callDemoAction(
+                              'v2_session',
+                              { action: 'mint_v2_session' },
+                              {
+                                api: 'v2.billing.meterEventSession.create()',
+                                onSuccess: (r) => ({
+                                  summary: `Minted v2 stream session (${String(r.tokenPreview ?? '')})`,
+                                  ids: [String(r.id ?? '')],
+                                }),
+                              },
+                            )
+                            if (res) {
+                              setV2Session({
+                                id: String(res.id),
+                                expiresAt: String(res.expiresAt),
+                                tokenPreview: String(res.tokenPreview),
+                              })
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg font-semibold bg-indigo-600 text-white cursor-pointer"
+                        >
+                          Mint v2 Stream Session
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* ─────────── STEP 3: SPEND GUARDRAILS & AUTO-RECHARGE ─────────── */}
+              {activeStep === 3 && (
+                <div className="space-y-4">
+                  {/* Current Live Agent Banner */}
+                  <div
+                    className={`rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3 ${
+                      agentStatus === 'running'
+                        ? 'border-emerald-200 bg-emerald-50/70 dark:bg-emerald-950/25 dark:border-emerald-900'
+                        : 'border-amber-300 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-800'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3">
+                      {agentStatus === 'running' ? (
+                        <ShieldCheck className="w-6 h-6 text-emerald-600 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="w-6 h-6 text-amber-600 shrink-0" />
+                      )}
+                      <div>
+                        <div className="text-sm font-bold text-slate-900 dark:text-white">
+                          Current Agent State:{' '}
+                          <span className="uppercase">{agentStatus}</span>
+                        </div>
+                        <p className="text-xs text-slate-600 dark:text-slate-300">
+                          {agentStatus === 'running'
+                            ? 'Budget check passes on every step. Click Step A below to test an emergency stop.'
+                            : `Paused automatically (${data?.agent?.pausedReason || 'budget cap / payment issue'}). Click Step B to auto-recharge & resume!`}
+                        </p>
+                      </div>
+                    </div>
+                    {agentStatus !== 'running' && (
+                      <button
+                        type="button"
+                        onClick={() => void openPortal('payment_method_update')}
+                        className="text-xs font-bold text-amber-900 dark:text-amber-200 underline cursor-pointer"
+                      >
+                        Update Card in Portal →
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Clear A -> B Interactive Flow */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/40 dark:bg-rose-950/20 p-5 space-y-3">
+                      <div className="text-xs font-bold uppercase tracking-wider text-rose-600">
+                        Test A · Trigger Automatic Pause
+                      </div>
+                      <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                        Simulate Spend Cap or Card Failure
+                      </h3>
+                      <p className="text-xs text-slate-600 dark:text-slate-400">
+                        Stripe webhooks immediately halt outbound spend so the AI agent can never overrun a customer’s monthly ceiling.
+                      </p>
+                      <div className="space-y-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={Boolean(busyKey)}
+                          onClick={() =>
+                            void callDemoAction(
+                              'sim_cap',
+                              { action: 'simulate_cap_stop' },
+                              {
+                                api: 'webhook: billing.alert.triggered ([CAP])',
+                                onSuccess: () => ({
+                                  summary: '[CAP] Billing Alert fired — paused agent at 100% monthly budget',
+                                }),
+                              },
+                            )
+                          }
+                          className="w-full py-2.5 px-4 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                        >
+                          <PauseCircle className="w-4 h-4" />
+                          Hit 100% Budget Cap (Pause Agent)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(busyKey)}
+                          onClick={() =>
+                            void callDemoAction(
+                              'sim_fail',
+                              { action: 'simulate_payment_failure' },
+                              {
+                                api: 'webhook: invoice.payment_failed',
+                                onSuccess: () => ({
+                                  summary: 'Simulated invoice.payment_failed — paused agent until recovery',
+                                }),
+                              },
+                            )
+                          }
+                          className="w-full py-2 px-3 rounded-xl text-xs font-semibold bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-100/50 transition cursor-pointer"
+                        >
+                          Or Simulate Failed Card Invoice
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20 p-5 flex flex-col justify-between gap-3">
+                      <div className="space-y-2">
+                        <div className="text-xs font-bold uppercase tracking-wider text-emerald-600">
+                          Test B · Autonomous Recovery
+                        </div>
+                        <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                          Off-Session Auto-Recharge (+$20)
+                        </h3>
+                        <p className="text-xs text-slate-600 dark:text-slate-400">
+                          Charges the customer’s saved Visa card off-session (<code className="font-mono">paymentIntents.create</code>), mints a fresh $20 Stripe Credit Grant, and resumes the agent automatically!
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={Boolean(busyKey)}
+                        onClick={() =>
+                          void callDemoAction(
+                            'auto_recharge',
+                            { action: 'auto_recharge', amountCents: 2000 },
+                            {
+                              api: 'paymentIntents.create (off_session) + creditGrants.create',
+                              onSuccess: (r) => ({
+                                summary: 'Charged saved Visa $20 off-session, minted CreditGrant & resumed agent!',
+                                ids: [String(r.paymentIntentId ?? ''), String(r.creditGrantId ?? '')],
+                              }),
+                            },
+                          )
+                        }
+                        className="w-full py-3 px-4 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                      >
+                        {busyKey === 'auto_recharge' ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="w-4 h-4" />
+                        )}
+                        Auto-Recharge +$20 &amp; Resume Agent
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* ─────────── STEP 4: CLOSE THE DEAL (PAYMENT LINKS & QUOTES) ─────────── */}
+              {activeStep === 4 && (
+                <div className="space-y-4">
+                  <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-4 space-y-3">
+                    <div className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                      1. Generate a Buyer Stripe Payment Link &amp; Finalized B2B Quote
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                      <input
+                        type="text"
+                        value={dealTitle}
+                        onChange={(e) => setDealTitle(e.target.value)}
+                        placeholder="Deal title"
+                        className="sm:col-span-6 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 text-xs"
+                      />
+                      <input
+                        type="number"
+                        min={10}
+                        value={dealAmountUsd}
+                        onChange={(e) => setDealAmountUsd(Number(e.target.value))}
+                        className="sm:col-span-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 text-xs"
+                      />
+                      <select
+                        value={dealCurrency}
+                        onChange={(e) => setDealCurrency(e.target.value)}
+                        className="sm:col-span-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2.5 text-xs font-semibold uppercase"
+                      >
+                        <option value="usd">USD</option>
+                        <option value="sgd">SGD</option>
+                        <option value="eur">EUR</option>
+                        <option value="inr">INR</option>
+                      </select>
+                      <button
+                        type="button"
+                        disabled={Boolean(busyKey)}
+                        onClick={() => void handleGenerateDealLink()}
+                        className="sm:col-span-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-2.5 flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                      >
+                        {busyKey === 'deal_link' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <ArrowUpRight className="w-3.5 h-3.5" />
+                        )}
+                        Create
+                      </button>
+                    </div>
+
+                    {latestDealArtifact && (
+                      <div className="rounded-xl border border-emerald-200 bg-emerald-50 dark:bg-emerald-950/30 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0">
+                          <div className="font-bold text-emerald-900 dark:text-emerald-200">
+                            Live Payment Link &amp; Quote Ready!
+                          </div>
+                          <div className="font-mono text-[11px] text-emerald-800 dark:text-emerald-300 truncate max-w-md">
+                            {latestDealArtifact.url}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(latestDealArtifact.url)
+                              setCopiedUrl(true)
+                              setTimeout(() => setCopiedUrl(false), 1800)
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-emerald-300 text-emerald-800 font-semibold cursor-pointer"
+                          >
+                            <Copy className="w-3 h-3" />
+                            {copiedUrl ? 'Copied' : 'Copy'}
+                          </button>
+                          <a
+                            href={latestDealArtifact.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-bold"
+                          >
+                            Open Checkout <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* CRM Pipeline Deals */}
+                  <div className="space-y-2">
+                    <div className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                      2. Simulate Buyer Completing Payment → Auto-Close CRM Deal
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {(data?.deals ?? []).slice(0, 4).map((deal) => (
+                        <div
+                          key={deal.id}
+                          className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                              {deal.title}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {deal.currency.toUpperCase()} {(deal.value ?? 0).toLocaleString()} ·{' '}
+                              {deal.stageName}
+                            </div>
+                          </div>
+                          {deal.status === 'won' ? (
+                            <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 shrink-0">
+                              Closed Won ✓
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={Boolean(busyKey)}
+                              onClick={() =>
+                                void callDemoAction(
+                                  `won_${deal.id}`,
+                                  {
+                                    action: 'mark_deal_won',
+                                    dealId: deal.id,
+                                    amountCents: Math.round((deal.value ?? 2500) * 100),
+                                    currency: deal.currency,
+                                  },
+                                  {
+                                    api: 'webhook: checkout.session.completed',
+                                    onSuccess: () => ({
+                                      summary: `Marked "${deal.title}" Closed Won!`,
+                                      ids: [deal.id],
+                                    }),
+                                  },
+                                )
+                              }
+                              className="px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shrink-0 cursor-pointer"
+                            >
+                              Mark Paid → Won
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* ─────────── STEP 5: REFUNDS, 30-DAY TEST CLOCK & MCP ─────────── */}
+              {activeStep === 5 && (
+                <div className="space-y-4">
+                  {/* Clean 3-Tab Sub-Selector */}
+                  <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1 gap-1">
+                    {[
+                      { id: 'refund' as const, label: '1. No-Show Refund' },
+                      { id: 'clock' as const, label: '2. 30-Day Invoice Proof' },
+                      { id: 'mcp' as const, label: '3. AI Agent MCP Tools' },
+                    ].map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setStep5Tab(tab.id)}
+                        className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                          step5Tab === tab.id
+                            ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-300 shadow-2xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {step5Tab === 'refund' && (
+                    <div className="rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+                      <p className="text-xs text-slate-600 dark:text-slate-300">
+                        If a prospect doesn’t show up, click <strong>Dispute &amp; Refund</strong> below — Booked cancels the Stripe Billing Meter event (<code className="font-mono">meterEventAdjustments.create</code>) and restores the credits immediately.
+                      </p>
+                      {refundableOutcomes.length === 0 ? (
+                        <div className="rounded-xl bg-slate-50 dark:bg-slate-950 p-4 text-xs text-slate-500 flex items-center justify-between">
+                          <span>No charged outcomes yet — simulate one in Step 2 first!</span>
+                          <button
+                            type="button"
+                            onClick={() => goToStep(2)}
+                            className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold cursor-pointer"
+                          >
+                            Go to Step 2 →
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {refundableOutcomes.slice(0, 4).map((o) => (
+                            <div
+                              key={o.id}
+                              className="rounded-xl border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs"
+                            >
+                              <div>
+                                <span className="font-bold text-slate-900 dark:text-white">
+                                  {o.type.replace(/_/g, ' ')}
+                                </span>{' '}
+                                · <span className="font-semibold text-indigo-600">{fmtUsd(o.amountCents)}</span>
+                              </div>
                               <button
                                 type="button"
                                 disabled={Boolean(busyKey)}
                                 onClick={() => void handleRefundOutcome(o.id)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 cursor-pointer"
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 cursor-pointer"
                               >
                                 <RotateCcw className="w-3 h-3" />
                                 Dispute &amp; Refund
                               </button>
-                            ) : (
-                              <span className="text-[11px] text-gray-400">Cancelled &amp; Credited</span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </section>
-
-            {/* STATION 6 & 7 side-by-side: 30-Day Test Clock + Agentic MCP Server */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              {/* STATION 6: 30-Day Test Clock */}
-              <section className="rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-3">
-                <div>
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-teal-600">
-                    Station 6 · Stripe Test Clock Time-Machine
-                  </span>
-                  <h2 className="text-base font-bold text-gray-900 dark:text-white">
-                    Compress 30 Days of Agent Work into an Itemized Outcome Invoice
-                  </h2>
-                </div>
-                <p className="text-xs text-gray-500">
-                  Creates an isolated <code className="font-mono">testHelpers.testClocks</code> customer, grants $100 prepaid credits, emits 450 leads + 12 replies + 3 meetings, advances 31 days, and finalizes the Stripe invoice.
-                </p>
-                <button
-                  type="button"
-                  disabled={Boolean(busyKey)}
-                  onClick={() => void handleRunTestClock()}
-                  className="w-full py-2.5 px-4 rounded-xl text-xs font-semibold bg-teal-600 hover:bg-teal-700 text-white flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-50"
-                >
-                  {busyKey === 'test_clock' ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      Advancing 30-Day Stripe Test Clock (~25s)…
-                    </>
-                  ) : (
-                    <>
-                      <Clock className="w-4 h-4" />
-                      Fast-Forward 30 Days &amp; Generate Invoice
-                    </>
-                  )}
-                </button>
-
-                {clockResult && (
-                  <div className="rounded-xl border border-teal-200 bg-teal-50/70 dark:bg-teal-950/25 p-3 space-y-1.5 text-xs">
-                    <div className="font-bold text-teal-900 dark:text-teal-200">
-                      Invoice {clockResult.invoiceId} ({clockResult.invoiceStatus})
-                    </div>
-                    <div className="text-teal-800 dark:text-teal-300">
-                      Graduated Subtotal: <strong>{fmtUsd(clockResult.subtotalCents)}</strong> · Credit Grant:{' '}
-                      <strong>-{fmtUsd(clockResult.creditAppliedCents)}</strong> · Net Paid:{' '}
-                      <strong>{fmtUsd(clockResult.amountPaidCents)}</strong>
-                    </div>
-                    {clockResult.hostedInvoiceUrl && (
-                      <a
-                        href={clockResult.hostedInvoiceUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 font-semibold text-teal-700 underline"
-                      >
-                        Open Hosted Stripe Invoice <ExternalLink className="w-3 h-3" />
-                      </a>
-                    )}
-                  </div>
-                )}
-              </section>
-
-              {/* STATION 7: Agentic MCP Server */}
-              <section className="rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-3">
-                <div>
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-600">
-                    Station 7 · Agentic MCP Server (/api/mcp)
-                  </span>
-                  <h2 className="text-base font-bold text-gray-900 dark:text-white">
-                    JSON-RPC 2.0 Stripe Tools for Claude, Cursor &amp; Autonomous Agents
-                  </h2>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {[
-                    { name: 'stripe_get_credit_budget', label: 'Get Credit Budget' },
-                    { name: 'stripe_preview_upcoming_invoice', label: 'Preview Invoice' },
-                    { name: 'stripe_create_deal_payment_link', label: 'Create Deal Link' },
-                  ].map((t) => (
-                    <button
-                      key={t.name}
-                      type="button"
-                      disabled={Boolean(busyKey)}
-                      onClick={() => void handleRunMcpTool(t.name)}
-                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
-                        activeMcpTool === t.name
-                          ? 'bg-indigo-600 text-white border-indigo-600'
-                          : 'bg-gray-50 hover:bg-gray-100 text-gray-800 border-gray-200'
-                      }`}
-                    >
-                      {t.label}
-                    </button>
-                  ))}
-                </div>
-                <pre className="rounded-xl bg-slate-950 text-emerald-300 p-3 text-[11px] font-mono overflow-x-auto max-h-44">
-                  {mcpOutput ||
-                    '// Click any MCP tool above to inspect the live JSON-RPC Stripe payload returned to external AI agents'}
-                </pre>
-              </section>
-            </div>
-          </div>
-
-          {/* RIGHT: Sticky Live Stripe API Console + Credit Grant Ledger + 18-API Matrix */}
-          <div className="lg:col-span-4 space-y-5 lg:sticky lg:top-4">
-            {/* Live Stripe API Telemetry Feed */}
-            <div className="rounded-2xl border border-slate-800 bg-slate-950 text-slate-100 p-4 space-y-3 shadow-lg">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 text-xs font-bold text-white">
-                  <Terminal className="w-4 h-4 text-emerald-400" />
-                  Live Stripe API Execution Stream
-                </div>
-                <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300">
-                  <Activity className="w-3 h-3" /> Real-time
-                </span>
-              </div>
-
-              <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
-                {logs.length === 0 ? (
-                  <p className="text-xs text-slate-400 py-4 text-center">
-                    Click any station or &ldquo;Run Guided Full-Stack Demo&rdquo; to watch real Stripe API calls &amp; resource IDs stream live.
-                  </p>
-                ) : (
-                  logs.map((log) => (
-                    <div
-                      key={log.id}
-                      className="rounded-xl bg-slate-900/90 border border-slate-800 p-2.5 space-y-1 text-[11px]"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono font-semibold text-indigo-300 truncate">
-                          {log.api}
-                        </span>
-                        <span className="text-[10px] font-mono text-slate-400 shrink-0">
-                          {log.latencyMs}ms · {log.ts}
-                        </span>
-                      </div>
-                      <p className="text-slate-200 leading-snug">{log.summary}</p>
-                      {log.resourceIds.length > 0 && (
-                        <div className="flex flex-wrap gap-1 pt-0.5">
-                          {log.resourceIds.map((rid) => (
-                            <span
-                              key={rid}
-                              className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
-                            >
-                              {rid}
-                            </span>
+                            </div>
                           ))}
                         </div>
                       )}
-                      {log.externalUrl && (
-                        <a
-                          href={log.externalUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-[10px] font-semibold text-sky-400 hover:underline"
-                        >
-                          Open Live Stripe URL <ExternalLink className="w-2.5 h-2.5" />
-                        </a>
+                    </div>
+                  )}
+
+                  {step5Tab === 'clock' && (
+                    <div className="rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+                      <p className="text-xs text-slate-600 dark:text-slate-300">
+                        Creates an isolated <strong>Stripe Test Clock</strong>, streams 450 leads + 12 replies + 3 meetings, advances time by <strong>+30 days</strong>, and generates a real finalized Stripe Invoice (~20–35s).
+                      </p>
+                      <button
+                        type="button"
+                        disabled={Boolean(busyKey)}
+                        onClick={() => void handleRunTestClock()}
+                        className="py-2.5 px-4 rounded-xl text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white transition inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                      >
+                        {busyKey === 'test_clock' ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            Advancing 30-Day Stripe Test Clock…
+                          </>
+                        ) : (
+                          <>
+                            <Clock className="w-4 h-4" />
+                            Fast-Forward 30 Days &amp; Finalize Invoice
+                          </>
+                        )}
+                      </button>
+
+                      {clockResult && (
+                        <div className="rounded-xl border border-teal-200 bg-teal-50 dark:bg-teal-950/30 p-3.5 space-y-1.5 text-xs">
+                          <div className="font-bold text-teal-900 dark:text-teal-200">
+                            Invoice {clockResult.invoiceId} ({clockResult.invoiceStatus})
+                          </div>
+                          <div className="text-teal-800 dark:text-teal-300">
+                            Subtotal: <strong>{fmtUsd(clockResult.subtotalCents)}</strong> · Credit Applied:{' '}
+                            <strong>-{fmtUsd(clockResult.creditAppliedCents)}</strong> · Net Paid:{' '}
+                            <strong>{fmtUsd(clockResult.amountPaidCents)}</strong>
+                          </div>
+                          {clockResult.hostedInvoiceUrl && (
+                            <a
+                              href={clockResult.hostedInvoiceUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 font-bold text-teal-700 underline"
+                            >
+                              Open Hosted Stripe Invoice <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                        </div>
                       )}
                     </div>
-                  ))
-                )}
-              </div>
-            </div>
+                  )}
 
-            {/* Recent Credit Grant & Outcome Ledger */}
-            <div className="rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-gray-700 dark:text-gray-300">
-                  Live Credit Grant &amp; Wallet Ledger
-                </h3>
-                <div className="flex items-center gap-2 text-[11px]">
-                  <Link href="/billing" className="text-blue-600 hover:underline font-medium">
-                    /billing →
-                  </Link>
-                  <Link href="/booked" className="text-indigo-600 hover:underline font-medium">
-                    /booked →
-                  </Link>
-                </div>
-              </div>
-
-              {(data?.ledger ?? []).length === 0 ? (
-                <p className="text-xs text-gray-500 py-2">No ledger entries yet — click Bootstrap above.</p>
-              ) : (
-                <div className="divide-y divide-gray-100 dark:divide-gray-800 max-h-56 overflow-y-auto">
-                  {(data?.ledger ?? []).slice(0, 8).map((entry) => (
-                    <div key={entry.id} className="py-2 flex items-center justify-between gap-2 text-xs">
-                      <div className="min-w-0">
-                        <div className="font-medium text-gray-900 dark:text-white truncate">
-                          {entry.description}
-                        </div>
-                        {entry.stripeCreditGrantId && (
-                          <div className="font-mono text-[10px] text-gray-400 truncate">
-                            {entry.stripeCreditGrantId}
-                          </div>
+                  {step5Tab === 'mcp' && (
+                    <div className="rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs text-slate-600 dark:text-slate-300">
+                          External AI agents (Claude, Cursor, OpenAI) query budgets and generate buyer payment links directly via <code className="font-mono">/api/mcp</code>:
+                        </p>
+                        {data?.inspector?.creditSummary && (
+                          <span
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                              data.inspector.creditSummary.inSync
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                            }`}
+                          >
+                            <CheckCircle2 className="w-3 h-3" />
+                            {data.inspector.creditSummary.inSync
+                              ? `Wallet & Stripe Synced${data.inspector.creditSummary.sandboxCreditGrantCents ? ` (+${fmtUsd(data.inspector.creditSummary.sandboxCreditGrantCents)} sandbox seed)` : ''}`
+                              : 'Reconciling Wallet'}
+                          </span>
                         )}
                       </div>
-                      <div className="text-right shrink-0">
-                        <div
-                          className={`font-mono font-bold ${
-                            entry.amountCents >= 0 ? 'text-emerald-600' : 'text-gray-800 dark:text-gray-200'
-                          }`}
-                        >
-                          {entry.amountCents >= 0 ? `+${fmtUsd(entry.amountCents)}` : fmtUsd(entry.amountCents)}
-                        </div>
-                        <div className="font-mono text-[10px] text-gray-400">
-                          Bal {fmtUsd(entry.balanceAfterCents)}
-                        </div>
+                      <div className="flex flex-wrap gap-2">
+                        {[
+                          { name: 'stripe_get_credit_budget', label: 'Get Credit Budget' },
+                          { name: 'stripe_preview_upcoming_invoice', label: 'Preview Invoice' },
+                          { name: 'stripe_create_deal_payment_link', label: 'Create Deal Link' },
+                        ].map((t) => (
+                          <button
+                            key={t.name}
+                            type="button"
+                            disabled={Boolean(busyKey)}
+                            onClick={() => void handleRunMcpTool(t.name)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                              activeMcpTool === t.name
+                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                            }`}
+                          >
+                            {t.label}
+                          </button>
+                        ))}
                       </div>
+                      <pre className="rounded-xl bg-slate-950 text-emerald-300 p-3.5 text-[11px] font-mono overflow-x-auto max-h-48">
+                        {mcpOutput || '// Click any MCP tool above to view the live JSON-RPC response'}
+                      </pre>
                     </div>
-                  ))}
+                  )}
                 </div>
               )}
             </div>
 
-            {/* 18 Stripe APIs Coverage Matrix */}
-            <div className="rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-gray-700 dark:text-gray-300">
-                  18 Live Stripe APIs Integrated
-                </h3>
-                <CalendarCheck className="w-4 h-4 text-emerald-600" />
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {STRIPE_18_APIS.map((api) => (
-                  <span
-                    key={api}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800/50"
-                  >
-                    <CheckCircle2 className="w-2.5 h-2.5 text-emerald-600 shrink-0" />
-                    {api}
-                  </span>
-                ))}
-              </div>
+            {/* Clear Step Footer Navigation ("← Previous" / "Next Step →") */}
+            <div className="px-5 sm:px-6 py-4 bg-slate-50/80 dark:bg-slate-950/50 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+              <button
+                type="button"
+                disabled={activeStep === 1}
+                onClick={() => goToStep(activeStep - 1)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 disabled:opacity-40 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Previous
+              </button>
+
+              <span className="text-[11px] text-slate-400 hidden sm:inline">
+                Every click runs live against Stripe Test Sandbox
+              </span>
+
+              {activeStep < 5 ? (
+                <button
+                  type="button"
+                  onClick={() => goToStep(activeStep + 1)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs transition cursor-pointer"
+                >
+                  Next: {TOUR_STEPS[activeStep].short}
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <Link
+                  href="/booked"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition"
+                >
+                  Open Full Agent App (/booked)
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </Link>
+              )}
             </div>
           </div>
+
+          {/* RIGHT (4 cols): ONE Calm, Tabbed Live Stripe Activity Console */}
+          <aside className="lg:col-span-4 space-y-3 lg:sticky lg:top-20">
+            <div className="rounded-2xl border border-slate-800 bg-slate-950 text-slate-100 p-4 space-y-3 shadow-md">
+              <div className="flex items-center justify-between gap-2">
+                <div className="inline-flex rounded-lg bg-slate-900 p-0.5 border border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setRightTab('stream')}
+                    className={`px-2.5 py-1 rounded-md text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                      rightTab === 'stream'
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Terminal className="w-3 h-3" />
+                    Live API Calls
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRightTab('ledger')}
+                    className={`px-2.5 py-1 rounded-md text-xs font-bold transition cursor-pointer ${
+                      rightTab === 'ledger'
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Wallet Ledger
+                  </button>
+                </div>
+
+                <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300">
+                  <Activity className="w-3 h-3" /> Live
+                </span>
+              </div>
+
+              {rightTab === 'stream' ? (
+                <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+                  {logs.length === 0 ? (
+                    <p className="text-xs text-slate-400 py-8 text-center">
+                      Click any button on the left to watch real Stripe API calls &amp; IDs stream here in real time.
+                    </p>
+                  ) : (
+                    logs.map((log) => (
+                      <div
+                        key={log.id}
+                        className="rounded-xl bg-slate-900/90 border border-slate-800 p-2.5 space-y-1 text-[11px]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-semibold text-emerald-300 truncate">
+                            {log.api}
+                          </span>
+                          <span className="text-[10px] text-slate-400 shrink-0">
+                            {log.latencyMs}ms
+                          </span>
+                        </div>
+                        <p className="text-slate-200 leading-snug">{log.summary}</p>
+                        {log.resourceIds.length > 0 && (
+                          <div className="flex flex-wrap gap-1 pt-0.5">
+                            {log.resourceIds.map((id) => (
+                              <span
+                                key={id}
+                                className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-indigo-300"
+                              >
+                                {id}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {log.externalUrl && (
+                          <a
+                            href={log.externalUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[10px] text-emerald-400 underline"
+                          >
+                            Open Stripe Link <ExternalLink className="w-2.5 h-2.5" />
+                          </a>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+                  {(data?.ledger ?? []).length === 0 ? (
+                    <p className="text-xs text-slate-400 py-8 text-center">
+                      No wallet entries yet.
+                    </p>
+                  ) : (
+                    (data?.ledger ?? []).slice(0, 8).map((entry) => (
+                      <div
+                        key={entry.id}
+                        className="rounded-xl bg-slate-900/90 border border-slate-800 p-2.5 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-200 truncate">
+                            {entry.description}
+                          </div>
+                          <div className="text-[10px] text-slate-500 font-mono">
+                            Bal {fmtUsd(entry.balanceAfterCents)}
+                          </div>
+                        </div>
+                        <span
+                          className={`font-bold shrink-0 ${
+                            entry.amountCents >= 0 ? 'text-emerald-400' : 'text-slate-200'
+                          }`}
+                        >
+                          {entry.amountCents >= 0 ? '+' : ''}
+                          {fmtUsd(entry.amountCents)}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Subtle Collapsible "20 Stripe APIs Used" Pill (Collapsed by Default!) */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3">
+              <button
+                type="button"
+                onClick={() => setShowAllApis((v) => !v)}
+                className="w-full flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-emerald-600" />
+                  20 Live Stripe APIs Under the Hood
+                </span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 text-slate-400 transition ${showAllApis ? 'rotate-180' : ''}`}
+                />
+              </button>
+              {showAllApis && (
+                <div className="flex flex-wrap gap-1.5 pt-3 mt-2.5 border-t border-slate-100 dark:border-slate-800">
+                  {STRIPE_20_APIS.map((api) => (
+                    <span
+                      key={api}
+                      className="px-2 py-0.5 rounded text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300"
+                    >
+                      ✓ {api}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </aside>
         </div>
-      </div>
+      </main>
 
       {/* In-App Slide-Over Embedded Stripe Checkout */}
       {data?.stripePublishableKey && (
@@ -1865,7 +2060,7 @@ export default function StripeDemoHubPage() {
             }).catch(() => null)
             pushLog({
               api: 'POST /api/stripe/verify-session',
-              summary: 'Verified Embedded Checkout completion & synced CreditGrant / Entitlements!',
+              summary: 'Verified Embedded Checkout & synced CreditGrant / Entitlements!',
               resourceIds: [completedSessionId],
               latencyMs: 120,
               status: 'ok',
@@ -1874,6 +2069,6 @@ export default function StripeDemoHubPage() {
           }}
         />
       )}
-    </AppShell>
+    </div>
   )
 }

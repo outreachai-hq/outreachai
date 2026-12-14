@@ -72,6 +72,7 @@ export interface BookedDashboardData {
   funnel: Record<string, number>
   spendByType: {
     lead_researched: number
+    contact_unlocked?: number
     positive_reply: number
     meeting_verified: number
   }
@@ -96,11 +97,15 @@ export interface AgentRunSummary {
   error: string | null
   createdAt: string
   nextActionAt: string | null
+  contactEscrowed?: boolean
+  unlockReason?: string | null
+  unlockPriceCents?: number
   lead: {
     id: string
     firstName: string
     lastName: string | null
     email: string | null
+    phone?: string | null
     linkedinUrl?: string | null
     company: string | null
     headline: string | null

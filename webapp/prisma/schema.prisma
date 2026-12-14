@@ -41,7 +41,7 @@ model User {
   // 'off' | 'email' | 'linkedin' | 'both'
   aiReplyAutoDraft     String   @default("off")
   websiteTrackingId    String?  @unique
-  // WhatsApp via mf-engine — waApiKey + waWebhookSecret are encrypted at rest
+  // Native OutreachAI WhatsApp engine — waApiKey + waWebhookSecret are encrypted at rest
   waApiKey             String?  @db.Text
   waPhone              String?
   waBaseUrl            String?
@@ -1061,20 +1061,23 @@ model MeetingPage {
 }
 
 model Booking {
-  id            String      @id @default(cuid())
-  meetingPageId String
-  meetingPage   MeetingPage @relation(fields: [meetingPageId], references: [id], onDelete: Cascade)
-  guestName     String
-  guestEmail    String
-  startAt       DateTime
-  endAt         DateTime
-  notes         String?     @db.Text
-  status        String      @default("confirmed")  // confirmed | cancelled
-  cancelToken   String      @unique @default(cuid())
-  agentRunId    String?     @unique
-  createdAt     DateTime    @default(now())
+  id                String      @id @default(cuid())
+  meetingPageId     String
+  meetingPage       MeetingPage @relation(fields: [meetingPageId], references: [id], onDelete: Cascade)
+  guestName         String
+  guestEmail        String
+  guestPhone        String?
+  whatsappConfirmed Boolean     @default(false)
+  startAt           DateTime
+  endAt             DateTime
+  notes             String?     @db.Text
+  status            String      @default("confirmed")  // confirmed | cancelled
+  cancelToken       String      @unique @default(cuid())
+  agentRunId        String?     @unique
+  createdAt         DateTime    @default(now())
 
   @@index([meetingPageId, startAt])
+  @@index([guestPhone])
 }
 
 // Plan 12 — In-house CRM Pipeline.
@@ -1341,4 +1344,551 @@ model StripeEvent {
   id         String   @id
   type       String
   receivedAt DateTime @default(now())
+}
+
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// WHATSAPP BAILEYS ENGINE & CHAT PERSISTENCE (PORTED FROM mf-engine-v2)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+model wa_org {
+  id                 String   @id @default(uuid())
+  userId             String?  @unique @map("user_id")
+  name               String
+  apiKey             String   @unique @map("api_key")
+  railsWebhookUrl    String?  @map("rails_webhook_url")
+  railsWebhookSecret String?  @map("rails_webhook_secret")
+  webhookSigningKey  String?  @map("webhook_signing_key")
+  active             Boolean  @default(true)
+  phoneLimit         Int      @default(10) @map("phone_limit")
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  phones             wa_phone[]
+  contacts           wa_contact[]
+  labels             wa_label[]
+  tickets            wa_ticket[]
+  webhooks           wa_webhook[]
+  aiConfig           wa_ai_config?
+  knowledgeBase      wa_knowledge_base[]
+  scheduledMessages  wa_scheduled_message[]
+  broadcasts         wa_broadcast[]
+  workerCommands     wa_worker_command[]
+  mediaAssets        wa_media_asset[]
+
+  @@map("wa_orgs")
+}
+
+// PostgreSQL-backed Baileys AuthenticationState (creds + signal keys) so QR
+// sessions persist cleanly across Docker / Node restarts without disk loss.
+model wa_auth_state {
+  phoneId   String   @map("phone_id")
+  keyName   String   @map("key_name")
+  payload   String   @db.Text
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@id([phoneId, keyName])
+  @@index([phoneId])
+  @@map("wa_auth_states")
+}
+
+model wa_phone {
+  phoneId        String    @id @map("phone_id")
+  orgId          String    @map("org_id")
+  orgPhone       String?   @map("org_phone")
+  waState        String    @default("DISCONNECTED") @map("wa_state")
+  isReady        Boolean   @default(false) @map("is_ready")
+  isBrowserOpen  Boolean   @default(true) @map("is_browser_open")
+  qrCode         String?   @map("qr_code") @db.Text
+  pairingCode    String?   @map("pairing_code")
+  leaseOwnerId   String?   @map("lease_owner_id")
+  leaseExpiresAt DateTime? @map("lease_expires_at")
+  connectedAt    DateTime? @map("connected_at")
+  disconnectedAt DateTime? @map("disconnected_at")
+  displayName    String?   @map("display_name")
+  phoneLabel     String?   @map("phone_label")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  org            wa_org    @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId])
+  @@index([orgPhone])
+  @@map("wa_phones")
+}
+
+model wa_chat {
+  id                   String            @id @default(uuid())
+  orgId                String            @map("org_id")
+  chatId               String            @unique @map("chat_id")
+  orgPhone             String            @map("org_phone")
+  chatName             String?           @map("chat_name")
+  chatType             String            @default("user") @map("chat_type")
+  chatImage            String?           @map("chat_image")
+  chatImageTimestamp   DateTime?         @map("chat_image_timestamp")
+  status               String            @default("open")
+  isMuted              Boolean           @default(false) @map("is_muted")
+  isArchived           Boolean           @default(false) @map("is_archived")
+  isExited             Boolean           @default(false) @map("is_exited")
+  closedAt             DateTime?         @map("closed_at")
+  flagCount            Int               @default(0) @map("flag_count")
+  messageUnreadCount   Int               @default(0) @map("message_unread_count")
+  memberCount          Int?              @map("member_count")
+  assignedTo           String?           @map("assigned_to")
+  chatAccess           Json              @default("{}") @map("chat_access")
+  aiMetadata           Json?             @map("ai_metadata")
+  inviteLink           String?           @map("invite_link")
+  createdAt            DateTime          @default(now()) @map("created_at")
+  updatedAt            DateTime          @updatedAt @map("updated_at")
+
+  members              wa_chat_member[]
+  metadata             wa_chat_metadata?
+  payload              wa_chat_payload?
+
+  @@index([orgId])
+  @@index([orgPhone])
+  @@index([updatedAt])
+  @@index([isArchived])
+  @@map("wa_chats")
+}
+
+model wa_chat_member {
+  id             String    @id @default(uuid())
+  chatId         String    @map("chat_id")
+  contactId      String    @map("contact_id")
+  contactName    String?   @map("contact_name")
+  contactColor   String?   @map("contact_color")
+  contactImage   String?   @map("contact_image")
+  contactImageTs DateTime? @map("contact_image_ts")
+  isAdmin        Boolean   @default(false) @map("is_admin")
+  isSuperAdmin   Boolean   @default(false) @map("is_super_admin")
+  isInternal     Boolean?  @map("is_internal")
+  joinedAt       DateTime  @default(now()) @map("joined_at")
+  leftAt         DateTime? @map("left_at")
+
+  chat           wa_chat   @relation(fields: [chatId], references: [id], onDelete: Cascade)
+
+  @@unique([chatId, contactId])
+  @@index([contactId])
+  @@map("wa_chat_members")
+}
+
+model wa_message {
+  id              String                  @id @default(uuid())
+  orgId           String?                 @map("org_id")
+  chatId          String                  @map("chat_id")
+  uniqueId        String                  @unique @map("unique_id")
+  messageId       String                  @unique @map("message_id")
+  senderPhone     String                  @map("sender_phone")
+  senderName      String?                 @map("sender_name")
+  orgPhone        String                  @map("org_phone")
+  fromMe          Boolean                 @default(false) @map("from_me")
+  body            String?                 @db.Text
+  messageType     String                  @default("chat") @map("message_type")
+  hasMedia        Boolean?                @map("has_media")
+  mediaKey        String?                 @map("media_key")
+  mediaPath       String?                 @map("media_path")
+  duration        Int?
+  ack             Int                     @default(0)
+  isDeleted       Boolean                 @default(false) @map("is_deleted")
+  isStarred       Boolean                 @default(false) @map("is_starred")
+  isEphemeral     Boolean?                @map("is_ephemeral")
+  hasReaction     Boolean                 @default(false) @map("has_reaction")
+  pollInfo        Json?                   @map("poll_info")
+  pollResults     Json?                   @map("poll_results")
+  hasQuotedMsg    Boolean?                @map("has_quoted_msg")
+  quotedMessageId String?                 @map("quoted_message_id")
+  isForwarded     Boolean?                @map("is_forwarded")
+  broadcast       Boolean?                @default(false)
+  broadcastId     String?                 @map("broadcast_id")
+  mentionedIds    String[]                @default([]) @map("mentioned_ids")
+  deviceType      String?                 @map("device_type")
+  timestamp       DateTime                @default(now())
+  updatedAt       DateTime                @updatedAt @map("updated_at")
+
+  deliveries      wa_message_delivery[]
+  reactions       wa_message_reaction[]
+  flags           wa_message_flag[]
+  attachments     wa_message_attachment[]
+  payload         wa_message_payload?
+
+  @@index([chatId])
+  @@index([orgId])
+  @@index([orgPhone])
+  @@index([timestamp])
+  @@map("wa_messages")
+}
+
+model wa_message_delivery {
+  id             String    @id @default(uuid())
+  messageId      String    @map("message_id")
+  recipientPhone String    @map("recipient_phone")
+  status         String    @default("pending")
+  deliveredAt    DateTime? @map("delivered_at")
+  readAt         DateTime? @map("read_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  message        wa_message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, recipientPhone])
+  @@index([messageId])
+  @@map("wa_message_deliveries")
+}
+
+model wa_message_reaction {
+  id             String   @id @default(uuid())
+  messageId      String   @map("message_id")
+  reactedByPhone String   @map("reacted_by_phone")
+  emoji          String
+  reactedAt      DateTime @default(now()) @map("reacted_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  message        wa_message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, reactedByPhone, emoji])
+  @@map("wa_message_reactions")
+}
+
+model wa_message_attachment {
+  id           String     @id @default(uuid())
+  messageId    String     @map("message_id")
+  filename     String?
+  mimetype     String?
+  filesize     Int?
+  mediaUrl     String?    @map("media_url")
+  thumbnailUrl String?    @map("thumbnail_url")
+  width        Int?
+  height       Int?
+  duration     Int?
+  isDownloaded Boolean    @default(false) @map("is_downloaded")
+  localPath    String?    @map("local_path")
+  createdAt    DateTime   @default(now()) @map("created_at")
+  updatedAt    DateTime   @updatedAt @map("updated_at")
+
+  message      wa_message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([messageId])
+  @@map("wa_message_attachments")
+}
+
+model wa_message_flag {
+  id          String    @id @default(uuid())
+  messageId   String    @map("message_id")
+  flagType    String    @map("flag_type")
+  reason      String?
+  notes       String?
+  flaggedBy   String?   @map("flagged_by")
+  isResolved  Boolean   @default(false) @map("is_resolved")
+  resolvedBy  String?   @map("resolved_by")
+  resolvedAt  DateTime? @map("resolved_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  message     wa_message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([messageId])
+  @@index([flagType])
+  @@map("wa_message_flags")
+}
+
+model wa_chat_metadata {
+  id                String   @id @default(uuid())
+  chatId            String   @unique @map("chat_id")
+  customProperties  Json?    @map("custom_properties")
+  hubspotMetadata   Json?    @map("hubspot_metadata")
+  zohocrmMetadata   Json?    @map("zohocrm_metadata")
+  zohodeskMetadata  Json?    @map("zohodesk_metadata")
+  freshdeskMetadata Json?    @map("freshdesk_metadata")
+  snoozeMetadata    Json?    @map("snooze_metadata")
+  aiMetadata        Json?    @map("ai_metadata")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  chat              wa_chat  @relation(fields: [chatId], references: [chatId], onDelete: Cascade)
+
+  @@map("wa_chat_metadata")
+}
+
+model wa_message_payload {
+  id         String     @id @default(uuid())
+  messageId  String     @unique @map("message_id")
+  rawPayload Json       @map("raw_payload")
+  createdAt  DateTime   @default(now()) @map("created_at")
+
+  message    wa_message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@map("wa_message_payloads")
+}
+
+model wa_chat_payload {
+  id         String   @id @default(uuid())
+  chatId     String   @unique @map("chat_id")
+  rawPayload Json     @map("raw_payload")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  chat       wa_chat  @relation(fields: [chatId], references: [id], onDelete: Cascade)
+
+  @@map("wa_chat_payloads")
+}
+
+model wa_contact {
+  jid        String   @id
+  name       String?
+  phone      String?
+  orgPhone   String?  @map("org_phone")
+  orgId      String?  @map("org_id")
+  pushname   String?
+  isBusiness Boolean? @map("is_business")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  org        wa_org?  @relation(fields: [orgId], references: [id], onDelete: SetNull)
+
+  @@index([phone])
+  @@index([orgId])
+  @@map("wa_contacts")
+}
+
+model wa_label {
+  id        String          @id @default(cuid())
+  orgId     String          @map("org_id")
+  name      String
+  color     String          @default("#25D366")
+  scope     String          @default("chat")
+  createdAt DateTime        @default(now()) @map("created_at")
+
+  org       wa_org          @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  chats     wa_chat_label[]
+
+  @@index([orgId])
+  @@map("wa_labels")
+}
+
+model wa_chat_label {
+  chatId    String   @map("chat_id")
+  labelId   String   @map("label_id")
+  orgId     String?  @map("org_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  label     wa_label @relation(fields: [labelId], references: [id], onDelete: Cascade)
+
+  @@id([chatId, labelId])
+  @@map("wa_chat_labels")
+}
+
+model wa_webhook {
+  id        Int                @id @default(autoincrement())
+  orgId     String?            @map("org_id")
+  url       String
+  secret    String?
+  events    Json               @default("[]")
+  phones    Json               @default("[\"all\"]")
+  active    Boolean            @default(true)
+  createdAt DateTime           @default(now()) @map("created_at")
+  updatedAt DateTime           @updatedAt @map("updated_at")
+
+  org       wa_org?            @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  retries   wa_webhook_retry[]
+
+  @@index([orgId])
+  @@map("wa_webhooks")
+}
+
+model wa_webhook_retry {
+  id        Int        @id @default(autoincrement())
+  webhookId Int        @map("webhook_id")
+  eventType String     @map("event_type")
+  payload   Json
+  attempts  Int        @default(0)
+  nextRetry DateTime?  @map("next_retry")
+  lastError String?    @map("last_error")
+  status    String     @default("pending")
+  createdAt DateTime   @default(now()) @map("created_at")
+
+  webhook   wa_webhook @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+
+  @@map("wa_webhook_retries")
+}
+
+model wa_ticket {
+  id          String    @id @default(cuid())
+  orgId       String    @map("org_id")
+  chatId      String?   @map("chat_id")
+  subject     String
+  description String?
+  status      String    @default("open")
+  priority    String    @default("medium")
+  assignedTo  String?   @map("assigned_to")
+  createdBy   String?   @map("created_by")
+  resolvedAt  DateTime? @map("resolved_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  org         wa_org    @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId])
+  @@map("wa_tickets")
+}
+
+model wa_ai_config {
+  orgId        String   @id @map("org_id")
+  enabled      Boolean  @default(false)
+  nickname     String   @default("AI Assistant")
+  instructions String   @default("") @db.Text
+  archetype    String   @default("professional")
+  activation   String   @default("auto")
+  delaySeconds Int      @default(2) @map("delay_seconds")
+  anthropicKey String?  @map("anthropic_key")
+  model        String   @default("claude-sonnet-4-6")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  org          wa_org   @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@map("wa_ai_configs")
+}
+
+model wa_knowledge_base {
+  contextId String   @id @default(cuid()) @map("context_id")
+  orgId     String?  @map("org_id")
+  type      String   @default("faq")
+  question  String
+  answer    String   @db.Text
+  status    String   @default("active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  org       wa_org?  @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId])
+  @@map("wa_knowledge_base")
+}
+
+model wa_scheduled_message {
+  id            String    @id @default(cuid())
+  orgId         String    @map("org_id")
+  chatId        String    @map("chat_id")
+  orgPhone      String    @map("org_phone")
+  message       String    @db.Text
+  mediaUrl      String?   @map("media_url")
+  mediaType     String?   @map("media_type")
+  mediaFilename String?   @map("media_filename")
+  scheduledAt   DateTime  @map("scheduled_at")
+  status        String    @default("pending")
+  sentAt        DateTime? @map("sent_at")
+  error         String?
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  org           wa_org    @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+  @@index([orgId])
+  @@map("wa_scheduled_messages")
+}
+
+model wa_broadcast {
+  id              String                   @id @default(cuid())
+  orgId           String                   @map("org_id")
+  userId          String                   @map("user_id")
+  name            String
+  leadListId      String?                  @map("lead_list_id")
+  templateBody    String                   @db.Text @map("template_body")
+  mediaUrl        String?                  @map("media_url")
+  mediaType       String?                  @map("media_type")
+  mediaFilename   String?                  @map("media_filename")
+  dailyCap        Int                      @default(50) @map("daily_cap")
+  minJitterSec    Int                      @default(20) @map("min_jitter_sec")
+  maxJitterSec    Int                      @default(45) @map("max_jitter_sec")
+  status          String                   @default("active") // active | paused | completed
+  totalRecipients Int                      @default(0) @map("total_recipients")
+  sentCount       Int                      @default(0) @map("sent_count")
+  failedCount     Int                      @default(0) @map("failed_count")
+  skippedCount    Int                      @default(0) @map("skipped_count")
+  createdAt       DateTime                 @default(now()) @map("created_at")
+  updatedAt       DateTime                 @updatedAt @map("updated_at")
+
+  org             wa_org                   @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  recipients      wa_broadcast_recipient[]
+
+  @@index([orgId])
+  @@index([userId])
+  @@index([status])
+  @@map("wa_broadcasts")
+}
+
+model wa_broadcast_recipient {
+  id              String       @id @default(cuid())
+  broadcastId     String       @map("broadcast_id")
+  leadId          String?      @map("lead_id")
+  phone           String
+  recipientName   String?      @map("recipient_name")
+  company         String?
+  renderedMessage String       @db.Text @map("rendered_message")
+  scheduledAt     DateTime     @map("scheduled_at")
+  status          String       @default("pending") // pending | sent | failed | skipped
+  sentAt          DateTime?    @map("sent_at")
+  error           String?
+  createdAt       DateTime     @default(now()) @map("created_at")
+
+  broadcast       wa_broadcast @relation(fields: [broadcastId], references: [id], onDelete: Cascade)
+
+  @@index([broadcastId, status])
+  @@index([scheduledAt, status])
+  @@index([phone])
+  @@map("wa_broadcast_recipients")
+}
+
+model wa_worker_node {
+  workerId          String   @id @map("worker_id")
+  hostname          String
+  pid               Int      @default(0)
+  version           String   @default("1.0.0")
+  status            String   @default("online") // online | draining | offline
+  connectedPhones   Int      @default(0) @map("connected_phones")
+  processedCommands Int      @default(0) @map("processed_commands")
+  startedAt         DateTime @default(now()) @map("started_at")
+  lastHeartbeatAt   DateTime @default(now()) @map("last_heartbeat_at")
+  leaseExpiresAt    DateTime @map("lease_expires_at")
+
+  @@index([status, leaseExpiresAt])
+  @@map("wa_worker_nodes")
+}
+
+model wa_worker_command {
+  id          String    @id @default(cuid())
+  orgId       String    @map("org_id")
+  phoneId     String?   @map("phone_id")
+  action      String    // start_session | restart_session | reset_session | delete_session | request_pairing_code | send_text | send_media
+  payload     Json      @default("{}")
+  status      String    @default("pending") // pending | processing | completed | failed
+  result      Json?
+  error       String?
+  workerId    String?   @map("worker_id")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  completedAt DateTime? @map("completed_at")
+
+  org         wa_org    @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@index([orgId])
+  @@map("wa_worker_commands")
+}
+
+model wa_media_asset {
+  id          String   @id @default(cuid())
+  orgId       String   @map("org_id")
+  accessToken String   @unique @map("access_token")
+  direction   String   @default("outbound") // outbound | inbound
+  mediaType   String   @map("media_type")   // document | image | ptt | audio | video
+  fileName    String   @map("file_name")
+  mimeType    String   @map("mime_type")
+  sizeBytes   Int      @map("size_bytes")
+  durationSec Int?     @map("duration_sec")
+  dataBase64  String   @db.Text @map("data_base64")
+  transcript  String?  @db.Text
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  org         wa_org   @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId, createdAt])
+  @@map("wa_media_assets")
 }

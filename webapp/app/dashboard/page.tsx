@@ -15,6 +15,8 @@ import {
   RefreshCw,
   ListTodo,
   Bot,
+  Phone,
+  CalendarDays,
 } from 'lucide-react'
 import OnboardingChecklist from '@/components/OnboardingChecklist'
 
@@ -165,17 +167,16 @@ export default function DashboardPage() {
             href="https://www.producthunt.com/products/outreachai-in?launch=outreachai-in"
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-2 text-sm font-semibold text-orange-700 bg-orange-50 border border-orange-200 rounded-lg px-4 py-2 hover:bg-orange-100 transition-colors"
+            className="inline-flex items-center gap-2 text-sm font-semibold text-orange-700 dark:text-orange-200 bg-orange-50 dark:bg-orange-950/50 border border-orange-200 dark:border-orange-800/70 rounded-lg px-4 py-2 hover:bg-orange-100 dark:hover:bg-orange-900/50 transition-colors"
           >
             We&apos;re live on Product Hunt — support us!
           </a>
-          <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-full px-3 py-1">
+          <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/70 rounded-full px-3 py-1">
             All features free during beta
           </span>
         </div>
       </div>
 
-      {/* ── Book a demo card ── */}
       {/* ── Onboarding checklist ── */}
       <OnboardingChecklist />
 
@@ -217,19 +218,19 @@ export default function DashboardPage() {
           <>
             <StatCard
               icon={<Users className="w-5 h-5" />}
-              color="text-blue-600 bg-blue-50"
+              color="text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60"
               value={stats ? stats.totalLeads : '—'}
               label="Total Leads"
             />
             <StatCard
               icon={<Megaphone className="w-5 h-5" />}
-              color="text-green-600 bg-green-50"
+              color="text-green-600 dark:text-green-400 bg-green-50 dark:bg-green-950/60"
               value={stats ? stats.activeCampaigns : '—'}
               label="Active Campaigns"
             />
             <StatCard
               icon={<Mail className="w-5 h-5" />}
-              color="text-blue-600 bg-blue-50"
+              color="text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60"
               value={stats ? (stats.emailsSent ?? 0) : '—'}
               label="Emails Sent"
               sparkline={stats?.sparklineEmailsSent}
@@ -237,7 +238,7 @@ export default function DashboardPage() {
             />
             <StatCard
               icon={<MessageSquare className="w-5 h-5" />}
-              color="text-purple-600 bg-purple-50"
+              color="text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-950/60"
               value={stats ? (stats.totalReplies ?? stats.replies ?? 0) : '—'}
               label="Replies"
               sparkline={stats?.sparklineReplies}
@@ -255,7 +256,7 @@ export default function DashboardPage() {
         >
           <div className="flex items-center justify-between mb-3">
             <div className="flex items-center gap-2">
-              <div className="flex items-center justify-center w-10 h-10 rounded-lg text-blue-600 bg-blue-50 flex-shrink-0">
+              <div className="flex items-center justify-center w-10 h-10 rounded-lg text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60 flex-shrink-0">
                 <TrendingUp className="w-5 h-5" />
               </div>
               <div>
@@ -294,6 +295,12 @@ export default function DashboardPage() {
 
       {/* ── Quick actions ── */}
       <div className="flex flex-wrap gap-2 mb-6">
+        <Link href="/booked" className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
+          <CalendarDays className="w-4 h-4 text-blue-600 dark:text-blue-400" /> Booked Agent
+        </Link>
+        <Link href="/calls" className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
+          <Phone className="w-4 h-4 text-emerald-600 dark:text-emerald-400" /> Calls &amp; Dialer
+        </Link>
         <Link href="/campaigns/new" className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 text-sm text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
           <Plus className="w-4 h-4" /> New campaign
         </Link>

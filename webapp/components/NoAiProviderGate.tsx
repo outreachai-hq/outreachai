@@ -1,37 +1,99 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Sparkles, Settings, ArrowRight, Loader2 } from 'lucide-react'
 
-interface AiStatus {
-  configured: { anthropic: boolean; openai: boolean; gemini: boolean }
+interface AiConfigResponse {
+  configured?: string[] | { anthropic?: boolean; openai?: boolean; gemini?: boolean }
 }
 
-export function useAiConfigured() {
-  const [state, setState] = useState<'loading' | 'configured' | 'missing'>('loading')
+function hasAnyConfiguredProvider(data: AiConfigResponse | null | undefined): boolean {
+  if (!data?.configured) return false
+  if (Array.isArray(data.configured)) {
+    return data.configured.length > 0
+  }
+  if (typeof data.configured === 'object') {
+    return Object.values(data.configured).some(Boolean)
+  }
+  return false
+}
+
+export interface UseAiConfiguredOptions {
+  allowBuiltInFallback?: boolean
+}
+
+export function useAiConfigured(options?: UseAiConfiguredOptions) {
+  const allowFallback = Boolean(options?.allowBuiltInFallback)
+  const [externalState, setExternalState] = useState<'loading' | 'configured' | 'missing'>('loading')
 
   useEffect(() => {
-    fetch('/api/settings/ai-keys')
-      .then((r) => r.json())
-      .then((data: AiStatus) => {
-        const any = Object.values(data.configured ?? {}).some(Boolean)
-        setState(any ? 'configured' : 'missing')
+    let active = true
+    fetch('/api/ai/config')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: AiConfigResponse | null) => {
+        if (!active) return
+        setExternalState(hasAnyConfiguredProvider(data) ? 'configured' : 'missing')
       })
-      .catch(() => setState('missing'))
+      .catch(() => {
+        if (active) setExternalState('missing')
+      })
+    return () => {
+      active = false
+    }
   }, [])
 
-  return state
+  if (allowFallback) {
+    return 'configured' as const
+  }
+
+  return externalState
+}
+
+export function BuiltInAiStatusBanner() {
+  const externalStatus = useAiConfigured({ allowBuiltInFallback: false })
+
+  if (externalStatus !== 'missing') return null
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 px-4 md:px-6 py-2 bg-indigo-50/80 dark:bg-indigo-950/40 border-b border-indigo-100 dark:border-indigo-900/60 text-xs text-indigo-900 dark:text-indigo-200">
+      <span className="inline-flex items-center gap-1.5 font-medium">
+        <Sparkles className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+        Built-in Workspace AI active · Add BYOK key in Settings for custom LLMs
+      </span>
+      <Link
+        href="/settings#ai-providers"
+        className="inline-flex items-center gap-1 font-semibold text-indigo-700 dark:text-indigo-300 hover:underline"
+      >
+        Configure BYOK <ArrowRight className="w-3 h-3" />
+      </Link>
+    </div>
+  )
 }
 
 interface NoAiProviderGateProps {
   children: React.ReactNode
   featureName?: string
+  allowBuiltInFallback?: boolean
 }
 
-export function NoAiProviderGate({ children, featureName = 'this feature' }: NoAiProviderGateProps) {
-  const status = useAiConfigured()
+export function NoAiProviderGate({
+  children,
+  featureName = 'this feature',
+  allowBuiltInFallback = false,
+}: NoAiProviderGateProps) {
+  const status = useAiConfigured({ allowBuiltInFallback })
   const router = useRouter()
+
+  if (allowBuiltInFallback) {
+    return (
+      <>
+        <BuiltInAiStatusBanner />
+        {children}
+      </>
+    )
+  }
 
   if (status === 'loading') {
     return (

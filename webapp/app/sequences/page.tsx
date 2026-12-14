@@ -5,7 +5,7 @@ import { HelpPanel } from '@/components/HelpPanel'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { Plus, GitBranch, Trash2, X, Check, ToggleLeft, ToggleRight, Pencil, Rocket, ExternalLink } from 'lucide-react'
+import { Plus, GitBranch, Trash2, X, Check, ToggleLeft, ToggleRight, Pencil, Rocket, ExternalLink, Phone } from 'lucide-react'
 import { useConfirm } from '@/components/ConfirmDialogProvider'
 import { useToast } from '@/components/ToastProvider'
 
@@ -18,6 +18,28 @@ interface SequenceStep {
   name?: string
   subject?: string
   message?: string
+  title?: string
+  notes?: string
+  on?: string
+  windowDays?: number
+}
+
+function htmlToPlainText(html: string): string {
+  return html
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>/gi, '\n')
+    .replace(/<p[^>]*>/gi, '')
+    .replace(/<li[^>]*>/gi, '• ')
+    .replace(/<\/li>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
 }
 
 interface FormStep {
@@ -47,6 +69,7 @@ const STEP_TYPE_LABELS: Record<string, string> = {
   connection_request: 'Connection request',
   chat_message: 'LinkedIn message',
   whatsapp_message: 'WhatsApp message',
+  call_task: 'Call task',
   wait: 'Wait',
   wait_until_accepted: 'Wait until accepted',
   condition: 'Condition',
@@ -67,6 +90,23 @@ function formatStepSummary(step: SequenceStep, index: number): { badge: string; 
         badge: 'Wait',
         label: 'Wait until invite accepted',
       }
+    }
+    if (step.type === 'call_task') {
+      const badge =
+        typeof step.waitDays === 'number' && step.waitDays > 0
+          ? `Call +${step.waitDays}d`
+          : 'Call'
+      const detail = step.title || step.name
+      const label = detail && detail !== typeLabel ? `${typeLabel}: ${detail}` : typeLabel
+      return { badge, label }
+    }
+    if (step.type === 'condition') {
+      const badge =
+        typeof step.waitDays === 'number' && step.waitDays > 0
+          ? `+${step.waitDays}d`
+          : 'If/Else'
+      const label = step.on ? `Condition: if ${step.on.replace(/_/g, ' ')}` : typeLabel
+      return { badge, label }
     }
     const badge =
       typeof step.waitDays === 'number' && step.waitDays > 0
@@ -159,11 +199,12 @@ export default function SequencesPage() {
         const tmpl = templates.find((t) => t.id === s.templateId)
         const prevDay = idx === 0 ? 1 : steps[idx - 1].day
         const waitDays = idx === 0 ? Math.max(0, s.day - 1) : Math.max(0, s.day - prevDay)
+        const plainMessage = tmpl?.message ? htmlToPlainText(tmpl.message) : ''
         return {
           type: 'email',
           name: tmpl?.name || s.templateName || `Step ${idx + 1}`,
           subject: tmpl?.subject || tmpl?.name || `Follow-up ${idx + 1}`,
-          message: tmpl?.message || tmpl?.name || 'Hi {{firstName}},',
+          message: plainMessage || tmpl?.name || 'Hi {{firstName}},',
           waitDays,
         }
       })
@@ -436,14 +477,22 @@ export default function SequencesPage() {
                   </div>
                 </div>
 
-                <div className="mb-3">
+                <div className="mb-3 flex items-center gap-2 flex-wrap">
                   <span
                     className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
-                      seq.active ? 'bg-green-50 text-green-700' : 'bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400'
+                      seq.active
+                        ? 'bg-green-50 dark:bg-green-950/50 text-green-700 dark:text-green-300'
+                        : 'bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400'
                     }`}
                   >
                     {seq.active ? 'Active' : 'Inactive'}
                   </span>
+                  {seqSteps.some((s) => s.type === 'call_task') && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-cyan-50 dark:bg-cyan-950/50 text-cyan-700 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-800">
+                      <Phone className="w-3 h-3" />
+                      Call
+                    </span>
+                  )}
                 </div>
 
                 <div className="space-y-2 flex-1">

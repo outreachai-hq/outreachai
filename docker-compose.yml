@@ -67,6 +67,27 @@ services:
         condition: service_healthy
     restart: "no"
 
+  wa-worker:
+    build:
+      context: ./webapp
+      dockerfile: Dockerfile.worker
+    environment:
+      WA_DEDICATED_WORKER: "1"
+      DATABASE_URL: postgresql://outreachai:${POSTGRES_PASSWORD:-changeme}@db:5432/outreachai
+      DIRECT_URL: ${DIRECT_URL:-postgresql://outreachai:${POSTGRES_PASSWORD:-changeme}@db:5432/outreachai}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
 volumes:
   postgres_data:
   redis_data:

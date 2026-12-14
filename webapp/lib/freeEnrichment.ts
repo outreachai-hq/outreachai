@@ -60,26 +60,36 @@ const JUNK_LOCAL_PARTS = new Set([
   'postmaster', 'abuse', 'privacy', 'legal', 'dmca', 'security', 'compliance',
   'careers', 'jobs', 'hr', 'press', 'media', 'placeholder', 'yourname',
   'name', 'user', 'email', 'test', 'sample', 'example',
+  'jane', 'janedoe', 'jdoe', 'johndoe', 'john.doe', 'jane.doe', 'john',
+  'firstname', 'lastname', 'first.last',
 ])
 
 const LOW_PRIORITY_LOCAL_RE = /(grievance|compliance|escalation|secretarial|helpline|support|noreply|privacy|legal|careers|jobs|hr|feedback|newsletter)/i
 
 const DUMMY_PHONE_PATTERNS = ['9876543210', '1234567890', '0123456789', '8888888888', '9999999999', '0000000000']
 
-const JUNK_DOMAINS = [
+const DIRECTORY_BROKER_DOMAINS = [
+  'contactout.com', 'adapt.io', 'seamless.ai', 'kaspr.io', 'cognism.com',
+  'lead411.com', 'swordfish.ai', 'clay.com', 'hunter.io', 'snov.io',
+  'skrapp.io', 'anymailfinder.com', 'getprospect.com', 'rocketreach.co',
+  'zoominfo.com', 'lusha.com', 'apollo.io', 'signalhire.com',
+]
+
+const JUNK_DOMAINS = Array.from(new Set([
   'example.com', 'example.org', 'domain.com', 'email.com', 'yoursite.com',
   'company.com', 'sentry.io', 'wixpress.com', 'wix.com', 'cloudflare.com',
   'googleapis.com', 'w3.org', 'schema.org', 'localhost', 'linkedin.com',
-]
+  ...DIRECTORY_BROKER_DOMAINS,
+]))
 
-const SKIP_SITE_HOSTS = [
+const SKIP_SITE_HOSTS = Array.from(new Set([
   'linkedin.com', 'licdn.com', 'facebook.com', 'instagram.com', 'twitter.com',
   'x.com', 'youtube.com', 'youtu.be', 'wikipedia.org', 'crunchbase.com',
-  'tracxn.com', 'zoominfo.com', 'rocketreach.co', 'apollo.io', 'lusha.com',
-  'signalhire.com', 'zaubacorp.com', 'tofler.in', 'glassdoor.com', 'glassdoor.co.in',
+  'tracxn.com', 'zaubacorp.com', 'tofler.in', 'glassdoor.com', 'glassdoor.co.in',
   'ambitionbox.com', 'naukri.com', 'indeed.com', 'google.com', 'apple.com',
   'play.google.com', 'amazon.com', 'reddit.com', 'quora.com',
-]
+  ...DIRECTORY_BROKER_DOMAINS,
+]))
 
 const PROFILE_HOSTS = ['linktr.ee', 'bio.site', 'carrd.co', 'about.me', 'topmate.io', 'github.com', 'cal.com']
 const NEWS_HOSTS = ['techcrunch.com', 'forbes.com', 'yourstory.com', 'inc42.com', 'economictimes', 'livemint.com', 'bloomberg.com', 'reuters.com', 'businessinsider', 'entrackr.com']
@@ -89,7 +99,12 @@ const PHONE_REGEX = /(?:^|[\s:,(>])((?:\+|00)91[\s.-]?[6-9]\d{4}[\s.-]?\d{5}|(?:
 
 // ── Extractors & Classifiers ───────────────────────────────────────
 
-function isJunkEmail(email: string): boolean {
+export interface LeadNameContext {
+  firstName?: string
+  lastName?: string
+}
+
+function isJunkEmail(email: string, leadContext?: LeadNameContext): boolean {
   const lower = email.toLowerCase().trim()
   if (!lower || lower.length > 80 || lower.includes('..')) return true
   if (/\.(png|jpe?g|gif|svg|webp|css|js|woff2?|ico|pdf)$/i.test(lower)) return true
@@ -100,12 +115,79 @@ function isJunkEmail(email: string): boolean {
   const domain = lower.slice(atIdx + 1)
 
   if (local.length < 2) return true // Filters PDF line-wrap fragments like "n@domain.com"
-  if (JUNK_LOCAL_PARTS.has(local)) return true
   if (JUNK_DOMAINS.some(d => domain === d || domain.endsWith(`.${d}`))) return true
+
+  const f = (leadContext?.firstName ?? '').toLowerCase().replace(/[^a-z0-9]/g, '')
+  const l = (leadContext?.lastName ?? '').toLowerCase().replace(/[^a-z0-9]/g, '')
+  const domainMatchesLeadName = (f.length >= 3 && domain.includes(f)) || (l.length >= 3 && domain.includes(l))
+
+  // Specifically reject jane* / john* placeholders unless lead's actual firstName starts with jane / john
+  if (/^jane/.test(local)) {
+    if (local === 'janedoe' || local === 'jane.doe') {
+      return !(f.startsWith('jane') && l.startsWith('doe'))
+    }
+    return !f.startsWith('jane')
+  }
+  if (/^john/.test(local)) {
+    if (local === 'johndoe' || local === 'john.doe') {
+      return !(f.startsWith('john') && l.startsWith('doe'))
+    }
+    return !f.startsWith('john')
+  }
+  if (local === 'jdoe' && f.startsWith('j') && l === 'doe') {
+    return false
+  }
+
+  if (JUNK_LOCAL_PARTS.has(local) && !domainMatchesLeadName) return true
   return false
 }
 
-export function extractEmails(rawText: string, html = ''): string[] {
+function matchesLeadOrCompanyForWebOsint(
+  email: string,
+  firstName: string,
+  lastName: string,
+  company: string,
+  requireMatchEvenIfNonWork = false,
+): boolean {
+  const type = classifyEmail(email)
+  if (type !== 'work' && !requireMatchEvenIfNonWork) {
+    // Still guard generic web-osint emails when company is known so unrelated site contact@ doesn't leak
+    if (type === 'personal') return true
+  }
+
+  const [local = '', domain = ''] = email.toLowerCase().split('@')
+  const localClean = local.replace(/[^a-z0-9]/g, '')
+  const localParts = local.split(/[._+-]/).filter(Boolean)
+
+  const nameTokens = [firstName, ...lastName.split(/\s+/)]
+    .map(t => t.toLowerCase().replace(/[^a-z0-9]/g, ''))
+    .filter(t => t.length >= 2)
+
+  const localMatchesName = nameTokens.some(t =>
+    t.length >= 3 ? localClean.includes(t) : local === t || localParts.includes(t),
+  )
+
+  const companyTokens = company
+    .toLowerCase()
+    .replace(/\b(inc|ltd|llc|pvt|private|limited|technologies|technology|solutions|corp|corporation|group|llp|co|company)\b/gi, '')
+    .split(/[^a-z0-9]+/)
+    .filter(t => t.length >= 3)
+
+  const domainBase = domain.split('.')[0] ?? domain
+  const domainMatchesCompany = companyTokens.some(t => domainBase.includes(t) || domain.includes(t))
+
+  if (type === 'work' || requireMatchEvenIfNonWork) {
+    return localMatchesName || domainMatchesCompany
+  }
+
+  // Generic email (info@, contact@, etc.) from web-osint: allow if company is unknown or matches company/name
+  if (companyTokens.length > 0) {
+    return localMatchesName || domainMatchesCompany
+  }
+  return true
+}
+
+export function extractEmails(rawText: string, html = '', leadContext?: LeadNameContext): string[] {
   const found: string[] = []
 
   // 1. High-confidence mailto: links from HTML
@@ -131,7 +213,7 @@ export function extractEmails(rawText: string, html = ''): string[] {
     found.push(em.toLowerCase().trim())
   }
 
-  return Array.from(new Set(found)).filter(em => !isJunkEmail(em))
+  return Array.from(new Set(found)).filter(em => !isJunkEmail(em, leadContext))
 }
 
 export function extractPhones(visibleText: string, html = ''): string[] {
@@ -296,6 +378,7 @@ function discoverContactLinks(homepageHtml: string, baseUrl: string): string[] {
 
 async function scrapeWebsiteForContacts(
   candidateUrl: string,
+  leadContext?: LeadNameContext,
 ): Promise<{ emails: string[]; phones: string[]; originUrl: string; domain: string } | null> {
   let parsedUrl: URL
   try {
@@ -311,7 +394,7 @@ async function scrapeWebsiteForContacts(
   const home = await fetchWebPage(entryUrl)
   if (!home) return null
 
-  const emails = new Set(extractEmails(home.text, home.html))
+  const emails = new Set(extractEmails(home.text, home.html, leadContext))
   const phones = new Set(extractPhones(home.text, home.html))
 
   // Crawl discovered /contact and /about pages concurrently
@@ -320,7 +403,7 @@ async function scrapeWebsiteForContacts(
     const subPages = await Promise.allSettled(subUrls.map(u => fetchWebPage(u)))
     for (const res of subPages) {
       if (res.status === 'fulfilled' && res.value) {
-        for (const em of extractEmails(res.value.text, res.value.html)) emails.add(em)
+        for (const em of extractEmails(res.value.text, res.value.html, leadContext)) emails.add(em)
         for (const ph of extractPhones(res.value.text, res.value.html)) phones.add(ph)
       }
     }
@@ -395,12 +478,15 @@ export async function checkEmailValidity(
 
 async function runExaContactDiscovery(
   fullName: string,
+  firstName: string,
+  lastName: string,
   company: string,
   headline: string,
 ): Promise<{ emails: string[]; phones: string[]; candidateUrls: string[] }> {
   const emails = new Set<string>()
   const phones = new Set<string>()
   const candidateUrls: string[] = []
+  const leadContext: LeadNameContext = { firstName, lastName }
 
   const queries: string[] = []
   if (company) {
@@ -418,15 +504,30 @@ async function runExaContactDiscovery(
   for (const res of searches) {
     if (res.status !== 'fulfilled') continue
     for (const item of res.value) {
-      if (item.url && isUsefulWebsite(item.url)) {
-        candidateUrls.push(item.url)
+      let fromBrokerHost = false
+      if (item.url) {
+        try {
+          const itemHost = new URL(item.url).hostname.toLowerCase()
+          fromBrokerHost = DIRECTORY_BROKER_DOMAINS.some(d => itemHost === d || itemHost.endsWith(`.${d}`))
+        } catch {
+          // ignore malformed URL
+        }
+        if (isUsefulWebsite(item.url)) {
+          candidateUrls.push(item.url)
+        }
       }
       const combined = `${item.title}\n${item.snippet}`
       for (const u of extractUrlsFromText(item.snippet)) {
         if (isUsefulWebsite(u)) candidateUrls.push(u)
       }
-      for (const em of extractEmails(combined)) emails.add(em)
-      for (const ph of extractPhones(combined)) phones.add(ph)
+      for (const em of extractEmails(combined, '', leadContext)) {
+        if (matchesLeadOrCompanyForWebOsint(em, firstName, lastName, company, fromBrokerHost)) {
+          emails.add(em)
+        }
+      }
+      if (!fromBrokerHost) {
+        for (const ph of extractPhones(combined)) phones.add(ph)
+      }
     }
   }
 
@@ -453,15 +554,16 @@ export async function enrichLeadFree(params: EnrichParams): Promise<EnrichmentRe
   const lastName = parts.slice(1).join(' ') || ''
   const companyStr = (company ?? '').trim()
   const headlineStr = (headline ?? '').trim()
+  const leadContext: LeadNameContext = { firstName, lastName }
 
   // 1. Scan existing LinkedIn profile text first (instant, zero network cost)
   const profileText = [headlineStr, linkedinAbout ?? '', linkedinSnippet ?? ''].filter(Boolean).join('\n')
-  const profileEmails = extractEmails(profileText)
+  const profileEmails = extractEmails(profileText, '', leadContext)
   const profilePhones = extractPhones(profileText)
   const profileUrls = extractUrlsFromText(profileText).filter(isUsefulWebsite)
 
   // 2. Discover websites & public contacts via Exa (runs even if company is missing!)
-  const exaData = await runExaContactDiscovery(fullName, companyStr, headlineStr)
+  const exaData = await runExaContactDiscovery(fullName, firstName, lastName, companyStr, headlineStr)
 
   // Rank candidate websites (profile links boosted, news articles demoted)
   const allCandidateUrls = [
@@ -498,7 +600,7 @@ export async function enrichLeadFree(params: EnrichParams): Promise<EnrichmentRe
 
   if (topWebsites.length > 0) {
     const scrapeResults = await Promise.allSettled(
-      topWebsites.map(w => scrapeWebsiteForContacts(w.url)),
+      topWebsites.map(w => scrapeWebsiteForContacts(w.url, leadContext)),
     )
     for (const res of scrapeResults) {
       if (res.status === 'fulfilled' && res.value) {
@@ -520,7 +622,9 @@ export async function enrichLeadFree(params: EnrichParams): Promise<EnrichmentRe
     if (!fetchedEmailSources.has(em)) fetchedEmailSources.set(em, 'website-scrape')
   }
   for (const em of exaData.emails) {
-    if (!fetchedEmailSources.has(em)) fetchedEmailSources.set(em, 'web-osint')
+    if (!fetchedEmailSources.has(em) && matchesLeadOrCompanyForWebOsint(em, firstName, lastName, companyStr)) {
+      fetchedEmailSources.set(em, 'web-osint')
+    }
   }
 
   const rankedFetchedEmails = Array.from(fetchedEmailSources.keys()).sort(

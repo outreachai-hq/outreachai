@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 
-// Auth-gated. GET returns all bookings for the logged-in user's MeetingPage.
+// Auth-gated. GET returns bookings for the logged-in user's MeetingPage.
 export async function GET(req: NextRequest) {
   const session = await auth()
   if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -12,18 +12,23 @@ export async function GET(req: NextRequest) {
   })
 
   if (!page) {
-    return NextResponse.json({ bookings: [] })
+    return NextResponse.json({ bookings: [], slug: null })
   }
 
   const showAll = req.nextUrl.searchParams.get('all') === '1'
+  const tab = req.nextUrl.searchParams.get('tab')
   const now = new Date()
 
   const bookings = await prisma.booking.findMany({
     where: {
       meetingPageId: page.id,
-      ...(showAll ? {} : { startAt: { gte: now } }),
+      ...(showAll
+        ? {}
+        : tab === 'past'
+          ? { OR: [{ endAt: { lt: now } }, { status: 'cancelled' }] }
+          : { endAt: { gte: now }, status: 'confirmed' }),
     },
-    orderBy: { startAt: 'asc' },
+    orderBy: { startAt: tab === 'past' ? 'desc' : 'asc' },
   })
 
   return NextResponse.json({

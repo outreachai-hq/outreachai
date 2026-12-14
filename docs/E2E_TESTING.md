@@ -13,6 +13,7 @@ OutreachAI includes a full-page Playwright E2E test suite under `webapp/tests/e2
 | `webapp/tests/e2e/pages/crm-and-leads.spec.ts` | Contacts, Lead Lists, LinkedIn Finder, Companies, CRM Pipeline, Hot Leads, Tasks, Workflows, Bookings, Calls, Signals, Enrichment | 19 |
 | `webapp/tests/e2e/pages/growth-analytics-settings.spec.ts` | Marketing, Warmup, Captured Posts, Schedule, Analytics, Dashboards, Insights, Activity, Deliverability, AI Context, Settings, Team/Pipeline Settings, Admin guards, Mobile (390×844) overflow checks | 23 |
 | `webapp/tests/e2e/pages/chrome-extension.spec.ts` | MV3 `manifest.json` validation, Popup Sign In / Sign Up / OAuth handoff / live `storage.onChanged` auto-sync / Disconnect / BYOK AI key save, `auth-bridge.js` `postMessage` handshake | 8 |
+| `webapp/tests/e2e/pages/whatsapp-hub.spec.ts` | WhatsApp Messaging Hub (`/whatsapp` 5 tabs: Chats & Instant Send, Baileys QR & 8-Digit Pairing Code, Scheduled Queue, AI Auto-Responder & FAQs, Labels/Tickets/HMAC Webhooks), `/api/v2/wa/*` contract, Booked (`/booked`) Contact Escrow unlock -> 1-Click WhatsApp modal -> Unified Inbox (`/inbox`) sync, and Mobile (`390×844`) responsiveness | 8 |
 
 ---
 
@@ -46,10 +47,12 @@ cd webapp
 TEST_USER_EMAIL="e2e@example.com" TEST_USER_PASSWORD="..." npm run test:e2e:all-pages
 ```
 
-### 2. Run Chrome Extension E2E tests only (no DB or login required)
+### 2. Run Chrome Extension or WhatsApp Hub E2E tests (no login required via Judge Sandbox)
 ```bash
 cd webapp
 npm run test:e2e:extension
+npm run test:e2e:whatsapp
+npm run test:e2e:whatsapp:prod
 ```
 
 ### 3. Run individual page-group specs

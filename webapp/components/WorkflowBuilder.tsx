@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { Plus, X, ArrowLeft, Save, Zap } from 'lucide-react'
-import { TRIGGERS, ACTIONS } from '@/lib/workflowCatalog'
+import { TRIGGERS, ACTIONS, validateTriggerKey, validateWorkflowActions } from '@/lib/workflowCatalog'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -44,6 +44,8 @@ const CONDITION_FIELDS = [
   { value: 'lead.openCount', label: 'Open count' },
   { value: 'deal.value', label: 'Deal value' },
   { value: 'deal.status', label: 'Deal status' },
+  { value: 'call.outcome', label: 'Call outcome' },
+  { value: 'call.durationSec', label: 'Call duration (sec)' },
   { value: 'conversation.channel', label: 'Channel' },
 ]
 
@@ -64,9 +66,11 @@ const CONDITION_OPERATORS = [
 
 function StagePicker({
   value,
+  required = false,
   onChange,
 }: {
   value: string
+  required?: boolean
   onChange: (stageId: string) => void
 }) {
   const [stages, setStages] = useState<PipelineStage[]>([])
@@ -92,7 +96,7 @@ function StagePicker({
       onChange={(e) => onChange(e.target.value)}
       className="flex-1 px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100"
     >
-      <option value="">First stage (default)</option>
+      <option value="">{required ? 'Select stage…' : 'First stage (default)'}</option>
       {stages.map((s) => (
         <option key={s.id} value={s.id}>
           {s.pipelineName} &gt; {s.name}
@@ -120,30 +124,37 @@ function ActionConfigFields({
     <div className="mt-2 space-y-2 pl-4 border-l-2 border-gray-100 dark:border-gray-700">
       {actionDef.configFields.map((field) => {
         const val = config[field.name] ?? ''
+        const labelEl = (
+          <label className="text-xs text-gray-500 dark:text-gray-400 w-24 flex-shrink-0">
+            {field.label}
+            {field.required && <span className="text-red-500 ml-0.5">*</span>}
+          </label>
+        )
 
         if (field.type === 'stage_picker') {
           return (
             <div key={field.name} className="flex items-center gap-2">
-              <label className="text-xs text-gray-500 w-20 flex-shrink-0">{field.label}</label>
+              {labelEl}
               <StagePicker
                 value={String(val)}
+                required={field.required}
                 onChange={(v) => onChange({ ...config, [field.name]: v })}
               />
             </div>
           )
         }
 
-        if (field.type === 'select' && 'options' in field) {
+        if (field.type === 'select' && field.options) {
           return (
             <div key={field.name} className="flex items-center gap-2">
-              <label className="text-xs text-gray-500 w-20 flex-shrink-0">{field.label}</label>
+              {labelEl}
               <select
                 value={String(val)}
                 onChange={(e) => onChange({ ...config, [field.name]: e.target.value })}
                 className="flex-1 px-3 py-1.5 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100"
               >
-                <option value="">Select...</option>
-                {(field as { options: string[] }).options.map((o) => (
+                <option value="">Select…</option>
+                {field.options.map((o) => (
                   <option key={o} value={o}>{o}</option>
                 ))}
               </select>
@@ -154,7 +165,7 @@ function ActionConfigFields({
         if (field.type === 'number') {
           return (
             <div key={field.name} className="flex items-center gap-2">
-              <label className="text-xs text-gray-500 w-20 flex-shrink-0">{field.label}</label>
+              {labelEl}
               <input
                 type="number"
                 min={1}
@@ -170,13 +181,14 @@ function ActionConfigFields({
         // text / url
         return (
           <div key={field.name} className="flex items-center gap-2">
-            <label className="text-xs text-gray-500 w-20 flex-shrink-0">{field.label}</label>
+            {labelEl}
             <input
               type={field.type === 'url' ? 'url' : 'text'}
+              required={field.required}
               value={String(val)}
               onChange={(e) => onChange({ ...config, [field.name]: e.target.value })}
               className="flex-1 px-3 py-1.5 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100"
-              placeholder={field.label}
+              placeholder={field.type === 'url' ? 'https://hooks.slack.com/services/…' : field.label}
             />
           </div>
         )
@@ -229,7 +241,12 @@ export default function WorkflowBuilder({ initialData }: WorkflowBuilderProps) {
   // ── Save ───────────────────────────────────────────────────────────────────
   async function handleSave() {
     if (!name.trim()) { setError('Workflow name is required'); return }
-    if (actions.length === 0) { setError('At least one action is required'); return }
+
+    const trigValidation = validateTriggerKey(triggerKey)
+    if (!trigValidation.ok) { setError(trigValidation.error); return }
+
+    const actValidation = validateWorkflowActions(actions)
+    if (!actValidation.ok) { setError(actValidation.error); return }
 
     setSaving(true)
     setError(null)
@@ -237,9 +254,9 @@ export default function WorkflowBuilder({ initialData }: WorkflowBuilderProps) {
     const payload = {
       name: name.trim(),
       description: description.trim() || null,
-      triggerKey,
+      triggerKey: trigValidation.triggerKey,
       conditions,
-      actions,
+      actions: actValidation.actions,
     }
 
     const url = isEdit ? `/api/workflows/${initialData?.id}` : '/api/workflows'
@@ -290,7 +307,7 @@ export default function WorkflowBuilder({ initialData }: WorkflowBuilderProps) {
           <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-5 space-y-4">
             <div>
               <label className="block text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1.5">
-                Workflow name
+                Workflow name <span className="text-red-500">*</span>
               </label>
               <input
                 type="text"
@@ -431,7 +448,7 @@ export default function WorkflowBuilder({ initialData }: WorkflowBuilderProps) {
 
           {/* Error */}
           {error && (
-            <div className="bg-red-50 dark:bg-red-950 border border-red-200 dark:border-red-800 rounded-lg px-4 py-3 text-sm text-red-700 dark:text-red-400">
+            <div className="bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 rounded-lg px-4 py-3 text-sm text-red-700 dark:text-red-300">
               {error}
             </div>
           )}

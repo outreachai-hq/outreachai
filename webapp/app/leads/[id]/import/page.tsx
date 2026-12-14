@@ -6,8 +6,9 @@ import { useRouter, useParams } from 'next/navigation'
 import Link from 'next/link'
 import {
   X, Upload, Download, Check, ChevronLeft, ChevronRight,
-  Sparkles, FileText, Database, Users, MousePointer, Loader2
+  Sparkles, FileText, Database, Users, MousePointer, Loader2, AlertCircle
 } from 'lucide-react'
+import { useToast } from '@/components/ToastProvider'
 
 function LinkedInIcon({ className }: { className?: string }) {
   return (
@@ -26,21 +27,22 @@ interface CSVRow {
   [key: string]: string
 }
 
-type FieldKey = 'firstName' | 'lastName' | 'email' | 'company' | 'linkedinUrl' | 'headline'
+type FieldKey = 'firstName' | 'lastName' | 'email' | 'phone' | 'company' | 'linkedinUrl' | 'headline'
 
 const FIELD_LABELS: Record<FieldKey, string> = {
   firstName: 'First Name',
   lastName: 'Last Name',
   email: 'Email',
+  phone: 'Phone',
   company: 'Company',
   linkedinUrl: 'LinkedIn URL',
   headline: 'Headline',
 }
 
-const SAMPLE_CSV = `firstName,lastName,email,company,linkedinUrl,headline
-John,Doe,john@example.com,Acme Inc,https://linkedin.com/in/johndoe,Head of Sales
-Jane,Smith,jane@startup.io,Startup Co,https://linkedin.com/in/janesmith,CTO & Co-founder
-Bob,Johnson,bob@bigcorp.com,BigCorp,,VP Marketing`
+const SAMPLE_CSV = `firstName,lastName,email,phone,company,linkedinUrl,headline
+John,Doe,john@acme.com,+1 415 555 0101,Acme Inc,https://linkedin.com/in/johndoe,Head of Sales
+Jane,Smith,jane@startup.io,+1 415 555 0102,Startup Co,https://linkedin.com/in/janesmith,CTO & Co-founder
+Bob,Johnson,bob@bigcorp.com,+1 415 555 0103,BigCorp,,VP Marketing`
 
 function Toggle({ on, onToggle }: { on: boolean; onToggle: () => void }) {
   return (
@@ -95,6 +97,7 @@ export default function LeadImportPage() {
   const router = useRouter()
   const params = useParams()
   const listId = params.id as string
+  const { toast } = useToast()
 
   const [step, setStep] = useState<WizardStep>(1)
   const [importMethod, setImportMethod] = useState<ImportMethod>('csv')
@@ -132,6 +135,7 @@ export default function LeadImportPage() {
     firstName: '',
     lastName: '',
     email: '',
+    phone: '',
     company: '',
     linkedinUrl: '',
     headline: '',
@@ -160,6 +164,7 @@ export default function LeadImportPage() {
   const [importDone, setImportDone] = useState(false)
   const [importCount, setImportCount] = useState(0)
   const [importProgress, setImportProgress] = useState(0) // 0-100
+  const [enrichNotice, setEnrichNotice] = useState<string | null>(null)
 
   function handleFileChange(file: File) {
     file.text().then((text) => {
@@ -174,15 +179,17 @@ export default function LeadImportPage() {
         firstName: '',
         lastName: '',
         email: '',
+        phone: '',
         company: '',
         linkedinUrl: '',
         headline: '',
       }
       headers.forEach((h) => {
-        const lower = h.toLowerCase().replace(/[_\s]/g, '')
+        const lower = h.toLowerCase().replace(/[_\s-]/g, '')
         if (lower.includes('firstname') || lower === 'first' || lower === 'name' || lower === 'fullname') autoMap.firstName = h
         else if (lower.includes('lastname') || lower === 'last') autoMap.lastName = h
         else if (lower.includes('email')) autoMap.email = h
+        else if (lower.includes('phone') || lower.includes('mobile') || lower === 'tel' || lower.startsWith('tel') || lower.includes('cell')) autoMap.phone = h
         else if (lower.includes('company') || lower.includes('organization')) autoMap.company = h
         else if (lower.includes('linkedin')) autoMap.linkedinUrl = h
         else if (lower.includes('headline') || lower.includes('title')) autoMap.headline = h
@@ -203,6 +210,7 @@ export default function LeadImportPage() {
   async function handleImport() {
     setImporting(true)
     setImportProgress(0)
+    setEnrichNotice(null)
 
     const mappedRows = csvRows.map((row) => {
       const mapped: Partial<Record<FieldKey, string>> = {}
@@ -217,6 +225,7 @@ export default function LeadImportPage() {
     const BATCH_SIZE = 500
     let totalImported = 0
     let failed = false
+    let failMessage = 'Import failed'
 
     for (let i = 0; i < mappedRows.length; i += BATCH_SIZE) {
       const batch = mappedRows.slice(i, i + BATCH_SIZE)
@@ -230,6 +239,8 @@ export default function LeadImportPage() {
           const data = await res.json()
           totalImported += data.imported
         } else {
+          const errData = await res.json().catch(() => ({}))
+          failMessage = errData.error || `Import failed (${res.status})`
           failed = true
           break
         }
@@ -240,13 +251,36 @@ export default function LeadImportPage() {
       setImportProgress(Math.round(((i + batch.length) / mappedRows.length) * 100))
     }
 
-    if (!failed) {
+    if (failed) {
+      toast({ title: failMessage, variant: 'error' })
+    } else {
       setImportCount(totalImported)
       setImportProgress(100)
 
       // Enrich if any toggles on
-      if (enrichToggles.verifiedEmails || enrichToggles.phoneNumbers || enrichToggles.linkedinProfiles || enrichToggles.verifyEmails || aiToggles.aiOpener) {
-        await fetch(`/api/lead-lists/${listId}/enrich`, { method: 'POST' })
+      const shouldEnrich =
+        enrichToggles.verifiedEmails ||
+        enrichToggles.phoneNumbers ||
+        enrichToggles.linkedinProfiles ||
+        enrichToggles.verifyEmails ||
+        aiToggles.aiOpener ||
+        aiToggles.companyNews ||
+        aiToggles.leadChallenges
+
+      if (shouldEnrich) {
+        try {
+          const enrichRes = await fetch(`/api/lead-lists/${listId}/enrich`, { method: 'POST' })
+          if (!enrichRes.ok) {
+            const errData = await enrichRes.json().catch(() => ({}))
+            const msg = errData.error || 'Auto-enrichment could not run. Check AI Provider keys in Settings.'
+            setEnrichNotice(msg)
+            toast({ title: 'Imported leads, but enrichment skipped', description: msg, variant: 'error' })
+          }
+        } catch {
+          const msg = 'Auto-enrichment request failed. You can run enrichment later from the lead list.'
+          setEnrichNotice(msg)
+          toast({ title: 'Imported leads, but enrichment skipped', description: msg, variant: 'error' })
+        }
       }
 
       setImportDone(true)
@@ -261,12 +295,12 @@ export default function LeadImportPage() {
     { num: 4, label: 'Enrich leads' },
   ]
 
-  const importMethods: { key: ImportMethod; label: string; icon: React.ReactNode; desc: string }[] = [
-    { key: 'database', label: 'People database', icon: <Database className="w-5 h-5" />, desc: 'Search our database' },
-    { key: 'contacts', label: 'Contacts lists', icon: <Users className="w-5 h-5" />, desc: 'From your CRM' },
+  const importMethods: { key: ImportMethod; label: string; icon: React.ReactNode; desc: string; soon?: boolean }[] = [
+    { key: 'database', label: 'People database', icon: <Database className="w-5 h-5" />, desc: 'Search our database', soon: true },
+    { key: 'contacts', label: 'Contacts lists', icon: <Users className="w-5 h-5" />, desc: 'From your CRM', soon: true },
     { key: 'csv', label: 'CSV import', icon: <FileText className="w-5 h-5" />, desc: 'Upload a CSV file' },
     { key: 'linkedin', label: 'LinkedIn import', icon: <LinkedInIcon className="w-5 h-5" />, desc: 'From LinkedIn' },
-    { key: 'manual', label: 'Manual import', icon: <MousePointer className="w-5 h-5" />, desc: 'Add leads one by one' },
+    { key: 'manual', label: 'Manual import', icon: <MousePointer className="w-5 h-5" />, desc: 'Add leads one by one', soon: true },
   ]
 
   const previewRows = csvRows.slice(0, 3)
@@ -338,19 +372,24 @@ export default function LeadImportPage() {
             <p className="text-sm text-gray-500 dark:text-gray-400 mb-6">Choose your import method below.</p>
 
             {/* Method tabs */}
-            <div className="flex gap-1 bg-gray-100 dark:bg-gray-700 rounded-xl p-1 mb-8 overflow-x-auto">
+            <div className="flex gap-1 bg-gray-100 dark:bg-gray-800 rounded-xl p-1 mb-8 overflow-x-auto">
               {importMethods.map((m) => (
                 <button
                   key={m.key}
                   onClick={() => setImportMethod(m.key)}
                   className={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-colors ${
                     importMethod === m.key
-                      ? 'bg-white dark:bg-gray-800 text-gray-900 dark:text-white shadow-sm'
+                      ? 'bg-white dark:bg-gray-900 text-gray-900 dark:text-white shadow-sm'
                       : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300'
                   }`}
                 >
                   {m.icon}
-                  {m.label}
+                  <span>{m.label}</span>
+                  {m.soon && (
+                    <span className="px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide rounded-full bg-gray-200 text-gray-600 dark:bg-gray-700 dark:text-gray-300">
+                      Soon
+                    </span>
+                  )}
                 </button>
               ))}
             </div>
@@ -691,15 +730,23 @@ export default function LeadImportPage() {
 
             {importDone ? (
               <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-8 text-center">
-                <div className="w-14 h-14 bg-green-50 rounded-full flex items-center justify-center mx-auto mb-4">
-                  <Check className="w-7 h-7 text-green-600" />
+                <div className="w-14 h-14 bg-green-50 dark:bg-green-900/30 rounded-full flex items-center justify-center mx-auto mb-4">
+                  <Check className="w-7 h-7 text-green-600 dark:text-green-400" />
                 </div>
                 <h3 className="text-base font-semibold text-gray-900 dark:text-white mb-1">
                   {importCount} leads imported!
                 </h3>
                 <p className="text-sm text-gray-500 dark:text-gray-400 mb-6">
-                  Your leads have been added to the list and enrichment is running in the background.
+                  {enrichNotice
+                    ? 'Your leads have been added to the list.'
+                    : 'Your leads have been added to the list and enrichment has been processed.'}
                 </p>
+                {enrichNotice && (
+                  <div className="mb-6 flex items-start gap-2.5 text-left bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 rounded-lg p-3.5">
+                    <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
+                    <p className="text-xs text-amber-800 dark:text-amber-200">{enrichNotice}</p>
+                  </div>
+                )}
                 <Link
                   href={`/leads/${listId}`}
                   className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-5 py-2.5 rounded-lg transition-colors"
