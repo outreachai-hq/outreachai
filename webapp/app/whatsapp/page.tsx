@@ -924,10 +924,12 @@ export default function WhatsAppHubPage() {
   async function handlePhoneAction(action: 'restart' | 'reset' | 'delete', phoneId: string) {
     setBusy(`${action}_${phoneId}`)
     try {
-      if (livePair.activePhoneId === phoneId) {
+      ++loadHubSeqRef.current
+      if (livePair.activePhoneId === phoneId || action === 'delete') {
         livePair.stopStream()
       }
       if (action === 'delete') {
+        setPhones((prev) => prev.filter((p) => p.phone_id !== phoneId))
         setQrByPhone((prev) => {
           const next = { ...prev }
           delete next[phoneId]

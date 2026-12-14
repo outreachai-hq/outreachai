@@ -73,10 +73,13 @@ export async function GET(req: NextRequest) {
           .catch(() => null)
 
   if (!dbPhone) {
-    const newPhoneId =
-      requestedPhone !== 'auto' && !requestedPhone.startsWith('+')
-        ? requestedPhone
-        : crypto.randomUUID()
+    if (requestedPhone !== 'auto') {
+      return new Response(JSON.stringify({ error: 'Phone session not found' }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    const newPhoneId = crypto.randomUUID()
     dbPhone = await prisma.wa_phone
       .upsert({
         where: { phoneId: newPhoneId },
