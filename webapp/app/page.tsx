@@ -306,6 +306,9 @@ export default function LandingPage() {
               <Sparkles className="w-3.5 h-3.5" />
               MCP
             </a>
+            <Link href="/blog" className="text-emerald-700 font-semibold hover:text-emerald-800 transition-colors">
+              Engineering
+            </Link>
             <Link href="/vs/lemlist" className="hover:text-gray-900 transition-colors">Compare</Link>
           </div>
 
@@ -379,6 +382,14 @@ export default function LandingPage() {
                 <Sparkles className="w-4 h-4" />
                 MCP Server
               </a>
+              <Link
+                href="/blog"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex items-center justify-between min-h-[44px] px-3 rounded-lg text-sm font-semibold text-emerald-700 hover:bg-emerald-50"
+              >
+                Engineering &amp; Architecture
+                <ArrowRight className="w-4 h-4 text-emerald-500" />
+              </Link>
               <a
                 href={CHROME_STORE_URL}
                 target="_blank"
@@ -1001,8 +1012,10 @@ export default function LandingPage() {
                 </div>
               </div>
               <div>
-                <div className="text-white font-semibold mb-3">Company</div>
+                <div className="text-white font-semibold mb-3">Company &amp; OSS</div>
                 <div className="space-y-2 text-gray-500">
+                  <Link href="/blog" className="block hover:text-gray-300 transition-colors font-semibold text-emerald-400">Engineering Blog</Link>
+                  <a href="https://github.com/outreachai-hq/outreachai" target="_blank" rel="noopener noreferrer" className="block hover:text-gray-300 transition-colors">GitHub (Apache-2.0)</a>
                   <Link href="/about" className="block hover:text-gray-300 transition-colors">About</Link>
                   <a href="mailto:outreachai.in@gmail.com" className="block hover:text-gray-300 transition-colors">Contact</a>
                   <Link href="/report-issue" className="block hover:text-gray-300 transition-colors">Report issue</Link>
