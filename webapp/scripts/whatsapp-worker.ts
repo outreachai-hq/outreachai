@@ -9,6 +9,7 @@
  *
  * Usage:
  *   DATABASE_URL=... ENCRYPTION_KEY=... npm run worker:whatsapp
+ *   Optional health endpoint: WA_WORKER_PORT=8080 -> GET /healthz
  */
 
 import crypto from 'crypto'
