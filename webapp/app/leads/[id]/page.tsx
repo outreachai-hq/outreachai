@@ -18,6 +18,7 @@ import { useConfirm } from '@/components/ConfirmDialogProvider'
 import {
   type AutopilotBatchState,
   loadAutopilotBatchFromSession,
+  ONE_CLICK_DEFAULT_CONNECT_TEMPLATE,
   startOneClickLinkedInAutopilot,
 } from '@/lib/linkedinAutopilotClient'
 
@@ -304,16 +305,18 @@ export default function LeadListDetailPage() {
     try {
       const batch = await startOneClickLinkedInAutopilot({
         leadIds: targets.map((l) => l.id),
+        actionType: 'connection_request',
+        messageTemplate: ONE_CLICK_DEFAULT_CONNECT_TEMPLATE,
       })
       setAutopilotBatch(batch)
       fetchList()
       toast({
         title: batch.extensionStarted
-          ? `Sending DMs to ${batch.queuedItems.length} leads automatically!`
+          ? `Sending connection requests to ${batch.queuedItems.length} leads automatically!`
           : `Opened ${batch.queuedItems[0]?.name || 'Lead #1'} on LinkedIn!`,
         description: batch.extensionStarted
-          ? 'Your LinkedIn tab is auto-delivering each message hands-free.'
-          : 'Personalized message copied — press Ctrl+V on LinkedIn or click Next Lead in the bar below.',
+          ? 'Your LinkedIn tab is sending each connection request with a personal note, hands-free.'
+          : 'Connection note copied — click Connect → Add a note on LinkedIn and press Ctrl+V, or click Next Lead in the bar below.',
         variant: 'success',
       })
     } catch (err) {
@@ -445,8 +448,8 @@ export default function LeadListDetailPage() {
                 <>
                   <Send className="w-3.5 h-3.5" />
                   {selectedLeadIds.size > 0
-                    ? `⚡ 1-Click Auto-Send DMs (${selectedLeadIds.size})`
-                    : `⚡ 1-Click Auto-Send DMs (${list.leads.length})`}
+                    ? `⚡ 1-Click Send Connection Requests (${selectedLeadIds.size})`
+                    : `⚡ 1-Click Send Connection Requests (${list.leads.length})`}
                 </>
               )}
             </button>

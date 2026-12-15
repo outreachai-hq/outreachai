@@ -92,6 +92,21 @@ export async function POST(req: NextRequest) {
       })
     : []
   const alreadyMessaged = new Set(recentActions.map((a) => a.profileId.toLowerCase()))
+
+  // Switching a list from DMs to connection requests: DMs still waiting in the queue for the
+  // same people are retired, so a later "Resume" or extension queue pull cannot send both.
+  if (actionType === 'connection_request' && candidateProfileIds.length) {
+    await prisma.linkedInAction.updateMany({
+      where: {
+        userId,
+        actionType: 'chat_message',
+        status: 'pending',
+        profileId: { in: candidateProfileIds.filter((p) => !alreadyMessaged.has(p.toLowerCase())) },
+      },
+      data: { status: 'failed', error: 'Replaced by a connection request' },
+    })
+  }
+
   const queuedItems: Array<{
     actionId: string
     leadId: string

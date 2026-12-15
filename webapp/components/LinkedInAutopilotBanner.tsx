@@ -100,6 +100,7 @@ export function LinkedInAutopilotBanner({
   const items = batch.queuedItems
   const total = summary?.total ?? items.length
   const sent = summary?.sent ?? 0
+  const isConnectBatch = items.every((i) => i.actionType === 'connection_request')
   const failed = summary?.failed ?? 0
   const pending = summary?.pending ?? Math.max(0, total - sent - failed)
   const finished = pending === 0 && total > 0
@@ -207,10 +208,13 @@ export function LinkedInAutopilotBanner({
           <div>
             <p className="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
-              Opened {currentLead?.name || 'Lead'} on LinkedIn ({stepIdx + 1} of {items.length}) — Message Copied!
+              Opened {currentLead?.name || 'Lead'} on LinkedIn ({stepIdx + 1} of {items.length}) —{' '}
+              {isConnectBatch ? 'Connection Note Copied!' : 'Message Copied!'}
             </p>
             <p className="text-xs text-gray-600 dark:text-gray-300 mt-0.5">
-              With the OutReachAI Chrome Extension active, DMs send hands-free. Without it, just press{' '}
+              {isConnectBatch
+                ? 'With the OutReachAI Chrome Extension active, connection requests send hands-free. Without it, click Connect → Add a note, press '
+                : 'With the OutReachAI Chrome Extension active, DMs send hands-free. Without it, just press '}
               <kbd className="px-1.5 py-0.5 rounded bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 font-mono text-[10px]">
                 Ctrl+V
               </kbd>{' '}
@@ -275,7 +279,9 @@ export function LinkedInAutopilotBanner({
             <p className="text-sm font-bold text-gray-900 dark:text-white">
               {stopped
                 ? `Autopilot Paused (${sent}/${total} sent)`
-                : `Sending DMs Automatically via Your LinkedIn: ${sent} / ${total} Delivered`}
+                : isConnectBatch
+                  ? `Sending Connection Requests via Your LinkedIn: ${sent} / ${total} Sent`
+                  : `Sending DMs Automatically via Your LinkedIn: ${sent} / ${total} Delivered`}
             </p>
             <p className="text-xs text-gray-600 dark:text-gray-300">
               {stopped

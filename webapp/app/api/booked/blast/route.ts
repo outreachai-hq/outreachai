@@ -173,6 +173,7 @@ export async function POST(req: NextRequest) {
     const {
       buildWaMeUrl,
       ensureUserWaOrg,
+      getUserWaCountryCode,
       normalizeWhatsAppDigits,
       recordManualWaMeSend,
       sendWhatsAppSmart,
@@ -189,7 +190,8 @@ export async function POST(req: NextRequest) {
       })
     }
 
-    const cleanDigits = normalizeWhatsAppDigits(rawPhone)
+    // A lead number saved without a country code ("7262887683") gets the user's own country code.
+    const cleanDigits = normalizeWhatsAppDigits(rawPhone, await getUserWaCountryCode(userId))
     if (!cleanDigits) {
       return NextResponse.json(
         { error: 'Enter a valid WhatsApp number with country code (7–15 digits)' },
@@ -314,6 +316,11 @@ export async function POST(req: NextRequest) {
         mode: smart.mode,
         messageId: smart.messageId,
       })
+    }
+
+    // No wa.me link means the number cannot be reached at all (e.g. not on WhatsApp).
+    if (!smart.waMeUrl) {
+      return NextResponse.json({ error: smart.reason, phone: cleanDigits }, { status: 400 })
     }
 
     return NextResponse.json({

@@ -2,13 +2,27 @@ import crypto from 'crypto'
 import { prisma } from '@/lib/prisma'
 import { ensureUserWaOrg } from './whatsappService'
 import { persistWaMessageRecord, sessionService } from './sessionService'
+import {
+  callingCodeOf,
+  defaultWaCountryCode,
+  normalizeWhatsAppDigits,
+  resolveWhatsAppRecipient,
+} from './phone'
 
-export function normalizeWhatsAppDigits(raw: string | null | undefined): string | null {
-  if (!raw) return null
-  const withoutJid = raw.replace(/@.+$/, '')
-  const digits = withoutJid.replace(/\D/g, '')
-  if (digits.length < 7 || digits.length > 15) return null
-  return digits
+export { normalizeWhatsAppDigits }
+
+/** Thrown by the socket layer when a phone number has no WhatsApp account. */
+export const NOT_ON_WHATSAPP_RE = /not registered on WhatsApp/i
+
+/**
+ * Country code applied to numbers typed without one: the country of the user's own
+ * connected WhatsApp number, else WA_DEFAULT_COUNTRY_CODE (default 91).
+ */
+export async function getUserWaCountryCode(userId: string): Promise<string> {
+  const user = await prisma.user
+    .findUnique({ where: { id: userId }, select: { waPhone: true } })
+    .catch(() => null)
+  return callingCodeOf(user?.waPhone) ?? defaultWaCountryCode()
 }
 
 export function buildWaMeUrl(
@@ -173,13 +187,16 @@ export async function sendWhatsAppSmart(opts: {
   durationSec?: number | null
   bypassOptOut?: boolean
 }): Promise<SmartWhatsAppResult> {
-  const cleanPhone = normalizeWhatsAppDigits(opts.toPhone)
-  if (!cleanPhone) {
+  const countryCode = await getUserWaCountryCode(opts.userId)
+  const recipient = resolveWhatsAppRecipient(opts.toPhone, countryCode)
+  if (!recipient) {
     throw new Error('Invalid WhatsApp phone number (provide 7–15 digits including country code)')
   }
-  const chatId = `${cleanPhone}@s.whatsapp.net`
+  // Private-ID and group chats have no phone number: reply to them as-is, with no wa.me fallback.
+  const cleanPhone = recipient.digits ?? ''
+  const chatId = recipient.jid
 
-  if (!opts.bypassOptOut) {
+  if (!opts.bypassOptOut && cleanPhone) {
     const optedOut = await isPhoneOptedOut(opts.userId, cleanPhone)
     if (optedOut) {
       return {
@@ -241,6 +258,26 @@ export async function sendWhatsAppSmart(opts: {
       toDigits: cleanPhone,
     }
   } catch (err) {
+    const reason =
+      err instanceof Error
+        ? err.message
+        : 'No live WhatsApp QR socket connected — ready to send in 1 click via WhatsApp Web/App.'
+    // A number with no WhatsApp account cannot be reached through wa.me either, and a
+    // private-ID / group chat has no number to open: report the failure instead.
+    if (NOT_ON_WHATSAPP_RE.test(reason) || !cleanPhone) {
+      return {
+        ok: false,
+        fallbackMode: 'wa_me',
+        waMeUrl: '',
+        cleanPhone,
+        toDigits: cleanPhone,
+        chatId,
+        reason: cleanPhone
+          ? reason
+          : `${reason}. This chat has no phone number, so it can only be answered while your WhatsApp phone is connected.`,
+        error: reason,
+      }
+    }
     return {
       ok: false,
       fallbackMode: 'wa_me',
@@ -252,10 +289,7 @@ export async function sendWhatsAppSmart(opts: {
       cleanPhone,
       toDigits: cleanPhone,
       chatId,
-      reason:
-        err instanceof Error
-          ? err.message
-          : 'No live WhatsApp QR socket connected — ready to send in 1 click via WhatsApp Web/App.',
+      reason,
     }
   }
 }
@@ -274,7 +308,7 @@ export async function recordManualWaMeSend(opts: {
   mediaFilename?: string | null
   durationSec?: number | null
 }) {
-  const cleanPhone = normalizeWhatsAppDigits(opts.toPhone)
+  const cleanPhone = normalizeWhatsAppDigits(opts.toPhone, await getUserWaCountryCode(opts.userId))
   if (!cleanPhone) throw new Error('Invalid phone number')
   const org = await ensureUserWaOrg(opts.userId)
   const uniqueId = `wame_${crypto.randomUUID()}`

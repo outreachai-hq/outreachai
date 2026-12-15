@@ -41,6 +41,7 @@ import { useSnippetPicker } from '@/components/SnippetPicker'
 import { useToast } from '@/components/ToastProvider'
 import WhatsAppMediaBar, { type WaAttachedMedia } from '@/components/WhatsAppMediaBar'
 import { useLiveWaPairing } from '@/lib/whatsapp/useLiveWaPairing'
+import { describeWhatsAppChatId } from '@/lib/whatsapp/phone'
 
 interface WaPhone {
   phone_id: string
@@ -612,6 +613,16 @@ export default function WhatsAppHubPage() {
         setSelectedChatId(payload.chatId)
         await loadHub()
         await loadChatMessages(payload.chatId)
+        return
+      }
+
+      // No wa.me link: the number is not on WhatsApp, opted out, or a chat with no phone number.
+      if (!payload.waMeUrl) {
+        toast({
+          title: 'WhatsApp message not sent',
+          description: payload.reason || payload.error || 'This recipient cannot be reached on WhatsApp.',
+          variant: 'error',
+        })
         return
       }
 
@@ -1722,7 +1733,7 @@ export default function WhatsAppHubPage() {
                   </p>
                 ) : (
                   filteredChats.map((c) => {
-                    const digits = extractDigits(c.chat_id)
+                    const peerLabel = describeWhatsAppChatId(c.chat_id)
                     const isArchived = Boolean(c.is_archived) || c.status === 'archived'
                     return (
                       <button
@@ -1754,7 +1765,7 @@ export default function WhatsAppHubPage() {
                           </div>
                         </div>
                         <div className="text-[11px] font-mono text-gray-500 dark:text-gray-400 truncate">
-                          {digits ? `+${digits}` : c.chat_id}
+                          {peerLabel}
                         </div>
                         {c.last_message && (
                           <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate mt-0.5">
@@ -1790,10 +1801,10 @@ export default function WhatsAppHubPage() {
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-sm font-bold text-gray-900 dark:text-white truncate">
-                            {activeChat?.chat_name || `+${extractDigits(selectedChatId)}`}
+                            {activeChat?.chat_name || describeWhatsAppChatId(selectedChatId)}
                           </span>
                           <span className="text-[11px] text-gray-500 dark:text-gray-400 font-mono">
-                            +{extractDigits(selectedChatId) || selectedChatId}
+                            {describeWhatsAppChatId(selectedChatId)}
                           </span>
                         </div>
                         {activeChat && activeChat.labels?.length > 0 && (
