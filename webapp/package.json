@@ -42,7 +42,7 @@
     "test:pg": "npm run test:pg:billing && npm run test:pg:engine && npm run test:pg:loop",
     "stripe:setup": "ts-node -r ./scripts/alias-shim.js --compiler-options \"{\\\"module\\\":\\\"CommonJS\\\"}\" scripts/stripe-setup.ts",
     "stripe:simulate-month": "ts-node -r ./scripts/alias-shim.js --compiler-options \"{\\\"module\\\":\\\"CommonJS\\\"}\" scripts/simulate-booked-month.ts",
-    "worker:whatsapp": "ts-node --transpile-only -r ./scripts/alias-shim.js --compiler-options '{\"module\":\"CommonJS\",\"moduleResolution\":\"node\"}' scripts/whatsapp-worker.ts",
+    "worker:whatsapp": "ts-node --transpile-only -r ./scripts/alias-shim.js --compiler-options \"{\\\"module\\\":\\\"CommonJS\\\",\\\"moduleResolution\\\":\\\"node\\\"}\" scripts/whatsapp-worker.ts",
     "db:migrate:prod": "ts-node --compiler-options '{\"module\":\"CommonJS\"}' scripts/migrate-prod.ts"
   },
   "prisma": {

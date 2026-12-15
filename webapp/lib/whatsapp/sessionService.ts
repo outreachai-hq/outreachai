@@ -7,9 +7,15 @@ import makeWASocket, {
   downloadMediaMessage,
   fetchLatestBaileysVersion,
   getContentType,
+  isJidBroadcast,
   isJidGroup,
+  isJidNewsletter,
+  isLidUser,
+  isPnUser,
+  jidNormalizedUser,
   type WASocket,
   type WAMessage,
+  type WAMessageKey,
 } from '@whiskeysockets/baileys'
 import pino from 'pino'
 import QRCode from 'qrcode'
@@ -27,6 +33,7 @@ import {
   hasPairedPostgresCreds,
   loadPostgresAuthState,
 } from './postgresAuthState'
+import { callingCodeOf } from './phone'
 import { assertSafeOutboundUrl, UnsafeOutboundUrlError } from './urlSafety'
 import { whatsappService } from './whatsappService'
 import {
@@ -148,6 +155,71 @@ function extractBarePhone(jid: string | null | undefined): string | null {
   return jid.split(':')[0].split('@')[0].replace(/\D/g, '') || null
 }
 
+/**
+ * The chat a message belongs to, as a phone JID whenever WhatsApp lets us learn the number.
+ * Newer clients address 1:1 chats by a private `@lid` ID; keeping that ID would show a fake
+ * "phone number" in the inbox, split the conversation from the one our outbound message
+ * started, and break lead matching.
+ */
+async function canonicalChatJid(sock: WASocket, key: WAMessageKey): Promise<string> {
+  const remote = key.remoteJid || ''
+  if (!isLidUser(remote)) return remote
+  if (key.remoteJidAlt && isPnUser(key.remoteJidAlt)) return jidNormalizedUser(key.remoteJidAlt)
+  try {
+    const pn = await sock.signalRepository?.lidMapping?.getPNForLID(remote)
+    if (pn && isPnUser(pn)) return jidNormalizedUser(pn)
+  } catch {
+    // mapping unavailable — keep the private ID, which is still a valid reply target
+  }
+  return remote
+}
+
+const NOT_ON_WA_CACHE_MS = 6 * 60 * 60 * 1000
+const registeredJidCache = new Map<string, { jid: string | null; at: number }>()
+
+/**
+ * Confirms a phone JID has a WhatsApp account before sending, and returns WhatsApp's own JID
+ * for it. Baileys otherwise "sends" to unregistered numbers without error and the message is
+ * never delivered. A 10-digit number from an older send gets the connected phone's country
+ * code as a second candidate. Private-ID and group JIDs are returned unchanged; if the lookup
+ * itself fails the original JID is used rather than blocking the send.
+ */
+export async function resolveRegisteredJid(
+  s: Pick<WaSession, 'sock' | 'orgPhone'>,
+  jid: string,
+): Promise<string> {
+  if (!isPnUser(jid) || !s.sock) return jid
+  const digits = extractBarePhone(jid)
+  if (!digits) return jid
+
+  const candidates = [digits]
+  const ownCode = callingCodeOf(s.orgPhone)
+  if (ownCode && digits.length === 10) candidates.push(ownCode + digits)
+  if (ownCode && digits.length === 11 && digits.startsWith('0')) candidates.push(ownCode + digits.slice(1))
+
+  for (const candidate of candidates) {
+    const cached = registeredJidCache.get(candidate)
+    if (cached && Date.now() - cached.at < NOT_ON_WA_CACHE_MS) {
+      if (cached.jid) return cached.jid
+      continue
+    }
+    let results: Array<{ jid: string; exists: unknown }> | undefined
+    try {
+      results = await s.sock.onWhatsApp(candidate)
+    } catch {
+      return jid
+    }
+    if (!results) return jid
+    const hit = results.find((r) => Boolean(r.exists))
+    const resolved = hit?.jid ? jidNormalizedUser(hit.jid) : null
+    registeredJidCache.set(candidate, { jid: resolved, at: Date.now() })
+    if (resolved) return resolved
+  }
+  throw new Error(
+    `Invalid WhatsApp number: +${digits} is not registered on WhatsApp. Check the number and its country code.`,
+  )
+}
+
 function extractBody(msg: WAMessage): string {
   if (!msg.message) return ''
   const key = getContentType(msg.message)
@@ -224,22 +296,27 @@ export async function mirrorWaMessageToUnifiedInbox(opts: {
 
   const peerDigits = extractBarePhone(opts.chatId)
   if (!peerDigits) return
+  // A private `@lid` ID is not a phone number: never match it against lead phones,
+  // opt-out lists or Booked runs.
+  const isPrivateId = Boolean(isLidUser(opts.chatId))
 
   const now = new Date()
-  const matchedLead = await Promise.resolve(
-    prisma.lead.findFirst({
-      where: {
-        leadList: { userId },
-        phone: { contains: peerDigits.slice(-10) },
-      },
-      select: { id: true, firstName: true, lastName: true, email: true },
-    }),
-  ).catch(() => null)
+  const matchedLead = isPrivateId
+    ? null
+    : await Promise.resolve(
+        prisma.lead.findFirst({
+          where: {
+            leadList: { userId },
+            phone: { contains: peerDigits.slice(-10) },
+          },
+          select: { id: true, firstName: true, lastName: true, email: true },
+        }),
+      ).catch(() => null)
 
   const displayName =
     opts.senderName ||
     (matchedLead ? [matchedLead.firstName, matchedLead.lastName].filter(Boolean).join(' ') : '') ||
-    `+${peerDigits}`
+    (isPrivateId ? 'WhatsApp contact' : `+${peerDigits}`)
 
   let conv = await Promise.resolve(
     prisma.conversation.findFirst({
@@ -294,7 +371,7 @@ export async function mirrorWaMessageToUnifiedInbox(opts: {
     ).catch(() => {})
 
     if (!opts.fromMe) {
-      if (INBOUND_STOP_RE.test(opts.body.trim())) {
+      if (!isPrivateId && INBOUND_STOP_RE.test(opts.body.trim())) {
         import('./sendHelper')
           .then(({ recordWhatsAppOptOut }) =>
             recordWhatsAppOptOut({
@@ -322,7 +399,7 @@ export async function mirrorWaMessageToUnifiedInbox(opts: {
       }).catch(() => {})
 
       // Run autonomous Booked reply classification, $2.00 metering, meeting CONFIRM/RESCHEDULE & STOP opt-out
-      if (!opts.externalId?.startsWith('sim_in_') && opts.body?.trim()) {
+      if (!isPrivateId && !opts.externalId?.startsWith('sim_in_') && opts.body?.trim()) {
         import('@/lib/booked/whatsappReplyHandler')
           .then(({ handleInboundWhatsAppMessage }) =>
             handleInboundWhatsAppMessage({
@@ -342,7 +419,10 @@ export async function persistWaMessageRecord(record: WaMessageRecord) {
   const orgId = record.org_id || 'default'
   const orgPhone = record.org_phone || 'default'
   const isGroup = isJidGroup(record.chat_id)
-  const chatName = record.sender_name || record.chat_id.replace(/@.+$/, '')
+  // In a group the sender's name is the poster, not the chat: never name the group after them.
+  const chatName = isGroup
+    ? 'WhatsApp group'
+    : record.sender_name || (isLidUser(record.chat_id) ? 'WhatsApp contact' : record.chat_id.replace(/@.+$/, ''))
 
   await prisma.wa_chat
     .upsert({
@@ -362,7 +442,7 @@ export async function persistWaMessageRecord(record: WaMessageRecord) {
       },
       update: {
         orgPhone,
-        ...(record.sender_name && !record.from_me ? { chatName: record.sender_name } : {}),
+        ...(record.sender_name && !record.from_me && !isGroup ? { chatName: record.sender_name } : {}),
         messageUnreadCount: record.from_me ? 0 : { increment: 1 },
       },
     })
@@ -807,6 +887,9 @@ export async function startSession(
     sock.ev.on('messages.upsert', async ({ messages: upserted }) => {
       for (const msg of upserted) {
         if (!msg.message) continue
+        // Status updates and channels are not conversations and cannot be replied to.
+        const rawRemote = msg.key.remoteJid || ''
+        if (isJidBroadcast(rawRemote) || isJidNewsletter(rawRemote)) continue
         const mtype = getContentType(msg.message)
         if (mtype && SKIP_TYPES.has(mtype)) continue
 
@@ -853,6 +936,7 @@ export async function startSession(
         const isNew = !session!.messageMap.has(msg.key.id || '')
         const record = buildMessageRecord(msg, session!.orgPhone)
         record.org_id = session!.orgId
+        record.chat_id = await canonicalChatJid(sock, msg.key)
 
         // Download inbound prospect media (PDFs, images, PTT voice notes <= 4 MB) into Media Vault
         // and auto-transcribe inbound voice notes (checking BYOK keys + env keys)
@@ -1631,8 +1715,10 @@ export async function sendMessage(
     throw new Error('WhatsApp phone session not connected')
   }
 
-  const digits = chatId.includes('@') ? '' : chatId.replace(/\D/g, '')
-  const jid = chatId.includes('@') ? chatId : `${digits}@s.whatsapp.net`
+  const jid = await resolveRegisteredJid(
+    s,
+    chatId.includes('@') ? chatId : `${chatId.replace(/\D/g, '')}@s.whatsapp.net`,
+  )
   const result = await s.sock.sendMessage(jid, { text: message })
   await s.flushAuthSaves?.().catch(() => {})
   const msgId = result?.key?.id || crypto.randomUUID()
@@ -1693,7 +1779,10 @@ export async function sendReply(
   if (!s?.sock || s.state !== 'connected') {
     throw new Error('WhatsApp phone session not connected')
   }
-  const jid = chatId.includes('@') ? chatId : `${chatId.replace(/\D/g, '')}@s.whatsapp.net`
+  const jid = await resolveRegisteredJid(
+    s,
+    chatId.includes('@') ? chatId : `${chatId.replace(/\D/g, '')}@s.whatsapp.net`,
+  )
   const quoted = quotedMsgId ? s.messageMap.get(quotedMsgId) : null
   const result = await s.sock.sendMessage(
     jid,
@@ -1804,7 +1893,10 @@ export async function sendMedia(
   if (!s?.sock || s.state !== 'connected') {
     throw new Error('WhatsApp phone session not connected')
   }
-  const jid = chatId.includes('@') ? chatId : `${chatId.replace(/\D/g, '')}@s.whatsapp.net`
+  const jid = await resolveRegisteredJid(
+    s,
+    chatId.includes('@') ? chatId : `${chatId.replace(/\D/g, '')}@s.whatsapp.net`,
+  )
 
   let mediaSource: { url: string } | Buffer
   let resolvedMime = 'application/octet-stream'

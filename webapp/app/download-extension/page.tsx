@@ -12,7 +12,7 @@ const FEATURES = [
 const SIMPLE_STEPS = [
   'Click "Add to Chrome" above and confirm "Add extension" in Chrome.',
   'Make sure you are signed in to LinkedIn in your Chrome browser.',
-  'Open LinkedIn Finder in OutReachAI and click "⚡ 1-Click Auto-Send DMs" — that’s it!',
+  'Open LinkedIn Finder in OutReachAI and click "⚡ 1-Click Send Connection Requests" — that’s it!',
 ]
 
 const EXTENSION_VERSION = '2.0'

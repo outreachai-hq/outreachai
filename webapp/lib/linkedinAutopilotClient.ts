@@ -21,6 +21,14 @@ export interface AutopilotBatchState {
 export const ONE_CLICK_DEFAULT_DM_TEMPLATE =
   "Hi {{firstName}}, noticed what you're building at {{company}}. Would love to connect & share a quick idea — open to a 15-min chat? {{meetingLink}}"
 
+/**
+ * Note sent with a connection request from a lead list. Kept well under LinkedIn's
+ * 200-character limit for free accounts and with no link: the meeting link goes out
+ * in the follow-up once they accept or reply.
+ */
+export const ONE_CLICK_DEFAULT_CONNECT_TEMPLATE =
+  "Hi {{firstName}}, came across your work at {{company}} and would love to connect and swap notes."
+
 const SESSION_STORAGE_KEY = 'outreachai_active_autopilot_batch_v1'
 
 let bridgeReady = false
@@ -268,7 +276,7 @@ export async function startOneClickLinkedInAutopilot({
     if (syncWin && !syncWin.closed) syncWin.close()
     throw new Error(
       data.skippedAlreadyMessaged
-        ? `All ${data.skippedAlreadyMessaged} selected lead${data.skippedAlreadyMessaged === 1 ? ' was' : 's were'} already messaged on LinkedIn in the last 30 days.`
+        ? `All ${data.skippedAlreadyMessaged} selected lead${data.skippedAlreadyMessaged === 1 ? ' was' : 's were'} already ${actionType === 'connection_request' ? 'sent a connection request' : 'messaged'} on LinkedIn in the last 30 days.`
         : 'None of the selected leads have a valid LinkedIn profile URL.',
     )
   }

@@ -217,6 +217,13 @@ describe('Bulk LinkedIn Outreach & Reply-to-Meeting Loop', () => {
       actionType: 'chat_message',
     } as never)
     vi.mocked(prisma.linkedInAction.updateMany).mockResolvedValueOnce({ count: 1 } as never)
+    // The route looks the lead up to name the Inbox thread; an unmocked call returns
+    // undefined (not a promise) and the route's `.catch()` on it throws.
+    vi.mocked(prisma.lead.findUnique).mockResolvedValueOnce({
+      firstName: 'Priya',
+      lastName: 'Sharma',
+      linkedinUrl: 'https://www.linkedin.com/in/priya-sharma',
+    } as never)
     vi.mocked(prisma.lead.update).mockResolvedValueOnce({} as never)
 
     const req = new NextRequest('https://outreachai.in/api/linkedin-actions/act_1', {
