@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "OutreachAI for LinkedIn",
-  "version": "1.9",
-  "description": "1-click automated LinkedIn DMs, AI personalization, and reply sync",
+  "version": "2.0",
+  "description": "Auto-personalized LinkedIn DMs in 1 click, synced live with OutreachAI Inbox & Dashboard",
   "permissions": [
     "storage",
     "alarms",
@@ -35,6 +35,7 @@
     },
     {
       "matches": [
+        "https://outreachai.in/welcome-extension*",
         "https://outreachai.in/*",
         "https://www.outreachai.in/*",
         "http://localhost/*"

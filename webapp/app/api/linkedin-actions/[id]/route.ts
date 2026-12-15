@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getUserId } from '@/lib/getUserId'
 import { Activity } from '@/lib/activity'
+import { upsertLinkedInConversation } from '@/lib/conversationSync'
 
 const LINKEDIN_MAX_ATTEMPTS = 3
 
@@ -32,6 +33,32 @@ export async function PATCH(
   })
   if (settled.count === 0) {
     return NextResponse.json({ ok: true, actionId: id, status: action.status, duplicate: true })
+  }
+
+  if (status === 'done') {
+    const leadInfo = action.leadId
+      ? await prisma.lead
+          .findUnique({
+            where: { id: action.leadId },
+            select: { firstName: true, lastName: true, linkedinUrl: true },
+          })
+          .catch(() => null)
+      : null
+    const participantName = leadInfo
+      ? [leadInfo.firstName, leadInfo.lastName].filter(Boolean).join(' ').trim() || action.profileId
+      : action.profileId
+
+    if (action.profileId && action.message) {
+      await upsertLinkedInConversation(userId, {
+        profileId: action.profileId,
+        participantName,
+        participantUrl:
+          leadInfo?.linkedinUrl || `https://www.linkedin.com/in/${action.profileId}`,
+        lastMessage: action.message,
+        lastSenderIsMe: true,
+        unread: false,
+      }).catch(() => {})
+    }
   }
 
   if (status === 'done' && action.leadId) {

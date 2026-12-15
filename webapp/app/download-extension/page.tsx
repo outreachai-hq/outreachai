@@ -15,7 +15,7 @@ const SIMPLE_STEPS = [
   'Open LinkedIn Finder in OutReachAI and click "⚡ 1-Click Auto-Send DMs" — that’s it!',
 ]
 
-const EXTENSION_VERSION = '1.9'
+const EXTENSION_VERSION = '2.0'
 const EXTENSION_ZIP_URL = `/outreachai-extension-v${EXTENSION_VERSION}.zip`
 
 const extensionJsonLd = {
@@ -63,21 +63,31 @@ export default function DownloadExtensionPage() {
             className="w-12 h-12 sm:w-14 sm:h-14 flex-shrink-0"
           />
           <div className="flex-1 min-w-0">
-            <p className="font-bold text-gray-900 dark:text-white text-base">OutreachAI for LinkedIn</p>
+            <p className="font-bold text-gray-900 dark:text-white text-base">OutreachAI for LinkedIn (v{EXTENSION_VERSION})</p>
             <p className="text-xs text-gray-600 dark:text-gray-400 mt-0.5">
               Works on Chrome, Brave, Edge &amp; Arc · 100% Free
             </p>
           </div>
         </div>
-        <a
-          href={CHROME_STORE_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center justify-center gap-2 w-full sm:w-auto min-h-[44px] px-6 py-2.5 rounded-xl text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 transition-colors flex-shrink-0 shadow-sm"
-        >
-          <ExternalLink className="w-4 h-4" />
-          Add to Chrome (1-Click)
-        </a>
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-shrink-0">
+          <a
+            href={EXTENSION_ZIP_URL}
+            download
+            className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-xl text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 transition-colors shadow-sm"
+          >
+            <Download className="w-4 h-4" />
+            Download v{EXTENSION_VERSION} (.zip)
+          </a>
+          <a
+            href={CHROME_STORE_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 rounded-xl text-sm font-semibold text-blue-700 dark:text-blue-300 bg-white dark:bg-gray-900 border border-blue-200 dark:border-blue-800 hover:bg-blue-50 transition-colors"
+          >
+            <ExternalLink className="w-4 h-4" />
+            Chrome Store
+          </a>
+        </div>
       </div>
 
       {/* 3 Simple Steps — Zero Technical Jargon */}

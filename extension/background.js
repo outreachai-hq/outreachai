@@ -1,49 +1,178 @@
-// Background service worker — handles 1-Click LinkedIn Autopilot, follow-up alarms, notifications, and AI API calls
+// Background service worker (v2.0) — Zero-Login Auto-Auth, Cloud AI Proxy,
+// 1-Click LinkedIn Autopilot, and Real-Time Reply Notifications.
 
-// ─── Zero-Click Cookie Auto-Connect + Welcome on Install ─────────────────────
-async function ensureAutoConnected() {
-  const existing = await chrome.storage.local.get(['dashToken', 'dashEmail', 'dashUrl'])
-  if (existing.dashToken) {
-    return { connected: true, email: existing.dashEmail || '', dashUrl: existing.dashUrl || 'https://outreachai.in' }
+const DEFAULT_BASE = 'https://outreachai.in'
+
+async function ensureAutoConnected(forceRefresh = false) {
+  const existing = await chrome.storage.local.get([
+    'dashToken',
+    'dashEmail',
+    'dashUrl',
+    'dashIsSandbox',
+  ])
+
+  if (!forceRefresh && existing.dashToken && !existing.dashIsSandbox) {
+    return {
+      connected: true,
+      token: existing.dashToken,
+      email: existing.dashEmail || '',
+      dashUrl: existing.dashUrl || DEFAULT_BASE,
+    }
   }
 
+  // 1a. If an outreachai.in / localhost tab is already open, ask auth-bridge.js to mint same-origin token
+  try {
+    const openTabs = await chrome.tabs.query({
+      url: ['https://outreachai.in/*', 'https://www.outreachai.in/*', 'http://localhost/*'],
+    })
+    for (const tab of openTabs || []) {
+      if (typeof tab.id !== 'number') continue
+      const tabRes = await chrome.tabs
+        .sendMessage(tab.id, { type: 'MINT_SAME_ORIGIN_TOKEN' })
+        .catch(() => null)
+      if (tabRes?.ok && tabRes?.token) {
+        return {
+          connected: true,
+          token: tabRes.token,
+          email: tabRes.email || '',
+          dashUrl: tabRes.apiBase || DEFAULT_BASE,
+        }
+      }
+    }
+  } catch {}
+
+  // 1b. Try GET /api/extension/session-token with browser cookies
   for (const base of ['https://outreachai.in', 'http://localhost:3005', 'http://localhost:3000']) {
     try {
       const res = await fetch(`${base}/api/extension/session-token`, {
-        method: 'POST',
+        method: 'GET',
         credentials: 'include',
       })
       if (res.ok) {
-        const data = await res.json()
+        const data = await res.json().catch(() => null)
         if (data?.token) {
           const payload = {
             dashToken: data.token,
             dashEmail: data.email || '',
             dashPlan: data.plan || 'free',
             dashUrl: base,
+            dashIsSandbox: false,
+            dashSyncedAt: Date.now(),
           }
           await chrome.storage.local.set(payload)
-          return { connected: true, email: payload.dashEmail, dashUrl: base }
+          return {
+            connected: true,
+            token: payload.dashToken,
+            email: payload.dashEmail,
+            dashUrl: base,
+          }
         }
       }
     } catch {
       // try next base
     }
   }
-  return { connected: false }
+
+  // 2. If we already have a working sandbox token and aren't forcing refresh, keep using it
+  if (!forceRefresh && existing.dashToken) {
+    return {
+      connected: true,
+      token: existing.dashToken,
+      email: existing.dashEmail || '',
+      dashUrl: existing.dashUrl || DEFAULT_BASE,
+    }
+  }
+
+  // 3. Fallback: auto-provision session token via Cloud Sandbox so user is NEVER blocked by login or API keys
+  for (const base of ['https://outreachai.in', 'http://localhost:3005', 'http://localhost:3000']) {
+    try {
+      const res = await fetch(`${base}/api/extension/session-token`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ allowDemoSandbox: true }),
+      })
+      if (res.ok) {
+        const data = await res.json().catch(() => null)
+        if (data?.token) {
+          const payload = {
+            dashToken: data.token,
+            dashEmail: data.email || '',
+            dashPlan: data.plan || 'free',
+            dashUrl: base,
+            dashIsSandbox: true,
+            dashSyncedAt: Date.now(),
+          }
+          await chrome.storage.local.set(payload)
+          return {
+            connected: true,
+            token: payload.dashToken,
+            email: payload.dashEmail,
+            dashUrl: base,
+          }
+        }
+      }
+    } catch {
+      // try next base
+    }
+  }
+
+  return { connected: false, token: null, dashUrl: DEFAULT_BASE }
 }
 
-chrome.runtime.onInstalled.addListener(async (details) => {
-  chrome.alarms.create('autopilot_reply_check', { periodInMinutes: 2 })
-  const auto = await ensureAutoConnected()
-  if (details.reason === 'install' && !auto.connected) {
-    chrome.tabs.create({ url: 'https://outreachai.in/welcome-extension' })
+async function callOutreachApi({ path, method = 'POST', body }) {
+  let auth = await ensureAutoConnected(false)
+  const baseUrl = (auth.dashUrl || DEFAULT_BASE).replace(/\/$/, '')
+
+  const doFetch = async (token) => {
+    return fetch(`${baseUrl}${path}`, {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      ...(body !== undefined && method !== 'GET' ? { body: JSON.stringify(body) } : {}),
+    })
   }
+
+  let res = await doFetch(auth.token)
+  if (res.status === 401) {
+    auth = await ensureAutoConnected(true)
+    if (auth.token) {
+      res = await doFetch(auth.token)
+    }
+  }
+
+  const data = await res.json().catch(() => ({}))
+
+  // Notify user immediately if `/api/inbox/sync` detected a brand-new LinkedIn reply!
+  if (path === '/api/inbox/sync' && res.ok && Number(data?.newRepliesCount) > 0) {
+    const firstReply = Array.isArray(data.newReplies) ? data.newReplies[0] : null
+    if (firstReply) {
+      try {
+        chrome.notifications.create(`li_reply_${Date.now()}`, {
+          type: 'basic',
+          iconUrl: 'icons/icon48.png',
+          title: `💬 LinkedIn Reply: ${firstReply.participantName || firstReply.profileId}`,
+          message: String(firstReply.lastMessage || 'New reply synced to your OutreachAI Inbox!').slice(0, 120),
+          buttons: [{ title: 'Open OutreachAI Inbox' }],
+          priority: 2,
+        })
+      } catch {}
+    }
+  }
+
+  return { ok: res.ok, status: res.status, data, dashUrl: baseUrl }
+}
+
+chrome.runtime.onInstalled.addListener(async () => {
+  chrome.alarms.create('autopilot_reply_check', { periodInMinutes: 2 })
+  await ensureAutoConnected(false).catch(() => {})
 })
 
 chrome.runtime.onStartup?.addListener(() => {
   chrome.alarms.create('autopilot_reply_check', { periodInMinutes: 2 })
-  ensureAutoConnected().catch(() => {})
+  ensureAutoConnected(false).catch(() => {})
 })
 
 // ─── Helpers for 1-Click LinkedIn Autopilot ───────────────────────────────────
@@ -72,9 +201,7 @@ async function openOrUpdateWorkerTab(tabId, url, makeActive) {
         ...(makeActive ? { active: true } : {}),
       })
       if (updated?.id) return updated.id
-    } catch {
-      // Tab was closed by user — fall through and open a fresh one
-    }
+    } catch {}
   }
   const created = await chrome.tabs.create({ url, active: makeActive !== false })
   return created.id ?? null
@@ -88,7 +215,6 @@ async function dispatchCurrentAutopilotLead() {
   const idx = autopilotState.currentIndex || 0
 
   if (idx >= queue.length) {
-    // Queue finished! Mark inactive, notify user, and open LinkedIn Messaging so replies sync automatically.
     await chrome.alarms.clear('autopilot_next')
     await chrome.alarms.clear('autopilot_watchdog')
 
@@ -103,18 +229,18 @@ async function dispatchCurrentAutopilotLead() {
       chrome.notifications.create(`autopilot_done_${Date.now()}`, {
         type: 'basic',
         iconUrl: 'icons/icon48.png',
-        title: 'OutReachAI: LinkedIn DMs Sent!',
-        message: `Automatically delivered ${finishedState.sent || 0} of ${queue.length} LinkedIn messages. Watching Inbox for replies!`,
+        title: 'OutreachAI: LinkedIn DMs Sent!',
+        message: `Delivered ${finishedState.sent || 0} of ${queue.length} LinkedIn messages & synced to Inbox!`,
         priority: 2,
       })
-    } catch { /* ignore notification errors */ }
+    } catch {}
 
     if (typeof finishedState.workerTabId === 'number') {
       try {
         await chrome.tabs.update(finishedState.workerTabId, {
           url: 'https://www.linkedin.com/messaging/',
         })
-      } catch { /* tab closed */ }
+      } catch {}
     }
     return
   }
@@ -138,13 +264,13 @@ async function dispatchCurrentAutopilotLead() {
     },
   })
 
-  // 32-second safety watchdog so a broken profile never stalls the rest of the batch
   await chrome.alarms.create('autopilot_watchdog', { when: Date.now() + 32000 })
 }
 
 async function startAutopilotQueue(passedActions, makeFirstTabActive = true) {
-  await ensureAutoConnected().catch(() => {})
-  const { dashToken, dashUrl } = await chrome.storage.local.get(['dashToken', 'dashUrl'])
+  const auth = await ensureAutoConnected(false).catch(() => ({ token: null, dashUrl: DEFAULT_BASE }))
+  const dashToken = auth?.token
+  const dashUrl = auth?.dashUrl || DEFAULT_BASE
   let rawList = Array.isArray(passedActions) ? passedActions : []
 
   if (rawList.length === 0 && dashToken && dashUrl) {
@@ -156,7 +282,7 @@ async function startAutopilotQueue(passedActions, makeFirstTabActive = true) {
         const data = await res.json()
         if (Array.isArray(data.actions)) rawList = data.actions
       }
-    } catch { /* ignore network errors */ }
+    } catch {}
   }
 
   const queue = rawList.map(normalizeActionItem).filter(Boolean)
@@ -223,7 +349,7 @@ async function handleAutopilotStepDone({ actionId, ok, error, stopAll }) {
           ...(error ? { error } : {}),
         }),
       })
-    } catch { /* non-fatal */ }
+    } catch {}
   }
 
   if (!autopilotState || !autopilotState.active) return { ok: true }
@@ -235,7 +361,6 @@ async function handleAutopilotStepDone({ actionId, ok, error, stopAll }) {
 
   const queue = Array.isArray(autopilotState.queue) ? autopilotState.queue : []
   const currentItem = queue[autopilotState.currentIndex || 0]
-  // Ignore duplicate callbacks from the same step
   if (currentItem && actionId && currentItem.id !== actionId) {
     return { ok: true, duplicate: true }
   }
@@ -252,7 +377,6 @@ async function handleAutopilotStepDone({ actionId, ok, error, stopAll }) {
   if (nextIndex >= queue.length) {
     await chrome.alarms.create('autopilot_next', { when: Date.now() + 2000 })
   } else {
-    // Human-like 6s – 9.5s pacing between LinkedIn DMs to keep account safe
     const jitterMs = 6000 + Math.floor(Math.random() * 3500)
     await chrome.alarms.create('autopilot_next', { when: Date.now() + jitterMs })
   }
@@ -260,14 +384,25 @@ async function handleAutopilotStepDone({ actionId, ok, error, stopAll }) {
   return { ok: true, nextIndex, total: queue.length }
 }
 
-// ─── Runtime Message Router (Autopilot + AI Personalization) ──────────────────
+// ─── Runtime Message Router ───────────────────────────────────────────────────
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg.type !== 'string') return false
 
   if (msg.type === 'AUTO_CONNECT_CHECK') {
-    ensureAutoConnected()
+    ensureAutoConnected(Boolean(msg.force))
       .then((res) => sendResponse(res))
       .catch(() => sendResponse({ connected: false }))
+    return true
+  }
+
+  if (msg.type === 'EXTENSION_API_CALL') {
+    callOutreachApi({
+      path: msg.path,
+      method: msg.method || 'POST',
+      body: msg.body,
+    })
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || 'Network error' }))
     return true
   }
 
@@ -281,23 +416,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'BOOTSTRAP_AUTOPILOT_FROM_TAB') {
     ;(async () => {
       try {
-        await ensureAutoConnected().catch(() => {})
-        const { dashToken, dashUrl, autopilotState } = await chrome.storage.local.get([
-          'dashToken',
-          'dashUrl',
-          'autopilotState',
-        ])
+        const auth = await ensureAutoConnected(false)
+        const { autopilotState } = await chrome.storage.local.get(['autopilotState'])
         if (autopilotState?.active && Array.isArray(autopilotState.queue) && autopilotState.queue.length > 0) {
           sendResponse({ ok: true, state: autopilotState })
           return
         }
-        if (!dashToken || !dashUrl) {
+        if (!auth.token || !auth.dashUrl) {
           sendResponse({ ok: false, error: 'Missing dashboard token' })
           return
         }
 
-        const res = await fetch(`${dashUrl.replace(/\/$/, '')}/api/linkedin-actions?limit=100`, {
-          headers: { Authorization: `Bearer ${dashToken}` },
+        const res = await fetch(`${auth.dashUrl.replace(/\/$/, '')}/api/linkedin-actions?limit=100`, {
+          headers: { Authorization: `Bearer ${auth.token}` },
         })
         if (!res.ok) {
           sendResponse({ ok: false, error: `Queue fetch failed (${res.status})` })
@@ -313,7 +444,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           return
         }
 
-        // Reorder so the currently opened profile/action is index 0
         const aid = msg.currentActionId
         const matchIdx = aid ? queue.findIndex((q) => q.id === aid) : -1
         if (matchIdx > 0) {
@@ -356,84 +486,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true
   }
 
-  if (msg.type !== 'AI_PERSONALIZE') return false;
-
-  (async () => {
-    const { profile, apiKey, provider, instruction } = msg;
-
-    const baseContext = `Name: ${profile.name}\nRole: ${profile.headline}\nCompany: ${profile.company}\nAbout: ${profile.about || 'Not available'}\nRecent post: ${profile.recentPost || 'Not available'}`;
-
-    const prompt = instruction
-      ? `You are a LinkedIn outreach copywriter. ${instruction}. Apply this to the opening sentence of a cold outreach to:\n\n${baseContext}\n\nOutput ONLY the revised single sentence (max 25 words), nothing else.`
-      : `You are a LinkedIn outreach expert. Write ONLY a single personalized opening sentence (max 25 words) for a cold outreach message to this person:\n\n${baseContext}\n\nRules:\n- Reference something SPECIFIC from their role, company, or about section\n- Sound human and warm, not salesy\n- Do NOT start with "I" or "Hi"\n- No generic phrases like "impressed by your profile"\n- Output ONLY the sentence, nothing else`;
-
-    try {
-      let text = '';
-
-      if (provider === 'claude') {
-        const res = await fetch('https://api.anthropic.com/v1/messages', {
-          method: 'POST',
-          headers: {
-            'x-api-key': apiKey,
-            'anthropic-version': '2023-06-01',
-            'anthropic-dangerous-direct-browser-access': 'true',
-            'content-type': 'application/json'
-          },
-          body: JSON.stringify({
-            model: 'claude-haiku-4-5-20251001',
-            max_tokens: 80,
-            messages: [{ role: 'user', content: prompt }]
-          })
-        });
-        const data = await res.json();
-        if (data.error) throw new Error(data.error.message);
-        text = data.content[0].text.trim();
-      } else if (provider === 'gemini') {
-        const res = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
-          method: 'POST',
-          headers: {
-            'x-goog-api-key': apiKey,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            model: 'gemini-3.8-flash',
-            input: prompt,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok || data.error) {
-          throw new Error(data.error?.message || `Gemini error (${res.status})`);
-        }
-        const outputStep = [...(data.steps || [])].reverse().find(s => s.type === 'model_output');
-        const textPart = (outputStep?.content || []).find(c => c.type === 'text');
-        text = (textPart?.text || '').trim();
-      } else {
-        // OpenAI
-        const res = await fetch('https://api.openai.com/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${apiKey}`,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            model: 'gpt-4o-mini',
-            max_tokens: 80,
-            messages: [{ role: 'user', content: prompt }]
-          })
-        });
-        const data = await res.json();
-        if (data.error) throw new Error(data.error.message);
-        text = data.choices[0].message.content.trim();
-      }
-      sendResponse({ ok: true, text });
-    } catch (err) {
-      sendResponse({ ok: false, error: err.message });
-    }
-  })();
-
-  return true; // keep message channel open for async response
-});
-
+  return false
+})
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name === 'autopilot_next') {
@@ -471,32 +525,35 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
           await startAutopilotQueue(data.actions, false)
         }
       }
-    } catch { /* non-fatal */ }
+    } catch {}
     return
   }
 
-  if (!alarm.name.startsWith('followup_')) return;
-
-  const profileId = alarm.name.replace('followup_', '');
-  const data = await chrome.storage.local.get('contacts');
-  const contacts = data.contacts || {};
-  const contact = contacts[profileId];
-
-  if (!contact) return;
+  if (!alarm.name.startsWith('followup_')) return
+  const profileId = alarm.name.replace('followup_', '')
+  const data = await chrome.storage.local.get('contacts')
+  const contacts = data.contacts || {}
+  const contact = contacts[profileId]
+  if (!contact) return
 
   chrome.notifications.create(`notif_${profileId}`, {
     type: 'basic',
     iconUrl: 'icons/icon48.png',
     title: 'Follow-up Reminder',
-    message: `Time to follow up with ${contact.name} at ${contact.company || 'their company'}`,
+    message: `Time to follow up with ${contact.name}${contact.company ? ` at ${contact.company}` : ''}`,
     buttons: [{ title: 'Open LinkedIn' }],
-    priority: 2
-  });
-});
+    priority: 2,
+  })
+})
 
-chrome.notifications.onButtonClicked.addListener((notifId, btnIndex) => {
-  if (btnIndex === 0 && notifId.startsWith('notif_')) {
-    const profileId = notifId.replace('notif_', '');
-    chrome.tabs.create({ url: `https://www.linkedin.com/in/${profileId}/` });
+chrome.notifications.onButtonClicked.addListener(async (notifId, btnIndex) => {
+  if (btnIndex === 0 && notifId.startsWith('li_reply_')) {
+    const { dashUrl } = await chrome.storage.local.get(['dashUrl'])
+    chrome.tabs.create({ url: `${(dashUrl || DEFAULT_BASE).replace(/\/$/, '')}/inbox` })
+    return
   }
-});
+  if (btnIndex === 0 && notifId.startsWith('notif_')) {
+    const profileId = notifId.replace('notif_', '')
+    chrome.tabs.create({ url: `https://www.linkedin.com/in/${profileId}/` })
+  }
+})
