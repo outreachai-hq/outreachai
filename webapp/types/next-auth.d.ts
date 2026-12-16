@@ -6,6 +6,8 @@ declare module 'next-auth' {
       id: string
       plan?: string
       isAdmin?: boolean
+      isSuperAdmin?: boolean
+      loginAt?: number
     } & DefaultSession['user']
   }
 
@@ -18,5 +20,6 @@ declare module 'next-auth/jwt' {
   interface JWT {
     id?: string
     plan?: string
+    loginAt?: number
   }
 }

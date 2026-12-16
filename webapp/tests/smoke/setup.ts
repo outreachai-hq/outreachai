@@ -3,6 +3,10 @@ import { vi } from 'vitest'
 // Mock Prisma globally so smoke tests don't need a real DB
 vi.mock('@/lib/prisma', () => ({
   prisma: {
+    accessControl: {
+      findUnique: vi.fn().mockResolvedValue(null),
+      upsert: vi.fn(),
+    },
     user: {
       findMany: vi.fn(),
       findFirst: vi.fn(),

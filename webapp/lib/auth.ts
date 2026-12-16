@@ -6,6 +6,12 @@ import { prisma } from '@/lib/prisma'
 import bcrypt from 'bcryptjs'
 import { sendWelcomeEmail } from '@/lib/email/welcomeEmail'
 import { isAdminEmail } from '@/lib/adminEmails'
+import {
+  getAccessGate,
+  isLoginAllowed,
+  isSessionAllowed,
+  isSuperAdminEmail,
+} from '@/lib/accessControl'
 import { cleanEnvSecret } from '@/lib/cleanEnvSecret'
 import {
   PUBLIC_JUDGE_EMAIL,
@@ -98,6 +104,32 @@ const {
   callbacks: {
     // Create DB user on first OAuth sign-in (any provider)
     async signIn({ user, account }) {
+      // Owner kill-switch: under lockdown, only owner-granted users may sign in.
+      // The owner (super admin) is always allowed, so they can never lock themselves out.
+      try {
+        const email = user?.email?.trim().toLowerCase() || null
+        if (!isSuperAdminEmail(email)) {
+          const gate = await getAccessGate()
+          if (gate.lockdown) {
+            const dbUser = email
+              ? await prisma.user.findUnique({
+                  where: { email },
+                  select: { accessGrantedAt: true },
+                })
+              : null
+            const verdict = isLoginAllowed({
+              email,
+              accessGrantedAt: dbUser?.accessGrantedAt ?? null,
+              gate,
+            })
+            if (!verdict.allowed) return false // denied — owner must grant access first
+          }
+        }
+      } catch (err) {
+        // Fail open: never block all logins because of a gate read error.
+        console.error('[auth] access gate signIn check failed — allowing:', err)
+      }
+
       const oauthNames = ['google', 'github']
       if (account?.provider && oauthNames.includes(account.provider)) {
         if (!user.email) return false
@@ -128,6 +160,9 @@ const {
         token.id = user.id
         token.name = user.name
         token.plan = (user as { plan?: string }).plan
+        // Stamp when this session was established so an owner "revoke all" (which
+        // bumps the global gateEpoch) can invalidate every pre-existing session.
+        token.loginAt = Date.now()
       }
 
       // OAuth login — look up DB on initial sign-in
@@ -157,6 +192,8 @@ const {
         session.user.name = token.name as string | null | undefined
         session.user.plan = token.plan as string | undefined
         session.user.isAdmin = isAdminEmail(session.user.email)
+        session.user.isSuperAdmin = isSuperAdminEmail(session.user.email)
+        session.user.loginAt = typeof token.loginAt === 'number' ? token.loginAt : undefined
       }
       return session
     },
@@ -168,7 +205,24 @@ export { handlers, signIn, signOut }
 export async function auth() {
   try {
     const session = await nextAuth()
-    if (session?.user?.id) return session
+    if (session?.user?.id) {
+      // Owner kill-switch: a session established before the last "revoke all" is
+      // treated as logged out, so protected layouts redirect it to /login. The
+      // owner (super admin) is exempt and so is the public demo sandbox below.
+      try {
+        const gate = await getAccessGate()
+        const allowed = isSessionAllowed({
+          email: session.user.email,
+          loginAt: session.user.loginAt,
+          gate,
+        })
+        if (!allowed) return null
+      } catch (err) {
+        // Fail open: a gate read error must never log everyone out.
+        console.error('[auth] access gate session check failed — allowing:', err)
+      }
+      return session
+    }
   } catch (err) {
     if (
       err &&

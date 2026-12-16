@@ -21,6 +21,10 @@ model User {
   creditBalanceCents      Int       @default(0)
   lowBalanceWarnedAt DateTime?
   bookedEnabled      Boolean   @default(false) // rollout allowlist
+  // Owner kill-switch: under global lockdown, a user may sign in only if this is
+  // set at or after AccessControl.gateEpoch (i.e. the owner granted them since the
+  // last "revoke all"). Null/older = must request access from the owner.
+  accessGrantedAt    DateTime?
   extensionConnected   Boolean   @default(false)
   extensionConnectedAt DateTime?
   passwordResetToken   String?
@@ -1917,4 +1921,15 @@ model wa_media_asset {
 
   @@index([orgId, createdAt])
   @@map("wa_media_assets")
+}
+
+// ── Owner Kill-Switch (super-admin access control) ──────────────────────────
+// Single global row (id = "global"). The owner can log every user out at once
+// and require their explicit approval before anyone signs back in.
+model AccessControl {
+  id             String    @id @default("global")
+  lockdown       Boolean   @default(false) // when true, only owner-granted users may sign in
+  gateEpoch      DateTime?                 // sessions created before this are invalid ("revoke all")
+  updatedByEmail String?
+  updatedAt      DateTime  @updatedAt
 }
