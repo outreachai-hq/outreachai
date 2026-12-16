@@ -22,7 +22,14 @@ function LoginForm() {
     setError(null)
     setLoading(true)
     const result = await signIn('credentials', { email, password, redirect: false })
-    if (!result?.ok) {
+    // AccessDenied = the owner has restricted access (kill-switch lockdown), which is
+    // distinct from wrong credentials and must never fall through to the dashboard.
+    if (result?.error === 'AccessDenied') {
+      setError('Access to this app is currently restricted by the owner. Please ask the owner to grant you access.')
+      setLoading(false)
+      return
+    }
+    if (!result?.ok || result.error) {
       setError('Invalid email or password')
       setLoading(false)
       return
