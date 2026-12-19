@@ -25,6 +25,7 @@ jobs:
           - send-scheduled-drafts
           - process-ses-events
           - whatsapp-tick
+          - bulk-email
     steps:
       - name: Trigger ${{ matrix.route }}
         # `secrets` is not available in a job-level `if`, so the check lives here.

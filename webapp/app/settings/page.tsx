@@ -3,7 +3,7 @@
 import { useState, useEffect, useLayoutEffect } from 'react'
 import Link from 'next/link'
 import { useSession, signOut } from 'next-auth/react'
-import { Copy, Check, User, Puzzle, Plus, Trash2, Mail, Bot, Eye, EyeOff, Webhook, Loader2, Terminal, Lock, Search, CheckCircle2, CalendarDays, Globe, ArrowRight, Circle, Phone, TrendingUp } from 'lucide-react'
+import { Copy, Check, User, Puzzle, Plus, Trash2, Mail, Bot, Eye, EyeOff, Webhook, Loader2, Terminal, Lock, Search, CheckCircle2, CalendarDays, Globe, ArrowRight, Circle, Phone, TrendingUp, GitBranch, ListChecks } from 'lucide-react'
 import { cn } from '@/lib/cn'
 import { WEBHOOK_EVENTS, type WebhookEvent } from '@/lib/webhooks'
 import { SnippetsSection } from '@/components/SnippetsSection'
@@ -872,6 +872,13 @@ export default function SettingsPage() {
         { id: 'ai-providers', label: 'AI Providers' },
         { id: 'enrichment-keys', label: 'Enrichment Keys' },
         { id: 'auto-draft', label: 'Auto-draft' },
+      ],
+    },
+    {
+      label: 'Automation',
+      items: [
+        { id: 'sequences', label: 'Sequences' },
+        { id: 'outreach-queue', label: 'Outreach Queue' },
       ],
     },
     {
@@ -2446,6 +2453,53 @@ export default function SettingsPage() {
         </div>
 
         {/* Meeting link */}
+        {([
+          {
+            id: 'sequences',
+            title: 'Sequences',
+            icon: GitBranch,
+            href: '/sequences',
+            cta: 'Open Sequences',
+            summary: 'Automatic follow-ups: a series of messages that go out one after another, a few days apart, until the person replies.',
+            steps: ['Create a sequence and add your steps (email, LinkedIn, WhatsApp).', 'Set how many days to wait between steps.', 'Add leads — replies stop the sequence for that person automatically.'],
+          },
+          {
+            id: 'outreach-queue',
+            title: 'Outreach Queue',
+            icon: ListChecks,
+            href: '/outreach-queue',
+            cta: 'Open Outreach Queue',
+            summary: 'Messages written by AI wait here for your OK before they are sent, so nothing goes out without you seeing it.',
+            steps: ['Open the queue to see drafts waiting for review.', 'Edit any draft if you like.', 'Click Approve & send, or Reject to drop it.'],
+          },
+        ] as const).map((s) => (
+          <div key={s.id} id={s.id} hidden={!isSectionVisible(s.id)} className={cn('bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6', !isSectionVisible(s.id) && 'hidden')}>
+            <div className="flex items-center gap-3 mb-4">
+              <div className="flex items-center justify-center w-9 h-9 bg-blue-50 dark:bg-blue-950 rounded-lg">
+                <s.icon className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+              </div>
+              <div>
+                <h2 className="text-base font-semibold text-gray-900 dark:text-white">{s.title}</h2>
+                <p className="text-xs text-gray-500 dark:text-gray-400">{s.summary}</p>
+              </div>
+            </div>
+            <ol className="space-y-2 mb-5">
+              {s.steps.map((step, i) => (
+                <li key={step} className="flex items-start gap-2.5 text-sm text-gray-700 dark:text-gray-300">
+                  <span className="flex-shrink-0 w-5 h-5 rounded-full bg-gray-100 dark:bg-gray-800 text-xs font-semibold flex items-center justify-center text-gray-600 dark:text-gray-300">{i + 1}</span>
+                  {step}
+                </li>
+              ))}
+            </ol>
+            <Link
+              href={s.href}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors"
+            >
+              {s.cta} <ArrowRight className="w-4 h-4" />
+            </Link>
+          </div>
+        ))}
+
         <div id="meeting" hidden={!isSectionVisible('meeting')} className={cn('bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-6', !isSectionVisible('meeting') && 'hidden')}>
           <div className="flex items-center gap-3 mb-5">
             <div className="flex items-center justify-center w-9 h-9 bg-indigo-50 dark:bg-indigo-950 rounded-lg">

@@ -11,7 +11,7 @@ import {
   Megaphone, CheckSquare, Inbox, Calendar, CalendarDays,
   BarChart2, Shield, Flame, Activity,
   Settings, LogOut, Download, UserSearch, Bug, Newspaper, ShieldCheck,
-  TrendingUp, Zap, Building2, GitBranch, Phone, ListChecks,
+  TrendingUp, Zap, Building2, Phone,
   FileText, Mail, MessageCircle, CalendarClock, Sparkles,
 } from 'lucide-react'
 
@@ -46,13 +46,11 @@ const NAV_FIND: NavItemDef[] = [
 
 const NAV_ENGAGE: NavItemDef[] = [
   { href: '/campaigns', label: 'Campaigns', icon: Megaphone },
-  { href: '/sequences', label: 'Sequences', icon: GitBranch },
-  { href: '/outreach-queue', label: 'Outreach Queue', icon: ListChecks },
+  { href: '/email', label: 'Bulk Mail & Messages', icon: Mail, badge: { kind: 'live' } },
   { href: '/inbox', label: 'Inbox', icon: Inbox },
   { href: '/whatsapp', label: 'WhatsApp Hub', icon: MessageCircle, badge: { kind: 'live' } },
   { href: '/calls', label: 'Calls & Dialer', icon: Phone, badge: { kind: 'live' }, disabled: false },
   { href: '/templates', label: 'Templates', icon: FileText },
-  { href: '/email', label: 'Email Outreach', icon: Mail },
   { href: '/tasks', label: 'Tasks', icon: CheckSquare },
   { href: '/workflows', label: 'Workflows', icon: Zap },
   { href: '/bookings', label: 'Bookings', icon: Calendar },

@@ -4,6 +4,7 @@ import { getUserId } from '@/lib/getUserId'
 import { isWithinSendWindow, parseSendWindow } from '@/lib/timezone'
 import { applyVars } from '@/lib/sequenceRunner'
 import { sendViaAccount } from '@/lib/email/transport'
+import { buildTrackedHtml } from '@/lib/email/trackingHtml'
 
 const RATE_LIMIT = 10
 const WINDOW_MS  = 60_000
@@ -14,21 +15,6 @@ async function checkRateLimit(userId: string): Promise<boolean> {
   return count < RATE_LIMIT
 }
 
-
-function buildHtml(text: string, trackingId: string, appUrl: string): string {
-  const escaped = text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-  // Wrap bare URLs with click-tracking
-  const linked = escaped.replace(
-    /(https?:\/\/[^\s<>"]+)/g,
-    (url) => `<a href="${appUrl}/api/email/track/click?id=${trackingId}&url=${encodeURIComponent(url)}">${url}</a>`
-  )
-  const withBr = linked.replace(/\n/g, '<br>\n')
-  const pixel  = `<img src="${appUrl}/api/email/track/open?id=${trackingId}" width="1" height="1" style="display:none" alt="" />`
-  return `<!DOCTYPE html><html><body style="font-family:sans-serif;font-size:14px;line-height:1.6">${withBr}${pixel}</body></html>`
-}
 
 export async function POST(req: NextRequest) {
   const userId = await getUserId(req)
@@ -73,7 +59,7 @@ export async function POST(req: NextRequest) {
   })
 
   const appUrl  = process.env.NEXT_PUBLIC_APP_URL ?? ''
-  const htmlBody = appUrl ? buildHtml(finalBody, msg.trackingId, appUrl) : undefined
+  const htmlBody = appUrl ? buildTrackedHtml(finalBody, msg.trackingId, appUrl) : undefined
 
   try {
     // One transport for every provider (SMTP, SES, SendGrid, 1-Click relay).

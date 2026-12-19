@@ -42,7 +42,7 @@ const COMMANDS: CommandItem[] = [
   { id: 'nav-whatsapp', label: 'WhatsApp Hub', category: 'Navigate', href: '/whatsapp', keywords: 'whatsapp chat baileys messages qr', icon: MessageCircle },
   { id: 'nav-calls', label: 'Calls & Dialer', category: 'Navigate', href: '/calls', keywords: 'calls dialer voip phone log outbound', icon: Phone },
   { id: 'nav-templates', label: 'Message Templates', category: 'Navigate', href: '/templates', keywords: 'email linkedin templates snippets', icon: FileText },
-  { id: 'nav-email', label: 'Email Outreach', category: 'Navigate', href: '/email', keywords: 'smtp cold email send', icon: Mail },
+  { id: 'nav-email', label: 'Bulk Mail & Messages', category: 'Navigate', href: '/email', keywords: 'smtp cold email send bulk whatsapp import csv excel', icon: Mail },
   { id: 'nav-tasks', label: 'Tasks', category: 'Navigate', href: '/tasks', keywords: 'todo followups', icon: CheckSquare },
   { id: 'nav-workflows', label: 'Workflows', category: 'Navigate', href: '/workflows', keywords: 'automation triggers rules', icon: Zap },
   { id: 'nav-bookings', label: 'Bookings', category: 'Navigate', href: '/bookings', keywords: 'meetings calendar slots', icon: Calendar },
