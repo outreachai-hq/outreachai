@@ -9,14 +9,14 @@ const base = [
   'focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent',
 ].join(' ')
 
-export function Input({ className, ...props }: React.InputHTMLAttributes<HTMLInputElement>) {
+export function Input({ className, ...props }: React.ComponentProps<'input'>) {
   return <input {...props} className={cn(base, className)} />
 }
 
-export function Textarea({ className, ...props }: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
+export function Textarea({ className, ...props }: React.ComponentProps<'textarea'>) {
   return <textarea {...props} className={cn(base, 'resize-none', className)} />
 }
 
-export function Select({ className, ...props }: React.SelectHTMLAttributes<HTMLSelectElement>) {
+export function Select({ className, ...props }: React.ComponentProps<'select'>) {
   return <select {...props} className={cn(base, className)} />
 }

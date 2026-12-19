@@ -63,6 +63,7 @@ model User {
   emailAccounts       EmailAccount[]
   webhookEndpoints    WebhookEndpoint[]
   emailMessages       EmailMessage[]
+  bulkEmailJobs       BulkEmailJob[]
   conversations       Conversation[]
   companies           Company[]
   leadActivities      LeadActivity[]
@@ -1932,4 +1933,49 @@ model AccessControl {
   gateEpoch      DateTime?                 // sessions created before this are invalid ("revoke all")
   updatedByEmail String?
   updatedAt      DateTime  @updatedAt
+}
+
+// ── Bulk Mail & Messages: imported-file email blasts ─────────────────────────
+// One job per upload. Recipients are claimed one at a time (pending → sending)
+// so the browser loop and the cron can drain the same job without double-sends.
+model BulkEmailJob {
+  id             String    @id @default(cuid())
+  userId         String
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  emailAccountId String
+  name           String
+  subject        String
+  body           String    @db.Text
+  status         String    @default("sending") // sending | paused | completed
+  gapSeconds     Int       @default(5)
+  lastSentAt     DateTime?
+  lastError      String?
+  totalCount     Int       @default(0)
+  sentCount      Int       @default(0)
+  failedCount    Int       @default(0)
+  skippedCount   Int       @default(0)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  recipients     BulkEmailRecipient[]
+
+  @@index([userId, createdAt])
+  @@index([status])
+}
+
+model BulkEmailRecipient {
+  id             String       @id @default(cuid())
+  jobId          String
+  job            BulkEmailJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  email          String
+  firstName      String?
+  lastName       String?
+  company        String?
+  status         String       @default("pending") // pending | sending | sent | failed | skipped
+  error          String?
+  emailMessageId String?
+  sentAt         DateTime?
+  updatedAt      DateTime     @updatedAt
+
+  @@index([jobId, status])
 }
