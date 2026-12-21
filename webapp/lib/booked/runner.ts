@@ -78,11 +78,36 @@ export function isBookedEnabled(): boolean {
   return process.env.BOOKED_ENABLED !== 'false'
 }
 
-export async function claimDueRuns(limit = 25, agentId?: string): Promise<string[]> {
+/**
+ * Locks and returns runs whose next action is due. `manual` (Run Now for one agent) also
+ * claims runs of a paused agent: the click is the user's own go-ahead for this one pass.
+ */
+export async function claimDueRuns(
+  limit = 25,
+  agentId?: string,
+  opts: { manual?: boolean } = {},
+): Promise<string[]> {
   if (!isBookedEnabled()) return []
 
   const safeLimit = Math.min(100, Math.max(1, Math.floor(limit)))
-  const rows = agentId
+  const rows = agentId && opts.manual
+    ? await prisma.$queryRaw<Array<{ id: string }>>`
+        UPDATE "AgentRun"
+        SET "lockedUntil" = now() + interval '3 minutes'
+        WHERE id IN (
+          SELECT r.id
+          FROM "AgentRun" r
+          WHERE r."agentId" = ${agentId}
+            AND r.status = 'active'
+            AND r."nextActionAt" <= now()
+            AND (r."lockedUntil" IS NULL OR r."lockedUntil" < now())
+          ORDER BY r."nextActionAt" ASC
+          LIMIT ${safeLimit}
+          FOR UPDATE SKIP LOCKED
+        )
+        RETURNING id;
+      `
+    : agentId
     ? await prisma.$queryRaw<Array<{ id: string }>>`
         UPDATE "AgentRun"
         SET "lockedUntil" = now() + interval '3 minutes'
@@ -169,14 +194,18 @@ export async function pauseAgent(
   }
 }
 
-async function checkAgentGates(agent: {
-  id: string
-  userId: string
-  status: string
-  monthlyBudgetCents: number | null
-  user: { creditBalanceCents: number; bookedEnabled: boolean }
-}): Promise<boolean> {
-  if (agent.status !== 'running') return false
+async function checkAgentGates(
+  agent: {
+    id: string
+    userId: string
+    status: string
+    monthlyBudgetCents: number | null
+    user: { creditBalanceCents: number; bookedEnabled: boolean }
+  },
+  opts: { manual?: boolean } = {},
+): Promise<boolean> {
+  // A manual Run Now works on a paused agent too; budget and bounce gates still apply.
+  if (agent.status !== 'running' && !opts.manual) return false
 
   if (process.env.BOOKED_ALLOWLIST_ONLY === 'true' && !agent.user.bookedEnabled) {
     return false
@@ -436,14 +465,18 @@ async function executeEffect(
 // Free enrichment takes ~3.5 s per lead (website + search lookups); run a few in parallel.
 const ENRICH_CONCURRENCY = 5
 
-export async function topUpAgentLeads(agentId: string, deadlineMs: number) {
+export async function topUpAgentLeads(
+  agentId: string,
+  deadlineMs: number,
+  opts: { manual?: boolean } = {},
+) {
   if (!isBookedEnabled() || Date.now() >= deadlineMs) return { researched: 0, skipped: 0 }
 
   const agent = await prisma.bookedAgent.findUnique({
     where: { id: agentId },
     include: { user: { select: { creditBalanceCents: true, bookedEnabled: true } } },
   })
-  if (!agent || !(await checkAgentGates(agent))) return { researched: 0, skipped: 0 }
+  if (!agent || !(await checkAgentGates(agent, opts))) return { researched: 0, skipped: 0 }
 
   if (agent.user.creditBalanceCents < PRICE_CENTS.lead_researched) {
     await pauseAgent(agent.id, agent.userId, 'out_of_credits', 'Insufficient credits to research leads')
@@ -1280,7 +1313,11 @@ export async function executeAgentRun(runId: string) {
   }
 }
 
-export async function tickAgent(agentId: string, deadlineMs = Date.now() + 45_000) {
+export async function tickAgent(
+  agentId: string,
+  deadlineMs = Date.now() + 45_000,
+  opts: { manual?: boolean } = {},
+) {
   if (!isBookedEnabled()) {
     return { killed: true, researched: 0, runsProcessed: 0 }
   }
@@ -1290,8 +1327,8 @@ export async function tickAgent(agentId: string, deadlineMs = Date.now() + 45_00
     data: { lastTickAt: new Date() },
   })
 
-  const { researched } = await topUpAgentLeads(agentId, deadlineMs - 10_000)
-  const claimedIds = await claimDueRuns(25, agentId)
+  const { researched } = await topUpAgentLeads(agentId, deadlineMs - 10_000, opts)
+  const claimedIds = await claimDueRuns(25, agentId, opts)
 
   let runsProcessed = 0
   for (const runId of claimedIds) {

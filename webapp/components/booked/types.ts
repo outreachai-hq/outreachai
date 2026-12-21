@@ -100,6 +100,12 @@ export interface AgentRunSummary {
   contactEscrowed?: boolean
   unlockReason?: string | null
   unlockPriceCents?: number
+  /** Whether this lead was reached on each channel. */
+  channels?: {
+    email: boolean
+    whatsapp: 'sent' | 'queued' | 'failed' | null
+    linkedin: 'sent' | 'queued' | 'failed' | null
+  }
   lead: {
     id: string
     firstName: string
@@ -138,4 +144,30 @@ export interface HealthReport {
   warmupReady: boolean
   warnings: string[]
   readyForLaunch: boolean
+}
+
+/** What one Run Now did after finding leads (sum of all `auto_outreach` passes). */
+export interface AutoOutreachSummary {
+  unlocked: number
+  unlockedCents: number
+  lockedNoCredits: number
+  emailsSent: number
+  emailsLeft: number
+  emailErrors: string[]
+  emailNeedsSetup: boolean
+  whatsappQueued: number
+  whatsappNotConnected: number
+  whatsappError: string | null
+  linkedinQueued: number
+  linkedinItems: Array<{
+    actionId: string
+    leadId: string
+    name: string
+    company: string | null
+    profileId: string
+    linkedinUrl: string
+    message: string
+    actionType: 'chat_message' | 'connection_request'
+  }>
+  more: boolean
 }

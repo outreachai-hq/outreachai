@@ -127,6 +127,7 @@ function buildDirectLinkedInBootUrl(
 export async function triggerExtensionAutopilot(
   queuedItems: QueuedAutopilotItem[],
   preOpenedWin?: Window | null,
+  opts: { openTab?: boolean } = {},
 ): Promise<{
   extensionStarted: boolean
   tabLaunchedDirectly: boolean
@@ -137,14 +138,22 @@ export async function triggerExtensionAutopilot(
     return { extensionStarted: false, tabLaunchedDirectly: false, error: 'No queued items to send.' }
   }
 
+  // openTab: false hands the batch to the extension only (no tab, no clipboard): used
+  // when there is no user click to open a tab from, and the extension's own 2-minute
+  // queue check picks the batch up if it isn't listening on this page.
+  const openTab = opts.openTab !== false
+
   // Open blank tab synchronously BEFORE awaiting fetch if caller didn't already open one and bridge isn't confirmed
-  const fallbackWin = preOpenedWin !== undefined ? preOpenedWin : bridgeReady ? null : openPendingLinkedInTabSync()
+  const fallbackWin =
+    preOpenedWin !== undefined ? preOpenedWin : bridgeReady || !openTab ? null : openPendingLinkedInTabSync()
 
   // Also copy first lead's personalized message to clipboard as instant backup
-  try {
-    await navigator.clipboard?.writeText(queuedItems[0].message)
-  } catch {
-    // ignore clipboard errors
+  if (openTab) {
+    try {
+      await navigator.clipboard?.writeText(queuedItems[0].message)
+    } catch {
+      // ignore clipboard errors
+    }
   }
 
   let tokenPayload: { token?: string; email?: string; plan?: string } = {}
@@ -202,6 +211,10 @@ export async function triggerExtensionAutopilot(
       }
     }
     return { extensionStarted: true, tabLaunchedDirectly: false, error: null }
+  }
+
+  if (!openTab) {
+    return { extensionStarted: false, tabLaunchedDirectly: false, error: bridgeAck.error ?? null }
   }
 
   // Direct LinkedIn launch with `#oa_boot` — works even without refreshing outreachai.in!
