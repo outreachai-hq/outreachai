@@ -11,13 +11,10 @@ interface Tab {
   label: string
   href: string
   disabled?: boolean
-  showBadge?: boolean
 }
 
-const TABS: Tab[] = [
-  { label: 'AI Agent', href: '/agent' },
-  { label: 'Hot Leads', href: '/hot-leads', showBadge: true },
-]
+// Hot Leads lives in the sidebar (Find & Manage); the top bar stays minimal.
+const TABS: Tab[] = [{ label: 'AI Agent', href: '/agent' }]
 
 interface WorkspaceEntry {
   id: string
@@ -269,19 +266,6 @@ function WorkspaceSwitcher() {
 }
 
 export default function TopBar({ activePath, onMenuClick, onSearchClick }: TopBarProps) {
-  const [hotLeadsCount, setHotLeadsCount] = useState<number>(0)
-
-  useEffect(() => {
-    fetch('/api/dashboard/stats')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data?.hotLeadsCount != null) {
-          setHotLeadsCount(data.hotLeadsCount)
-        }
-      })
-      .catch(() => {})
-  }, [])
-
   return (
     <header className="h-11 w-full max-w-full flex items-center gap-1 sm:gap-1.5 border-b border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 px-2 sm:px-4 flex-shrink-0 sticky top-0 z-20">
       <button
@@ -295,7 +279,6 @@ export default function TopBar({ activePath, onMenuClick, onSearchClick }: TopBa
       <nav className="flex items-center gap-0.5 sm:gap-1 flex-1 min-w-0 overflow-x-auto no-scrollbar">
         {TABS.map((tab) => {
           const isActive = activePath === tab.href || activePath.startsWith(tab.href + '/')
-          const count = tab.showBadge ? hotLeadsCount : 0
 
           if (tab.disabled) {
             return (
@@ -319,11 +302,6 @@ export default function TopBar({ activePath, onMenuClick, onSearchClick }: TopBa
               }`}
             >
               {tab.label}
-              {tab.showBadge && count > 0 && (
-                <span className="ml-0.5 min-w-[18px] h-[18px] inline-flex items-center justify-center rounded-full bg-blue-600 dark:bg-blue-500 text-white text-[10px] font-bold px-1">
-                  {count > 99 ? '99+' : count}
-                </span>
-              )}
             </Link>
           )
         })}

@@ -2,12 +2,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getUserId } from '@/lib/getUserId'
 import { prisma } from '@/lib/prisma'
 import { checkRateLimit } from '@/lib/rateLimit'
-import {
-  chargeOutcome,
-  isStripeConfigured,
-  syncPendingMeterEvents,
-} from '@/lib/billing'
+import { isStripeConfigured, syncPendingMeterEvents } from '@/lib/billing'
 import { getRunUnlockReason } from '@/lib/booked/contactEscrow'
+import { unlockRunContact } from '@/lib/booked/outreach'
 
 export async function POST(
   req: NextRequest,
@@ -59,7 +56,10 @@ export async function POST(
     })
   }
 
-  const charged = await chargeOutcome(userId, run.id, 'contact_unlocked')
+  const charged = await unlockRunContact({
+    userId,
+    run: { id: run.id, agentId: run.agent.id, lead: run.lead },
+  })
   if (!charged.ok) {
     return NextResponse.json(
       {
@@ -70,42 +70,7 @@ export async function POST(
       { status: 402 },
     )
   }
-
-  const chargedCents = ('chargedCents' in charged ? charged.chargedCents : 0) ?? 0
-  if (chargedCents > 0) {
-    await Promise.all([
-      prisma.bookedAgent.update({
-        where: { id: run.agent.id },
-        data: { totalSpent: { increment: chargedCents / 100 } },
-      }),
-      prisma.agentEvent.create({
-        data: {
-          agentRunId: run.id,
-          type: 'contact_unlocked',
-          payload: { chargedCents, source: 'contact_escrow_buyout' },
-        },
-      }),
-    ])
-  }
-
-  // Sync unlocked contact into CRM Contacts so user can manage them directly
-  const fullName = `${run.lead.firstName} ${run.lead.lastName ?? ''}`.trim()
-  try {
-    await prisma.contact.create({
-      data: {
-        userId,
-        profileId: `unlocked-${run.lead.id}`,
-        name: fullName || 'Unlocked Prospect',
-        email: run.lead.email,
-        company: run.lead.company,
-        headline: run.lead.headline,
-        linkedinUrl: run.lead.linkedinUrl,
-        status: 'sent',
-      },
-    })
-  } catch {
-    // Ignore duplicate contact constraint
-  }
+  const chargedCents = charged.chargedCents
 
   let meterSynced = false
   if (isStripeConfigured()) {
@@ -115,11 +80,11 @@ export async function POST(
 
   return NextResponse.json({
     ok: true,
-    alreadyUnlocked: 'duplicate' in charged && Boolean(charged.duplicate),
+    alreadyUnlocked: charged.duplicate,
     unlockReason: 'paid_unlock',
-    outcomeId: 'outcomeId' in charged ? charged.outcomeId : null,
+    outcomeId: charged.outcomeId,
     chargedCents,
-    balanceAfterCents: 'balanceAfterCents' in charged ? charged.balanceAfterCents : null,
+    balanceAfterCents: charged.balanceAfterCents,
     meterSynced,
     lead: run.lead,
   })

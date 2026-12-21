@@ -54,6 +54,8 @@ export interface CreateBroadcastInput {
     firstName?: string
     lastName?: string
     company?: string
+    /** Links the recipient to a lead, so replies and delivery status can be traced back. */
+    leadId?: string | null
   }>
   dailyCap?: number
   minJitterSec?: number
@@ -161,6 +163,7 @@ class WaBroadcastService {
     if (Array.isArray(input.manualPhones)) {
       for (const m of input.manualPhones) {
         rawCandidates.push({
+          leadId: m.leadId ?? null,
           phone: m.phone,
           firstName: m.firstName,
           lastName: m.lastName,

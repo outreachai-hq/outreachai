@@ -1865,6 +1865,7 @@ model wa_broadcast_recipient {
   @@index([broadcastId, status])
   @@index([scheduledAt, status])
   @@index([phone])
+  @@index([leadId])
   @@map("wa_broadcast_recipients")
 }
 

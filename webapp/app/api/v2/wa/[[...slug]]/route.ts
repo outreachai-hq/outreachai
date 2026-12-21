@@ -1151,7 +1151,18 @@ async function handleRequest(
           mediaType,
           mediaFilename,
           leadListId: typeof body.leadListId === 'string' && body.leadListId ? body.leadListId : null,
-          manualPhones: Array.isArray(body.manualPhones) ? body.manualPhones : undefined,
+          // Only the fields a caller may set: leadId links a recipient to a lead and is
+          // set server-side by the Automate Agent, never taken from a request.
+          manualPhones: Array.isArray(body.manualPhones)
+            ? body.manualPhones.map(
+                (m: { phone?: unknown; firstName?: unknown; lastName?: unknown; company?: unknown }) => ({
+                  phone: String(m?.phone ?? ''),
+                  firstName: typeof m?.firstName === 'string' ? m.firstName : undefined,
+                  lastName: typeof m?.lastName === 'string' ? m.lastName : undefined,
+                  company: typeof m?.company === 'string' ? m.company : undefined,
+                }),
+              )
+            : undefined,
           dailyCap: body.dailyCap ? Number(body.dailyCap) : 50,
           minJitterSec: body.minJitterSec ? Number(body.minJitterSec) : 20,
           maxJitterSec: body.maxJitterSec ? Number(body.maxJitterSec) : 45,

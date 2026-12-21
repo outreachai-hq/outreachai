@@ -1,16 +1,18 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import {
   AlertTriangle,
   Bot,
   CalendarCheck,
   Check,
+  CheckCircle2,
   Clock,
   Copy,
   CreditCard,
   ExternalLink,
+  Info,
   Loader2,
   Lock,
   Mail,
@@ -19,13 +21,12 @@ import {
   Play,
   RefreshCw,
   Search,
-  Send,
   Settings2,
   ShieldCheck,
   Sparkles,
   Unlock,
+  UserPlus,
   X,
-  Zap,
 } from 'lucide-react'
 import AppShell from '@/components/AppShell'
 import { ConnectEmailForm } from '@/components/ConnectEmailForm'
@@ -36,15 +37,23 @@ import { BookedRunDrawer } from '@/components/booked/BookedRunDrawer'
 import { LinkedInAutopilotBanner } from '@/components/LinkedInAutopilotBanner'
 import {
   type AutopilotBatchState,
+  ONE_CLICK_DEFAULT_CONNECT_TEMPLATE,
   loadAutopilotBatchFromSession,
+  saveAutopilotBatchToSession,
   startOneClickLinkedInAutopilot,
+  triggerExtensionAutopilot,
 } from '@/lib/linkedinAutopilotClient'
-import type { AgentRunSummary, BookedDashboardData } from '@/components/booked/types'
+import { CHROME_STORE_URL } from '@/lib/extension'
+import type {
+  AgentRunSummary,
+  AutoOutreachSummary,
+  BookedDashboardData,
+} from '@/components/booked/types'
 
 // Steps where the first cold email has not gone out yet (mirrors /api/booked/blast).
 const UNSENT_EMAIL_STEPS = new Set(['research', 'draft', 'awaiting_approval', 'send', 'failed'])
 
-// Runs in these steps already replied, booked or ended — a cold DM would be wrong.
+// Runs in these steps already replied, booked or ended — a cold message would be wrong.
 const NO_DM_STEPS = new Set([
   'reply_received',
   'classifying',
@@ -72,6 +81,89 @@ const FUNNEL_LABELS: Array<{ key: string; label: string }> = [
   { key: 'closed', label: 'Closed' },
   { key: 'failed', label: 'Failed' },
 ]
+
+const STEP_LABEL: Record<string, string> = Object.fromEntries(
+  FUNNEL_LABELS.map((f) => [f.key, f.label]),
+)
+
+interface RunReport extends AutoOutreachSummary {
+  found: number
+  linkedinStarted: boolean
+}
+
+function emptySummary(): AutoOutreachSummary {
+  return {
+    unlocked: 0,
+    unlockedCents: 0,
+    lockedNoCredits: 0,
+    emailsSent: 0,
+    emailsLeft: 0,
+    emailErrors: [],
+    emailNeedsSetup: false,
+    whatsappQueued: 0,
+    whatsappNotConnected: 0,
+    whatsappError: null,
+    linkedinQueued: 0,
+    linkedinItems: [],
+    more: false,
+  }
+}
+
+/** Adds one auto_outreach pass to the running total. Counts that each pass recomputes come from the latest pass. */
+function mergeSummary(total: AutoOutreachSummary, pass: AutoOutreachSummary): AutoOutreachSummary {
+  return {
+    unlocked: total.unlocked + pass.unlocked,
+    unlockedCents: total.unlockedCents + pass.unlockedCents,
+    lockedNoCredits: pass.lockedNoCredits,
+    emailsSent: total.emailsSent + pass.emailsSent,
+    emailsLeft: pass.emailsLeft,
+    emailErrors: Array.from(new Set([...total.emailErrors, ...pass.emailErrors])).slice(0, 5),
+    emailNeedsSetup: pass.emailNeedsSetup,
+    whatsappQueued: total.whatsappQueued + pass.whatsappQueued,
+    whatsappNotConnected: Math.max(total.whatsappNotConnected, pass.whatsappNotConnected),
+    whatsappError: pass.whatsappError ?? total.whatsappError,
+    linkedinQueued: total.linkedinQueued + pass.linkedinQueued,
+    linkedinItems: [...total.linkedinItems, ...pass.linkedinItems],
+    more: pass.more,
+  }
+}
+
+function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n} ${n === 1 ? one : many}`
+}
+
+function ReportLine({ tone, children }: { tone: 'ok' | 'warn' | 'info'; children: ReactNode }) {
+  const Icon = tone === 'ok' ? CheckCircle2 : tone === 'warn' ? AlertTriangle : Info
+  const color =
+    tone === 'ok' ? 'text-emerald-600' : tone === 'warn' ? 'text-amber-600' : 'text-blue-600'
+  return (
+    <li className="flex items-start gap-2">
+      <Icon className={`w-4 h-4 mt-0.5 flex-shrink-0 ${color}`} />
+      <span>{children}</span>
+    </li>
+  )
+}
+
+function ChannelChip({
+  label,
+  state,
+}: {
+  label: string
+  state: 'sent' | 'queued' | 'failed'
+}) {
+  const style =
+    state === 'sent'
+      ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-900/30 dark:text-emerald-400 dark:border-emerald-800/50'
+      : state === 'queued'
+        ? 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-900/30 dark:text-blue-400 dark:border-blue-800/50'
+        : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-900/30 dark:text-rose-400 dark:border-rose-800/50'
+  const word = state === 'sent' ? 'sent' : state === 'queued' ? 'queued' : 'failed'
+  return (
+    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border ${style}`}>
+      {label} {word}
+    </span>
+  )
+}
 
 function formatRelativeAge(iso: string | null): string {
   if (!iso) return 'Never ran'
@@ -103,7 +195,7 @@ function StatusBadge({ status }: { status: string }) {
 function formatFriendlyRunError(raw: string | null): string | null {
   if (!raw) return null
   if (/401|authentication_error|invalid x-api-key|No AI provider/i.test(raw)) {
-    return 'Ready to send — click "1-Click Send All" above to message immediately.'
+    return 'Ready to send — click "Run Now" above to message this lead.'
   }
   return raw.length > 120 ? `${raw.slice(0, 117)}…` : raw
 }
@@ -127,6 +219,9 @@ export default function BookedPage() {
   const [emailSetupBanner, setEmailSetupBanner] = useState(false)
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [autopilotBatch, setAutopilotBatch] = useState<AutopilotBatchState | null>(null)
+  const [runProgress, setRunProgress] = useState<string | null>(null)
+  const [runReport, setRunReport] = useState<RunReport | null>(null)
+  const [waConnected, setWaConnected] = useState<boolean | null>(null)
 
   const [editingWizard, setEditingWizard] = useState(false)
   const [activeTab, setActiveTab] = useState<'runs' | 'outcomes'>('runs')
@@ -156,6 +251,15 @@ export default function BookedPage() {
 
   useEffect(() => {
     setAutopilotBatch(loadAutopilotBatchFromSession())
+    // Shown in the "How Run Now works" strip so the user knows WhatsApp will be used.
+    fetch('/api/settings/whatsapp/phone')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((phones) => {
+        if (Array.isArray(phones)) {
+          setWaConnected(phones.some((p: { wa_state?: string }) => p.wa_state === 'CONNECTED'))
+        }
+      })
+      .catch(() => {})
   }, [])
 
   const refreshAll = useCallback(async (step = stepFilter, query = searchQ) => {
@@ -235,57 +339,120 @@ export default function BookedPage() {
     }
   }
 
-  async function runAgentCommand(action: 'start' | 'pause' | 'resume' | 'run_now') {
+  async function runAgentCommand(action: 'start' | 'pause' | 'resume') {
     setBusyAction(action)
     setActionMsg(null)
     setError(null)
     try {
-      const call = async () => {
-        const res = await fetch('/api/booked/agent', {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action }),
-        })
-        return { res, json: await res.json().catch(() => ({})) }
-      }
-      let { res, json } = await call()
+      const res = await fetch('/api/booked/agent', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      })
+      const json = await res.json().catch(() => ({}))
       if (!res.ok) {
-        setError(json.error || `Could not perform ${action}`)
+        setError(json.error || `Could not ${action} the agent`)
         return
-      }
-      if (action === 'run_now') {
-        // One server pass researches ~10–15 leads in its time budget; keep going
-        // (max 4 passes) until today's target is met or a pass finds nothing new.
-        let researched = json.tick?.researched ?? 0
-        let processed = json.tick?.runsProcessed ?? 0
-        for (let pass = 1; pass < 4 && !json.tick?.killed; pass++) {
-          const target = json.dailyTarget ?? 0
-          const today = json.leadsToday ?? 0
-          if (!target || today >= target || (json.tick?.researched ?? 0) === 0) break
-          setActionMsg(`Finding leads… ${today}/${target} today — searching more`)
-          await refreshAll()
-          ;({ res, json } = await call())
-          if (!res.ok) break
-          researched += json.tick?.researched ?? 0
-          processed += json.tick?.runsProcessed ?? 0
-        }
-        const target = json.dailyTarget
-        const today = json.leadsToday
-        setActionMsg(
-          json.tick?.killed
-            ? 'Global kill switch active (BOOKED_ENABLED=false)'
-            : `Done: ${researched} new lead(s) researched, ${processed} step(s) processed` +
-                (target ? ` — ${today}/${target} leads today.` : '.') +
-                (target && today < target
-                  ? ' Fewer matches than the target right now; the agent keeps searching every 15 minutes while running.'
-                  : ''),
-        )
       }
       await refreshAll()
     } catch {
       setError('Network error executing agent command')
     } finally {
       setBusyAction(null)
+    }
+  }
+
+  /**
+   * Run Now, fully automatic: find new leads, then unlock every lead and contact each one
+   * by email, WhatsApp (when we have their number) and a LinkedIn connection request.
+   */
+  async function handleRunNow() {
+    setBusyAction('run_now')
+    setActionMsg(null)
+    setError(null)
+    setRunReport(null)
+    setEmailSetupBanner(false)
+
+    const patch = async (action: 'run_now' | 'auto_outreach') => {
+      const res = await fetch('/api/booked/agent', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      })
+      return { res, json: await res.json().catch(() => ({})) }
+    }
+
+    try {
+      // 1. Find leads. One server pass researches ~10–15 leads in its time budget; keep
+      //    going (max 4 passes) until today's target is met or a pass finds nothing new.
+      setRunProgress('Step 1 of 2: finding new leads…')
+      let { res, json } = await patch('run_now')
+      if (!res.ok) {
+        setError(json.error || 'Could not run the agent')
+        return
+      }
+      if (json.tick?.killed) {
+        setError('The agent service is switched off right now (BOOKED_ENABLED=false).')
+        return
+      }
+      let found = json.tick?.researched ?? 0
+      for (let pass = 1; pass < 4; pass++) {
+        const target = json.dailyTarget ?? 0
+        const today = json.leadsToday ?? 0
+        if (!target || today >= target || (json.tick?.researched ?? 0) === 0) break
+        setRunProgress(`Step 1 of 2: finding new leads… ${today} of ${target} for today`)
+        await refreshAll()
+        ;({ res, json } = await patch('run_now'))
+        if (!res.ok) break
+        found += json.tick?.researched ?? 0
+      }
+      await refreshAll()
+
+      // 2. Unlock and contact every lead. Each pass has a time budget; repeat while there is more.
+      setRunProgress('Step 2 of 2: unlocking leads and sending email, WhatsApp and LinkedIn requests…')
+      let total = emptySummary()
+      for (let pass = 0; pass < 8; pass++) {
+        const out = await patch('auto_outreach')
+        if (!out.res.ok || !out.json.result) {
+          setError(out.json.error || 'Could not contact the leads')
+          break
+        }
+        total = mergeSummary(total, out.json.result as AutoOutreachSummary)
+        if (!total.more) break
+        setRunProgress(
+          `Step 2 of 2: contacting leads… ${plural(total.emailsSent, 'email')} sent so far`,
+        )
+        await refreshAll()
+      }
+
+      // 3. If the Chrome extension is listening on this page, start the LinkedIn requests now;
+      //    otherwise it picks them up from the queue on its own within 2 minutes.
+      let linkedinStarted = false
+      if (total.linkedinItems.length > 0) {
+        const handoff = await triggerExtensionAutopilot(total.linkedinItems, null, { openTab: false })
+        if (handoff.extensionStarted) {
+          linkedinStarted = true
+          const batch: AutopilotBatchState = {
+            queuedItems: total.linkedinItems,
+            meetingUrl: `${window.location.origin}/meet`,
+            extensionStarted: true,
+            tabLaunchedDirectly: false,
+            extensionError: null,
+            startedAt: Date.now(),
+          }
+          saveAutopilotBatchToSession(batch)
+          setAutopilotBatch(batch)
+        }
+      }
+
+      if (total.emailNeedsSetup) setEmailSetupBanner(true)
+      setRunReport({ ...total, found, linkedinStarted })
+    } catch {
+      setError('Network error while running the agent')
+    } finally {
+      setBusyAction(null)
+      setRunProgress(null)
+      await refreshAll()
     }
   }
 
@@ -598,10 +765,7 @@ export default function BookedPage() {
     stepToQuickDraft(quickEmailIndex + 1)
   }
 
-  async function handleDirectBlast(
-    channels: 'both' | 'email' | 'linkedin',
-    specificRunIds?: string[],
-  ) {
+  async function handleDirectBlast(channels: 'email' | 'linkedin', specificRunIds?: string[]) {
     const actionKey = specificRunIds ? `blast_${specificRunIds[0]}_${channels}` : `blast_${channels}`
     setBusyAction(actionKey)
     setError(null)
@@ -612,32 +776,28 @@ export default function BookedPage() {
       const targetRuns = specificRunIds
         ? runs.filter((r) => specificRunIds.includes(r.id))
         : runs
-      // Never DM leads whose run is closed, replied or already in the meeting stage.
+      // Never send a request to leads whose run is closed, replied or already in the meeting stage.
       const linkedinTargets = targetRuns
         .filter((r) => r.status !== 'completed' && !NO_DM_STEPS.has(r.currentStep))
         .filter((r) => Boolean(r.lead.linkedinUrl && r.lead.linkedinUrl.includes('linkedin.com')))
         .map((r) => r.lead.id)
 
-      // Launch LinkedIn Auto-DM first when requested so browser tab opens synchronously with user click!
+      // LinkedIn connection request (not a DM): started inside the click so its tab can open.
       let liLaunchedCount = 0
-      if ((channels === 'both' || channels === 'linkedin') && linkedinTargets.length > 0) {
-        try {
-          const batch = await startOneClickLinkedInAutopilot({
-            leadIds: Array.from(new Set(linkedinTargets)),
-          })
-          setAutopilotBatch(batch)
-          liLaunchedCount = batch.queuedItems.length
-        } catch (liErr) {
-          if (channels === 'linkedin') {
-            throw liErr
-          }
-        }
+      if (channels === 'linkedin' && linkedinTargets.length > 0) {
+        const batch = await startOneClickLinkedInAutopilot({
+          leadIds: Array.from(new Set(linkedinTargets)),
+          actionType: 'connection_request',
+          messageTemplate: ONE_CLICK_DEFAULT_CONNECT_TEMPLATE,
+        })
+        setAutopilotBatch(batch)
+        liLaunchedCount = batch.queuedItems.length
       }
 
       // Send Emails directly via connected mailbox (or open 1-Click Gmail / Connect modal if not configured)
       let emailsSent = 0
       let emailsRemaining = 0
-      if (channels === 'both' || channels === 'email') {
+      if (channels === 'email') {
         const res = await fetch('/api/booked/blast', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -672,7 +832,7 @@ export default function BookedPage() {
           } else {
             toast({ title: 'Could not send email', description: json.emailErrors[0], variant: 'error' })
           }
-        } else if (emailsSent === 0 && json.alreadyContacted > 0 && channels === 'email') {
+        } else if (emailsSent === 0 && json.alreadyContacted > 0) {
           const msg = `All ${json.alreadyContacted} lead${json.alreadyContacted === 1 ? ' was' : 's were'} already emailed — follow-ups go out automatically.`
           setActionMsg(msg)
           toast({ title: 'Already Emailed', description: msg, variant: 'info' })
@@ -690,7 +850,9 @@ export default function BookedPage() {
 
       const parts: string[] = []
       if (emailsSent > 0) parts.push(`Sent ${emailsSent} personalized email${emailsSent === 1 ? '' : 's'}`)
-      if (liLaunchedCount > 0) parts.push(`Launched ${liLaunchedCount} LinkedIn DM${liLaunchedCount === 1 ? '' : 's'}`)
+      if (liLaunchedCount > 0) {
+        parts.push(`Started ${plural(liLaunchedCount, 'LinkedIn connection request')}`)
+      }
       if (parts.length > 0) {
         const more = emailsRemaining > 0
           ? ` ${emailsRemaining} email${emailsRemaining === 1 ? '' : 's'} still queued — click Send again to continue.`
@@ -719,16 +881,7 @@ export default function BookedPage() {
   }
 
   const showWizard = editingWizard || (!loading && dash && !dash.agent)
-  // Count only leads the blast would actually message (same steps the API picks).
-  const emailReadyCount = runs.filter(
-    (r) => Boolean(r.lead.email) && r.status !== 'completed' && UNSENT_EMAIL_STEPS.has(r.currentStep),
-  ).length
-  const linkedinReadyCount = runs.filter(
-    (r) =>
-      r.status !== 'completed' &&
-      !NO_DM_STEPS.has(r.currentStep) &&
-      Boolean(r.lead.linkedinUrl && r.lead.linkedinUrl.includes('linkedin.com')),
-  ).length
+  const unlockPrice = ((runs[0]?.unlockPriceCents ?? 150) / 100).toFixed(2)
 
   return (
     <AppShell>
@@ -744,7 +897,7 @@ export default function BookedPage() {
               {dash?.agent && <StatusBadge status={dash.agent.status} />}
             </div>
             <p className="text-sm text-gray-500 dark:text-gray-400">
-              Autonomous prospecting, personalized cold email, reply qualification & verified calendar booking.
+              Finds leads for you and contacts them by email, WhatsApp and LinkedIn, then books the meeting.
             </p>
             {dash?.agent && (
               <p className="text-xs text-gray-400 flex items-center gap-1.5">
@@ -783,7 +936,7 @@ export default function BookedPage() {
               <button
                 type="button"
                 disabled={busyAction !== null}
-                onClick={() => runAgentCommand('run_now')}
+                onClick={() => void handleRunNow()}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50"
               >
                 {busyAction === 'run_now' ? (
@@ -825,6 +978,117 @@ export default function BookedPage() {
         {error && (
           <div className="rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 px-4 py-3 text-sm text-red-700 dark:text-red-300">
             {error}
+          </div>
+        )}
+
+        {runProgress && (
+          <div className="rounded-lg bg-blue-50 dark:bg-blue-900/30 border border-blue-200 dark:border-blue-800/50 px-4 py-3 text-sm font-medium text-blue-800 dark:text-blue-300 flex items-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin flex-shrink-0" />
+            {runProgress} Keep this page open.
+          </div>
+        )}
+
+        {runReport && (
+          <div className="rounded-xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 p-4 space-y-2">
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="text-sm font-semibold text-gray-900 dark:text-gray-100">Run finished</h2>
+              <button
+                type="button"
+                onClick={() => setRunReport(null)}
+                className="p-1 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800"
+                aria-label="Close run summary"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <ul className="space-y-1.5 text-sm text-gray-700 dark:text-gray-300">
+              <ReportLine tone={runReport.found > 0 ? 'ok' : 'info'}>
+                {runReport.found > 0
+                  ? `${plural(runReport.found, 'new lead')} found.`
+                  : 'No new leads this time (today’s target may already be met). The leads you already have were handled below.'}
+              </ReportLine>
+              {runReport.unlocked > 0 && (
+                <ReportLine tone="ok">
+                  {plural(runReport.unlocked, 'lead')} unlocked · ${(runReport.unlockedCents / 100).toFixed(2)} charged
+                  from your credits.
+                </ReportLine>
+              )}
+              {runReport.lockedNoCredits > 0 && (
+                <ReportLine tone="warn">
+                  Not enough credits to unlock {plural(runReport.lockedNoCredits, 'lead')}, so they were not
+                  contacted.{' '}
+                  <Link href="/billing" className="text-blue-600 dark:text-blue-400 font-medium underline">
+                    Top up credits
+                  </Link>
+                </ReportLine>
+              )}
+              {runReport.emailsSent > 0 && (
+                <ReportLine tone="ok">{plural(runReport.emailsSent, 'email')} sent.</ReportLine>
+              )}
+              {runReport.emailNeedsSetup && (
+                <ReportLine tone="warn">
+                  Emails were not sent because no email account is connected.{' '}
+                  <Link href="/settings#email-accounts" className="text-blue-600 dark:text-blue-400 font-medium underline">
+                    Connect email
+                  </Link>
+                </ReportLine>
+              )}
+              {runReport.emailErrors.length > 0 && (
+                <ReportLine tone="warn">Some emails failed: {runReport.emailErrors[0]}</ReportLine>
+              )}
+              {runReport.emailsLeft > 0 && !runReport.emailNeedsSetup && runReport.emailErrors.length === 0 && (
+                <ReportLine tone="info">
+                  {plural(runReport.emailsLeft, 'email')} still to send. Click Run Now again to send them.
+                </ReportLine>
+              )}
+              {runReport.whatsappQueued > 0 && (
+                <ReportLine tone="ok">
+                  {plural(runReport.whatsappQueued, 'WhatsApp message')} queued. They go out one by one, 20–45
+                  seconds apart, so your number stays safe.
+                </ReportLine>
+              )}
+              {runReport.whatsappNotConnected > 0 && (
+                <ReportLine tone="warn">
+                  {plural(runReport.whatsappNotConnected, 'lead')} {runReport.whatsappNotConnected === 1 ? 'has' : 'have'} a
+                  WhatsApp number, but your WhatsApp is not connected.{' '}
+                  <Link href="/whatsapp" className="text-blue-600 dark:text-blue-400 font-medium underline">
+                    Connect WhatsApp
+                  </Link>
+                </ReportLine>
+              )}
+              {runReport.whatsappError && <ReportLine tone="warn">WhatsApp: {runReport.whatsappError}</ReportLine>}
+              {runReport.linkedinQueued > 0 && (
+                <ReportLine tone="ok">
+                  {plural(runReport.linkedinQueued, 'LinkedIn connection request')} queued.{' '}
+                  {runReport.linkedinStarted ? (
+                    'Your Chrome extension is sending them now.'
+                  ) : (
+                    <>
+                      The OutReachAI Chrome extension sends them within 2 minutes while Chrome is open.{' '}
+                      <a
+                        href={CHROME_STORE_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-blue-600 dark:text-blue-400 font-medium underline"
+                      >
+                        Get the extension
+                      </a>
+                    </>
+                  )}
+                </ReportLine>
+              )}
+              {runReport.unlocked === 0 &&
+                runReport.lockedNoCredits === 0 &&
+                runReport.emailsSent === 0 &&
+                runReport.emailsLeft === 0 &&
+                runReport.whatsappQueued === 0 &&
+                runReport.whatsappNotConnected === 0 &&
+                runReport.linkedinQueued === 0 &&
+                !runReport.emailNeedsSetup &&
+                runReport.emailErrors.length === 0 && (
+                  <ReportLine tone="info">Everyone found so far has already been contacted.</ReportLine>
+                )}
+            </ul>
           </div>
         )}
 
@@ -931,41 +1195,75 @@ export default function BookedPage() {
               </div>
             </div>
 
-            {/* Stage Funnel Bar */}
-            <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-4">
-              <div className="flex items-center justify-between mb-3">
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-gray-500">
-                  Live Agent Stage Funnel
-                </h2>
-                {stepFilter !== 'all' && (
-                  <button
-                    type="button"
-                    onClick={() => setStepFilter('all')}
-                    className="text-xs text-blue-600 hover:underline"
-                  >
-                    Clear filter
-                  </button>
-                )}
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {FUNNEL_LABELS.map(({ key, label }) => {
-                  const count = dash.funnel[key] ?? 0
-                  const active = stepFilter === key
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => setStepFilter(active ? 'all' : key)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-                        active
-                          ? 'bg-blue-600 text-white border-blue-600'
-                          : 'bg-gray-50 dark:bg-gray-800/60 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:bg-gray-100'
-                      }`}
+            {/* What Run Now does, and which accounts it uses */}
+            <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-4 space-y-3">
+              <p className="text-sm text-gray-700 dark:text-gray-300">
+                <strong className="text-gray-900 dark:text-gray-100">Run Now</strong> finds new leads, unlocks each one
+                (${unlockPrice} per lead from your credits) and contacts them by email, by WhatsApp when we found their
+                number, and with a LinkedIn connection request.
+              </p>
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-gray-600 dark:text-gray-400">
+                {dash.emailAccounts.length > 0 ? (
+                  <label className="flex items-center gap-2">
+                    <Mail className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Emails from</span>
+                    <select
+                      aria-label="Sending mailbox"
+                      value={senderId}
+                      disabled={busyAction !== null}
+                      onChange={(e) => void changeSender(e.target.value)}
+                      className="rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 px-2 py-1 text-xs text-gray-800 dark:text-gray-200"
                     >
-                      {label}: <strong>{count}</strong>
-                    </button>
-                  )
-                })}
+                      {dash.emailAccounts.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.email}
+                          {a.provider === 'resend' ? ' (1-Click relay)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : (
+                  <span className="flex items-center gap-1.5">
+                    <Mail className="w-3.5 h-3.5 text-gray-400" />
+                    <span>
+                      No email account yet ·{' '}
+                      <Link href="/settings#email-accounts" className="text-blue-600 dark:text-blue-400 font-medium hover:underline">
+                        Connect email
+                      </Link>
+                    </span>
+                  </span>
+                )}
+                <span className="flex items-center gap-1.5">
+                  <MessageCircle className="w-3.5 h-3.5 text-[#128C7E]" />
+                  <span>
+                    {waConnected === null ? (
+                      'WhatsApp: checking…'
+                    ) : waConnected ? (
+                      'WhatsApp connected'
+                    ) : (
+                      <>
+                        WhatsApp not connected ·{' '}
+                        <Link href="/whatsapp" className="text-blue-600 dark:text-blue-400 font-medium hover:underline">
+                          Connect
+                        </Link>
+                      </>
+                    )}
+                  </span>
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <UserPlus className="w-3.5 h-3.5 text-blue-600" />
+                  <span>
+                    LinkedIn requests are sent by the{' '}
+                    <a
+                      href={CHROME_STORE_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-blue-600 dark:text-blue-400 font-medium hover:underline"
+                    >
+                      Chrome extension
+                    </a>
+                  </span>
+                </span>
               </div>
             </div>
 
@@ -997,81 +1295,6 @@ export default function BookedPage() {
 
             {activeTab === 'runs' ? (
               <div className="space-y-4">
-                {/* 1-Click Direct Multi-Channel Outreach Bar */}
-                {runs.length > 0 && (
-                  <div className="rounded-2xl border border-blue-200 dark:border-blue-800/70 bg-blue-50/70 dark:bg-blue-950/30 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 shadow-sm">
-                    <div className="space-y-0.5">
-                      <p className="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-2">
-                        <Zap className="w-4 h-4 text-blue-600" />
-                        1-Click Direct Multi-Channel Outreach ({runs.length} Leads)
-                      </p>
-                      <p className="text-xs text-gray-600 dark:text-gray-300">
-                        Instantly message all fetched leads through your connected Email ({emailReadyCount}) &amp; LinkedIn DM ({linkedinReadyCount}) with your booking link included.
-                      </p>
-                      {dash.emailAccounts.length > 0 && (
-                        <label className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-gray-700 dark:text-gray-300">
-                          <span className="font-semibold">Sending from</span>
-                          <select
-                            aria-label="Sending mailbox"
-                            value={senderId}
-                            disabled={busyAction !== null}
-                            onChange={(e) => void changeSender(e.target.value)}
-                            className="rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 px-2 py-1 text-xs"
-                          >
-                            {dash.emailAccounts.map((a) => (
-                              <option key={a.id} value={a.id}>
-                                {a.email}
-                                {a.provider === 'resend' ? ' (1-Click relay)' : ''}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={busyAction !== null || (emailReadyCount === 0 && linkedinReadyCount === 0)}
-                        onClick={() => void handleDirectBlast('both')}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-sm disabled:opacity-60 transition-colors"
-                      >
-                        {busyAction === 'blast_both' ? (
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                        ) : (
-                          <Send className="w-4 h-4" />
-                        )}
-                        ⚡ 1-Click Send All (Email + LinkedIn)
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyAction !== null || emailReadyCount === 0}
-                        onClick={() => void handleDirectBlast('email')}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-gray-800 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 disabled:opacity-50 transition-colors"
-                      >
-                        {busyAction === 'blast_email' ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Mail className="w-3.5 h-3.5 text-emerald-600" />
-                        )}
-                        Send Emails ({emailReadyCount})
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyAction !== null || linkedinReadyCount === 0}
-                        onClick={() => void handleDirectBlast('linkedin')}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-gray-800 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 disabled:opacity-50 transition-colors"
-                      >
-                        {busyAction === 'blast_linkedin' ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Send className="w-3.5 h-3.5 text-blue-600" />
-                        )}
-                        LinkedIn DMs ({linkedinReadyCount})
-                      </button>
-                    </div>
-                  </div>
-                )}
-
               <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 overflow-hidden">
                 <div className="p-3 sm:p-4 border-b border-gray-100 dark:border-gray-800 flex flex-wrap items-center gap-3">
                   <div className="relative flex-1 min-w-[200px]">
@@ -1132,8 +1355,19 @@ export default function BookedPage() {
                             )}
                           </div>
                           <p className="text-xs text-gray-500 truncate">
-                            {r.lead.email || 'No email'} · ICP {r.lead.score}/100 · Follow-ups {r.followUpsSent} · Events {r._count.events}
+                            {[r.lead.email || 'No email', r.lead.phone, `Match ${r.lead.score}/100`]
+                              .filter(Boolean)
+                              .join(' · ')}
                           </p>
+                          {(r.channels?.email || r.channels?.whatsapp || r.channels?.linkedin) && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                              {r.channels?.email && <ChannelChip label="Email" state="sent" />}
+                              {r.channels?.whatsapp && <ChannelChip label="WhatsApp" state={r.channels.whatsapp} />}
+                              {r.channels?.linkedin && (
+                                <ChannelChip label="LinkedIn request" state={r.channels.linkedin} />
+                              )}
+                            </div>
+                          )}
                           {r.error && (
                             <p className="text-xs text-blue-600 dark:text-blue-400 truncate max-w-md">
                               {formatFriendlyRunError(r.error)}
@@ -1157,7 +1391,10 @@ export default function BookedPage() {
                               Unlock (${((r.unlockPriceCents ?? 150) / 100).toFixed(2)})
                             </button>
                           )}
-                          {!r.contactEscrowed && r.lead.email && r.currentStep !== 'waiting_reply' && r.currentStep !== 'meeting_verified' && (
+                          {!r.contactEscrowed &&
+                            r.lead.email &&
+                            !r.channels?.email &&
+                            UNSENT_EMAIL_STEPS.has(r.currentStep) && (
                             <button
                               type="button"
                               disabled={busyAction !== null}
@@ -1173,7 +1410,7 @@ export default function BookedPage() {
                               Email
                             </button>
                           )}
-                          {!r.contactEscrowed && r.currentStep !== 'meeting_verified' && (
+                          {!r.contactEscrowed && Boolean(r.lead.phone) && r.currentStep !== 'meeting_verified' && (
                             <>
                               <button
                                 type="button"
@@ -1205,20 +1442,22 @@ export default function BookedPage() {
                               </button>
                             </>
                           )}
-                          {r.lead.linkedinUrl && (
+                          {r.lead.linkedinUrl &&
+                            !NO_DM_STEPS.has(r.currentStep) &&
+                            (!r.channels?.linkedin || r.channels.linkedin === 'failed') && (
                             <button
                               type="button"
                               disabled={busyAction !== null}
                               onClick={() => void handleDirectBlast('linkedin', [r.id])}
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 dark:bg-blue-950/50 dark:text-blue-300 dark:border-blue-800 disabled:opacity-50 transition-colors"
-                              title="Send LinkedIn DM"
+                              title="Send a LinkedIn connection request"
                             >
                               {busyAction === `blast_${r.id}_linkedin` ? (
                                 <Loader2 className="w-3 h-3 animate-spin" />
                               ) : (
-                                <Send className="w-3 h-3" />
+                                <UserPlus className="w-3 h-3" />
                               )}
-                              LinkedIn
+                              Connect
                             </button>
                           )}
                           <button
@@ -1236,7 +1475,7 @@ export default function BookedPage() {
                             Payment Link
                           </button>
                           <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300">
-                            {r.currentStep.replace(/_/g, ' ')}
+                            {STEP_LABEL[r.currentStep] ?? r.currentStep.replace(/_/g, ' ')}
                           </span>
                           <button
                             type="button"

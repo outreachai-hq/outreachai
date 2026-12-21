@@ -13,6 +13,7 @@ import { pollAllConfiguredImapAccounts } from '@/lib/booked/replyPoller'
 import { isBookedEnabled, tickAgent } from '@/lib/booked/runner'
 import { startOfTodayInTz } from '@/lib/timezone'
 import { applyContactEscrowToLead, isRunContactUnlocked } from '@/lib/booked/contactEscrow'
+import { runAutoOutreach } from '@/lib/booked/autoOutreach'
 
 // Run Now does lead research + sends inside one request.
 export const maxDuration = 60
@@ -442,7 +443,8 @@ export async function PATCH(req: NextRequest) {
     const startedAt = Date.now()
     const imapPoll = await pollAllConfiguredImapAccounts(userId).catch(() => [])
     // ~40 s of research inside the 60 s function limit (was ~15 s, i.e. 3–5 leads per click).
-    const tick = await tickAgent(agent.id, startedAt + 52_000)
+    // Manual: the click runs one pass even while the agent is paused, without un-pausing it.
+    const tick = await tickAgent(agent.id, startedAt + 52_000, { manual: true })
     const freshAgent = await prisma.bookedAgent.findUnique({ where: { id: agent.id } })
     const createdToday = await prisma.agentRun.count({
       where: { agentId: agent.id, createdAt: { gte: startOfTodayInTz(agent.timezone) } },
@@ -456,6 +458,21 @@ export async function PATCH(req: NextRequest) {
       leadsToday: createdToday,
       dailyTarget: agent.dailyNewLeads,
     })
+  }
+
+  if (action === 'auto_outreach') {
+    if (!isBookedEnabled()) {
+      return NextResponse.json({ error: 'Booked service is globally paused (BOOKED_ENABLED=false)' }, { status: 503 })
+    }
+    // Unlock every found lead, then email / WhatsApp / LinkedIn-connect them. Leaves
+    // headroom under maxDuration; the page calls again while `more` is true.
+    const result = await runAutoOutreach({
+      userId,
+      agentId: agent.id,
+      origin: (req.nextUrl ?? new URL(req.url)).origin,
+      deadlineMs: Date.now() + 45_000,
+    })
+    return NextResponse.json({ ok: true, result })
   }
 
   return NextResponse.json({ error: 'Unsupported PATCH action' }, { status: 400 })
