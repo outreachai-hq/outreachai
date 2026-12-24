@@ -5,7 +5,8 @@ import { HelpPanel } from '@/components/HelpPanel'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { Plus, Users, X, Check, Trash2, UserSearch, Search } from 'lucide-react'
+import { Plus, Users, X, Check, Trash2, UserSearch, Search, Download, Loader2 } from 'lucide-react'
+import { downloadLeadListCsv } from '@/lib/downloadLeadListCsv'
 import { useToast } from '@/components/ToastProvider'
 import { useConfirm } from '@/components/ConfirmDialogProvider'
 
@@ -27,6 +28,19 @@ export default function LeadsPage() {
   const [formName, setFormName] = useState('')
   const [saving, setSaving] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
+  const [downloadingId, setDownloadingId] = useState<string | null>(null)
+
+  const handleDownloadCsv = async (listId: string) => {
+    setDownloadingId(listId)
+    try {
+      await downloadLeadListCsv(listId)
+      toast({ title: 'CSV downloaded', variant: 'success' })
+    } catch (err) {
+      toast({ title: err instanceof Error ? err.message : 'Download failed', variant: 'error' })
+    } finally {
+      setDownloadingId(null)
+    }
+  }
 
   const fetchLists = useCallback(async () => {
     setLoading(true)
@@ -210,13 +224,28 @@ export default function LeadsPage() {
                   <Users className="w-4 h-4 text-blue-600 flex-shrink-0" />
                   <h3 className="text-sm font-semibold text-gray-900 dark:text-white truncate">{l.name}</h3>
                 </div>
+                <div className="flex items-center gap-0.5 flex-shrink-0">
+                {l.leadCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadCsv(l.id)}
+                    disabled={downloadingId === l.id}
+                    className="p-1.5 text-gray-400 dark:text-gray-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:text-blue-400 dark:hover:bg-blue-900/30 rounded-lg transition-colors disabled:opacity-60"
+                    title="Download CSV"
+                    aria-label={`Download ${l.name} as CSV`}
+                  >
+                    {downloadingId === l.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                  </button>
+                )}
                 <button
+                  type="button"
                   onClick={() => deleteList(l.id)}
                   className="p-1.5 text-gray-300 dark:text-gray-500 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors flex-shrink-0"
                   title="Delete list"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
+                </div>
               </div>
 
               <div className="flex items-center gap-4 mb-4">

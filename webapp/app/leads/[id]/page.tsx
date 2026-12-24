@@ -7,8 +7,9 @@ import Link from 'next/link'
 import {
   ArrowLeft, Search, SlidersHorizontal, Plus, Sparkles,
   ChevronDown, ExternalLink, CheckCircle2, XCircle, HelpCircle, X, Phone, Globe, Send, Loader2, Pencil,
-  Trash2, Mail, MessageCircle,
+  Trash2, Mail, MessageCircle, Download,
 } from 'lucide-react'
+import { downloadLeadListCsv } from '@/lib/downloadLeadListCsv'
 import { ActivityTimeline, type ActivityRow } from '@/components/ActivityTimeline'
 import { CustomFieldsPanel } from '@/components/CustomFieldsPanel'
 import { BulkLinkedInModal } from '@/components/BulkLinkedInModal'
@@ -123,6 +124,19 @@ export default function LeadListDetailPage() {
   const [autopilotBatch, setAutopilotBatch] = useState<AutopilotBatchState | null>(null)
   const { toast } = useToast()
   const confirm = useConfirm()
+  const [downloading, setDownloading] = useState(false)
+
+  const handleDownloadCsv = async () => {
+    setDownloading(true)
+    try {
+      await downloadLeadListCsv(id)
+      toast({ title: 'CSV downloaded', variant: 'success' })
+    } catch (err) {
+      toast({ title: err instanceof Error ? err.message : 'Download failed', variant: 'error' })
+    } finally {
+      setDownloading(false)
+    }
+  }
 
   useEffect(() => {
     setAutopilotBatch(loadAutopilotBatchFromSession())
@@ -429,6 +443,20 @@ export default function LeadListDetailPage() {
           Add leads
           <ChevronDown className="w-3.5 h-3.5" />
         </Link>
+
+        {/* Download CSV */}
+        {list.leads.length > 0 && (
+          <button
+            type="button"
+            onClick={handleDownloadCsv}
+            disabled={downloading}
+            title="Download all leads in this list as a CSV file"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-gray-600 dark:text-gray-400 border border-gray-200 dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 disabled:opacity-60 transition-colors"
+          >
+            {downloading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+            Download CSV
+          </button>
+        )}
 
         {/* 1-Click Bulk LinkedIn Auto-DM */}
         {list.leads.length > 0 && (
