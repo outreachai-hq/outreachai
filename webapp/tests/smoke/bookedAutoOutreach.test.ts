@@ -39,7 +39,7 @@ vi.mock('@/lib/whatsapp', async () => {
 
 import { auth } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
-import { buildAgentWhatsAppTemplate, runAutoOutreach } from '@/lib/booked/autoOutreach'
+import { buildAgentWhatsAppTemplate, MAX_LINKEDIN_CONNECT_ATTEMPTS, runAutoOutreach } from '@/lib/booked/autoOutreach'
 import { claimDueRuns, topUpAgentLeads } from '@/lib/booked/runner'
 import { ONE_CLICK_DEFAULT_CONNECT_TEMPLATE } from '@/lib/linkedinAutopilotClient'
 import { PATCH as patchAgent } from '@/app/api/booked/agent/route'
@@ -215,6 +215,31 @@ describe('Run Now auto outreach (runAutoOutreach)', () => {
     expect(queueLinkedInMock).not.toHaveBeenCalled()
     expect(sendEmailMock).not.toHaveBeenCalled()
     expect(res).toMatchObject({ whatsappQueued: 0, linkedinQueued: 0, emailsSent: 0, emailsLeft: 0 })
+  })
+
+  it('retries a LinkedIn connection request that failed in the browser, up to 3 tries', async () => {
+    vi.mocked(prisma.agentRun.findMany).mockResolvedValueOnce([
+      makeRun('r1', { outcomes: unlockedOutcome, lastMessageId: '<sent@x>' }), // 1 failed try → retry
+      makeRun('r2', { outcomes: unlockedOutcome, lastMessageId: '<sent@x>' }), // 3 failed tries → give up
+      makeRun('r3', { outcomes: unlockedOutcome, lastMessageId: '<sent@x>' }), // sent → never again
+      makeRun('r4', { outcomes: unlockedOutcome, lastMessageId: '<sent@x>' }), // failed, then a pending retry
+    ] as never)
+    vi.mocked(prisma.linkedInAction.findMany).mockResolvedValueOnce([
+      { leadId: 'lead_r1', status: 'failed' },
+      { leadId: 'lead_r2', status: 'failed' },
+      { leadId: 'lead_r2', status: 'failed' },
+      { leadId: 'lead_r2', status: 'failed' },
+      { leadId: 'lead_r3', status: 'done' },
+      { leadId: 'lead_r4', status: 'failed' },
+      { leadId: 'lead_r4', status: 'pending' },
+    ] as never)
+
+    const res = await runAutoOutreach(opts())
+
+    expect(MAX_LINKEDIN_CONNECT_ATTEMPTS).toBe(3)
+    expect(queueLinkedInMock).toHaveBeenCalledTimes(1)
+    expect(queueLinkedInMock.mock.calls[0][0].leadIds).toEqual(['lead_r1'])
+    expect(res.linkedinQueued).toBe(1)
   })
 
   it('keeps emailing after one bad address but stops at a mailbox-level error', async () => {

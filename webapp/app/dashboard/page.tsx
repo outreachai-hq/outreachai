@@ -296,7 +296,7 @@ export default function DashboardPage() {
       {/* ── Quick actions ── */}
       <div className="flex flex-wrap gap-2 mb-6">
         <Link href="/booked" className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
-          <CalendarDays className="w-4 h-4 text-blue-600 dark:text-blue-400" /> Booked Agent
+          <CalendarDays className="w-4 h-4 text-blue-600 dark:text-blue-400" /> Automate Agent
         </Link>
         <Link href="/calls" className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
           <Phone className="w-4 h-4 text-emerald-600 dark:text-emerald-400" /> Calls &amp; Dialer

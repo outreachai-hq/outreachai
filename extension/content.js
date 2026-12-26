@@ -954,6 +954,223 @@ window.addEventListener('unhandledrejection', (e) => {
     return { sent: false, reason: 'invite_modal_send_unavailable' }
   }
 
+  // ─── Autopilot connection request: ALWAYS "Send without a note" ─────────────
+  // Free LinkedIn accounts get only a few personalised notes a month; past that,
+  // "Add a note" opens a Premium upsell and nothing is sent. So the autopilot never
+  // adds a note. It also never reports success unless LinkedIn confirms the invite.
+
+  function isVisibleEl(el) {
+    if (!el) return false
+    const r = el.getBoundingClientRect()
+    return r.width > 0 && r.height > 0
+  }
+
+  function findOpenDialogs() {
+    return [
+      ...document.querySelectorAll('[role="dialog"], [role="alertdialog"], .artdeco-modal'),
+    ].filter((d) => isVisibleEl(d) && !d.closest('#lia-panel, #lia-autopilot-hud'))
+  }
+
+  function findInviteDialog() {
+    return (
+      findOpenDialogs().find((d) =>
+        [...d.querySelectorAll('button')].some((b) =>
+          /send without a note|add a note|^send( invitation)?$|send now/i.test(getCleanLabel(b)),
+        ),
+      ) || null
+    )
+  }
+
+  function dialogText(d) {
+    return (d?.innerText || d?.textContent || '').replace(/\s+/g, ' ')
+  }
+
+  function isEnabledBtn(b) {
+    return b && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && isVisibleEl(b)
+  }
+
+  function profileShowsPending() {
+    return getProfileTopCardClickables().some((el) => /\bpending\b/i.test(getCleanLabel(el)))
+  }
+
+  function inviteSentToastVisible() {
+    const toasts = document.querySelectorAll(
+      '.artdeco-toast-item, [data-test-artdeco-toast-item-type], [role="alert"], [aria-live="polite"], [aria-live="assertive"]',
+    )
+    return [...toasts].some((t) => /invitation .*sent|invitation sent|invite sent/i.test(t.textContent || ''))
+  }
+
+  function leadFirstName(leadName) {
+    return String(leadName || '').trim().split(/\s+/)[0]?.toLowerCase() || ''
+  }
+
+  // "Invite Rahul Shah to connect" on a "People you may know" card names someone
+  // else: such a button must never be clicked for this lead.
+  function namesSomeoneElse(el, first) {
+    const m = (el.getAttribute('aria-label') || '').match(/invite\s+(.+?)\s+to\s+connect/i)
+    return Boolean(m && first && !m[1].toLowerCase().includes(first))
+  }
+
+  // The profile's own header card (the block with the person's name).
+  function profileHeaderScope() {
+    const h1 = document.querySelector('main h1') || document.querySelector('h1')
+    return h1?.closest('section') || null
+  }
+
+  // The profile's own Connect button: inside the header card, or labelled with
+  // this lead's name. Never a "Connect" from a recommendations card.
+  function findTopCardConnectButton(leadName) {
+    const first = leadFirstName(leadName)
+    const scope = profileHeaderScope()
+    const isConnect = (el) => {
+      const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()
+      const aria = (el.getAttribute('aria-label') || '').trim()
+      const href = (el.getAttribute('href') || '').trim()
+      return /^connect$/i.test(txt) || /invite\s+.+\s+to\s+connect/i.test(aria) || href.includes('/preload/custom-invite/')
+    }
+    const all = getProfileTopCardClickables().filter((el) => isConnect(el) && !namesSomeoneElse(el, first))
+    if (all.length === 0) return null
+    const named = (el) => Boolean(first) && (el.getAttribute('aria-label') || '').toLowerCase().includes(first)
+    const inScope = (el) => Boolean(scope && scope.contains(el))
+    return (
+      all.find((el) => inScope(el) && named(el)) ||
+      all.find(inScope) ||
+      all.find(named) ||
+      (!scope && !first ? all[0] : null)
+    )
+  }
+
+  async function findConnectInMoreMenu(leadName) {
+    const first = leadFirstName(leadName)
+    const scope = profileHeaderScope()
+    const moreBtns = getProfileTopCardClickables().filter((el) => {
+      const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()
+      const aria = (el.getAttribute('aria-label') || '').trim()
+      return /^more$/i.test(txt) || /more actions/i.test(aria)
+    })
+    const moreBtn = moreBtns.find((el) => scope && scope.contains(el)) || moreBtns[0]
+    if (!moreBtn) return null
+    moreBtn.click()
+    await sleep(800)
+    const items = [
+      ...document.querySelectorAll(
+        '.artdeco-dropdown__content:not([aria-hidden="true"]) div[role="button"], .artdeco-dropdown__content:not([aria-hidden="true"]) button, .artdeco-dropdown__content:not([aria-hidden="true"]) a, [role="menu"] [role="menuitem"], [role="menu"] a, [role="menu"] div[role="button"]',
+      ),
+    ].filter(isVisibleEl)
+    const connect = items.find((el) => {
+      const lbl = getCleanLabel(el)
+      const href = (el.getAttribute('href') || '').trim()
+      return (
+        ((/\bconnect\b/i.test(lbl) && !/disconnect|remove connection/i.test(lbl)) || href.includes('/preload/custom-invite/')) &&
+        !namesSomeoneElse(el, first)
+      )
+    })
+    if (connect) return connect
+    const alreadyConnected = items.some((el) => /remove connection/i.test(getCleanLabel(el)))
+    try {
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    } catch {}
+    return alreadyConnected ? 'already_connected' : null
+  }
+
+  async function waitFor(check, timeoutMs, stepMs = 250) {
+    const start = Date.now()
+    while (Date.now() - start < timeoutMs) {
+      const v = check()
+      if (v) return v
+      await sleep(stepMs)
+    }
+    return check() || null
+  }
+
+  // Returns { sent, method } or { sent: false, reason, stopAll? }.
+  async function trySendConnectionRequest(leadName) {
+    if (profileShowsPending()) return { sent: true, method: 'already_pending' }
+
+    let connectBtn = findTopCardConnectButton(leadName)
+    if (!connectBtn) {
+      const fromMenu = await findConnectInMoreMenu(leadName)
+      if (fromMenu === 'already_connected') return { sent: true, method: 'already_connected' }
+      connectBtn = fromMenu
+    }
+    if (!connectBtn) {
+      return { sent: false, reason: 'No Connect button on this profile (they may only allow Follow)' }
+    }
+
+    connectBtn.click()
+
+    // Wait for the invite dialog, a limit/email dialog, or an instant "Pending".
+    const first = await waitFor(() => {
+      if (profileShowsPending() || inviteSentToastVisible()) return 'sent'
+      const dialogs = findOpenDialogs()
+      if (dialogs.length === 0) return null
+      const text = dialogs.map(dialogText).join(' ')
+      if (/weekly invitation limit|reached the weekly limit|invitation limit/i.test(text)) return 'limit'
+      if (/enter (their|the member'?s) email|know .* email address|to verify .* knows you/i.test(text)) return 'email'
+      if (findInviteDialog()) return 'invite'
+      return null
+    }, 7000)
+
+    if (first === 'sent') return { sent: true, method: 'connect_direct' }
+    if (first === 'limit') {
+      closeOpenModalsQuietly()
+      return {
+        sent: false,
+        reason: "LinkedIn's weekly invitation limit reached. Try again next week.",
+        stopAll: true,
+      }
+    }
+    if (first === 'email') {
+      closeOpenModalsQuietly()
+      return { sent: false, reason: "LinkedIn asks for this person's email before connecting" }
+    }
+    if (first !== 'invite') {
+      closeOpenModalsQuietly()
+      return { sent: false, reason: 'LinkedIn did not open the invite box. Will retry next run.' }
+    }
+
+    const dialog = findInviteDialog()
+    const buttons = [...dialog.querySelectorAll('button')].filter(isEnabledBtn)
+    const sendBtn =
+      buttons.find((b) => /send without a note/i.test(getCleanLabel(b))) ||
+      buttons.find((b) => {
+        const lbl = getCleanLabel(b)
+        return /^send( invitation| now)?$/i.test((b.innerText || '').trim()) && !/note/i.test(lbl)
+      })
+    if (!sendBtn) {
+      closeOpenModalsQuietly()
+      return { sent: false, reason: 'Could not find "Send without a note" in the invite box' }
+    }
+
+    sendBtn.click()
+
+    const confirmed = await waitFor(
+      () => profileShowsPending() || inviteSentToastVisible() || !findInviteDialog(),
+      6000,
+    )
+    if (!confirmed) {
+      closeOpenModalsQuietly()
+      return { sent: false, reason: 'LinkedIn did not confirm the invite' }
+    }
+    // A limit dialog can replace the invite box right after clicking Send.
+    const after = findOpenDialogs().map(dialogText).join(' ')
+    if (/weekly invitation limit|reached the weekly limit/i.test(after)) {
+      closeOpenModalsQuietly()
+      return {
+        sent: false,
+        reason: "LinkedIn's weekly invitation limit reached. Try again next week.",
+        stopAll: true,
+      }
+    }
+    await sleep(800)
+    return { sent: true, method: 'connect_without_note' }
+  }
+
+  async function waitUntilTabVisible(timeoutMs) {
+    if (document.visibilityState === 'visible') return true
+    return Boolean(await waitFor(() => document.visibilityState === 'visible', timeoutMs, 500))
+  }
+
   // ─── ONE-BUTTON SEND + UNIFIED INBOX & DASHBOARD SYNC ──────────────────────
   document.getElementById('lia-send-one-btn').addEventListener('click', async () => {
     const ta = document.getElementById('lia-template-preview')
@@ -1231,9 +1448,11 @@ window.addEventListener('unhandledrejection', (e) => {
     }
     hud.style.cssText = `position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:2147483647;background:${tone};color:#fff;padding:10px 16px;border-radius:999px;box-shadow:0 12px 28px rgba(0,0,0,0.28);display:flex;align-items:center;gap:12px;font-family:system-ui,-apple-system,sans-serif;font-size:12.5px;font-weight:600;max-width:92vw;`
     hud.innerHTML = `
-      <span>${text}</span>
+      <span id="lia-autopilot-hud-text"></span>
       ${showStop ? '<button id="lia-autopilot-stop-btn" style="background:rgba(255,255,255,0.2);color:#fff;border:1px solid rgba(255,255,255,0.45);border-radius:999px;padding:4px 10px;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap">Stop</button>' : ''}
     `
+    // Lead names come from scraped data: set as text, never as HTML.
+    hud.querySelector('#lia-autopilot-hud-text').textContent = String(text)
     const stopBtn = document.getElementById('lia-autopilot-stop-btn')
     if (stopBtn) {
       stopBtn.onclick = async () => {
@@ -1319,9 +1538,19 @@ window.addEventListener('unhandledrejection', (e) => {
     const currentAction = queue[idx]
     if (!currentAction) return
 
+    const isConnect = currentAction.actionType === 'connection_request'
+    const who = currentAction.name || currentAction.profileId
     renderAutopilotHud(
-      `⚡ OutreachAI Autopilot (${idx + 1}/${queue.length}): Sending DM to ${currentAction.name || currentAction.profileId}…`,
+      `⚡ OutreachAI (${idx + 1}/${queue.length}): ${isConnect ? 'Sending connection request to' : 'Messaging'} ${who}… Keep this window open.`,
     )
+
+    // LinkedIn only reacts properly in a tab you can see. The worker window is
+    // opened in front; if it's minimised or covered, wait a little for it.
+    if (!(await waitUntilTabVisible(20000))) {
+      renderAutopilotHud(
+        `⚡ OutreachAI (${idx + 1}/${queue.length}): working in the background. Bring this window to the front if it stalls.`,
+      )
+    }
 
     const readyCheck = await waitForProfileReady()
     if (readyCheck.loggedOut) {
@@ -1352,17 +1581,27 @@ window.addEventListener('unhandledrejection', (e) => {
     }
 
     let outcome = { sent: false, reason: 'not_attempted' }
-    if (currentAction.actionType !== 'connection_request') {
+    if (!isConnect) {
       outcome = await trySendDirectMessage(currentAction.message)
     }
     if (!outcome.sent) {
-      outcome = await trySendConnectWithNote(currentAction.message)
+      // Connection requests always go out "without a note".
+      outcome = await trySendConnectionRequest(currentAction.name)
     }
 
+    const isLast = idx + 1 >= queue.length
     if (outcome.sent) {
+      const doneText =
+        outcome.method === 'already_pending'
+          ? 'Already invited'
+          : outcome.method === 'already_connected'
+            ? 'Already connected'
+            : outcome.method === 'dm' || outcome.method === 'dm_thread'
+              ? 'Message sent'
+              : 'Connection request sent'
       renderAutopilotHud(
-        `✅ Sent (${idx + 1}/${queue.length}) & synced to Inbox! Next lead in ~7s…`,
-        true,
+        `✅ ${doneText} (${idx + 1}/${queue.length}): ${who}. ${isLast ? 'All done!' : 'Next one in a few seconds…'}`,
+        !isLast,
         '#059669',
       )
       await safeRuntimeSendMessage({
@@ -1372,15 +1611,16 @@ window.addEventListener('unhandledrejection', (e) => {
       })
     } else {
       renderAutopilotHud(
-        `⚠️ Could not message ${currentAction.name || currentAction.profileId} (${outcome.reason}) — moving to next…`,
-        true,
-        '#d97706',
+        `⚠️ Skipped ${who}: ${outcome.reason || 'could not send'}${outcome.stopAll ? '' : isLast ? '' : '. Moving to the next one…'}`,
+        !outcome.stopAll && !isLast,
+        outcome.stopAll ? '#dc2626' : '#d97706',
       )
       await safeRuntimeSendMessage({
         type: 'AUTOPILOT_STEP_DONE',
         actionId: currentAction.id,
         ok: false,
-        error: outcome.reason || 'Could not auto-send on profile',
+        error: outcome.reason || 'Could not send on LinkedIn',
+        ...(outcome.stopAll ? { stopAll: true } : {}),
       })
     }
   }

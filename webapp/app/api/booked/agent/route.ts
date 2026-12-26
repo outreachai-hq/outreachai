@@ -288,10 +288,13 @@ export async function POST(req: NextRequest) {
   const emailAccountId = typeof body.emailAccountId === 'string' && body.emailAccountId ? body.emailAccountId : null
   const meetingPageId = typeof body.meetingPageId === 'string' && body.meetingPageId ? body.meetingPageId : null
   const offerBrief = typeof body.offerBrief === 'string' ? body.offerBrief.trim().slice(0, 3000) : ''
-  const companyAddress = typeof body.companyAddress === 'string' ? body.companyAddress.trim().slice(0, 300) || null : null
+  // The setup form no longer asks for an agent name or a mailing address. When a
+  // field isn't sent, the saved value is kept (and new agents get the default).
+  const companyAddress =
+    typeof body.companyAddress === 'string' ? body.companyAddress.trim().slice(0, 300) || null : undefined
   const timezone = typeof body.timezone === 'string' && body.timezone.trim() ? body.timezone.trim() : 'Asia/Kolkata'
   const autoWinDeal = Boolean(body.autoWinDeal)
-  const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : 'Sales Agent'
+  const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : undefined
 
   let deliverabilityWarnings: string[] = []
   if (launch) {
@@ -303,7 +306,10 @@ export async function POST(req: NextRequest) {
     }
     if (offerBrief.length < 15) {
       return NextResponse.json(
-        { error: 'Provide an Offer Brief (15+ chars) so AI outreach stays factually grounded' },
+        {
+          error:
+            'Tell us about your company or what you offer (at least 15 characters), so the AI knows what to write about.',
+        },
         { status: 400 },
       )
     }
@@ -341,7 +347,7 @@ export async function POST(req: NextRequest) {
   })
 
   const data = {
-    name,
+    ...(name !== undefined ? { name } : {}),
     targetRole,
     targetRegion,
     targetKeywords,
@@ -352,7 +358,7 @@ export async function POST(req: NextRequest) {
     dailyNewLeads,
     monthlyBudgetCents,
     offerBrief,
-    companyAddress,
+    ...(companyAddress !== undefined ? { companyAddress } : {}),
     timezone,
     autoWinDeal,
     ...(launch ? { status: 'running', pausedReason: null } : {}),

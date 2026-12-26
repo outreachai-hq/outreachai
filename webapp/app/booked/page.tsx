@@ -271,14 +271,14 @@ export default function BookedPage() {
       const agentJson = await agentRes.json()
       const runsJson = await runsRes.json()
       if (!agentRes.ok) {
-        setError(agentJson.error || 'Failed to load Booked Agent')
+        setError(agentJson.error || 'Could not load the Automate Agent')
         return
       }
       setDash(agentJson)
       setRuns(runsJson.runs ?? [])
       setError(null)
     } catch {
-      setError('Network error loading Booked Agent dashboard')
+      setError('Network error loading the Automate Agent')
     } finally {
       setLoading(false)
     }
@@ -295,7 +295,7 @@ export default function BookedPage() {
       .then(([agentRes, runsRes]) => {
         if (!active) return
         if (!agentRes.ok) {
-          setError(agentRes.data.error || 'Failed to load Booked Agent')
+          setError(agentRes.data.error || 'Could not load the Automate Agent')
         } else {
           setDash(agentRes.data)
           setRuns(runsRes.data.runs ?? [])
@@ -303,7 +303,7 @@ export default function BookedPage() {
         }
       })
       .catch(() => {
-        if (active) setError('Network error loading Booked Agent dashboard')
+        if (active) setError('Network error loading the Automate Agent')
       })
       .finally(() => {
         if (active) setLoading(false)
@@ -892,7 +892,7 @@ export default function BookedPage() {
             <div className="flex flex-wrap items-center gap-2.5">
               <h1 className="text-xl sm:text-2xl font-bold text-gray-900 dark:text-gray-100 flex items-center gap-2">
                 <Bot className="w-6 h-6 text-blue-600" />
-                Booked AI Sales Agent
+                Automate Agent
               </h1>
               {dash?.agent && <StatusBadge status={dash.agent.status} />}
             </div>
