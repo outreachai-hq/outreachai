@@ -178,6 +178,50 @@ describe('Phase 4 /api/booked/* API routes', () => {
     expect(rProOk.status).toBe(200)
   })
 
+  it('POST /api/booked/agent keeps the saved name and address when the form leaves them out', async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({ creditBalanceCents: 5000 } as never)
+    vi.mocked(prisma.bookedAgent.findFirst).mockResolvedValue({ id: 'ag-1', status: 'idle' } as never)
+    vi.mocked(prisma.bookedAgent.update).mockResolvedValue({ id: 'ag-1' } as never)
+
+    const res = await postAgent(
+      new NextRequest('http://localhost/api/booked/agent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetRole: 'CTO',
+          targetRegion: 'India',
+          offerBrief: 'We give fintech apps mutual fund data through one API.',
+          timezone: 'Asia/Kolkata',
+        }),
+      }),
+    )
+    expect(res.status).toBe(200)
+    const data = vi.mocked(prisma.bookedAgent.update).mock.calls.at(-1)?.[0].data as Record<string, unknown>
+    expect(data).not.toHaveProperty('name')
+    expect(data).not.toHaveProperty('companyAddress')
+    expect(data.offerBrief).toBe('We give fintech apps mutual fund data through one API.')
+  })
+
+  it('POST /api/booked/agent asks in plain words for the company info before launching', async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({ creditBalanceCents: 5000 } as never)
+    const res = await postAgent(
+      new NextRequest('http://localhost/api/booked/agent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetRole: 'CTO',
+          targetRegion: 'India',
+          emailAccountId: 'ea-1',
+          meetingPageId: 'mp-1',
+          offerBrief: 'short',
+          launch: true,
+        }),
+      }),
+    )
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toMatch(/Tell us about your company or what you offer/)
+  })
+
   it('PATCH /api/booked/agent supports pause, resume, and run_now', async () => {
     vi.mocked(prisma.bookedAgent.findFirst).mockResolvedValue({
       id: 'ag-1',

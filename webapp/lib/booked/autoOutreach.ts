@@ -38,6 +38,8 @@ export interface AutoOutreachResult {
 const WA_DAILY_CAP = 50
 const WA_MIN_GAP_SEC = 20
 const WA_MAX_GAP_SEC = 45
+/** Browser-side connection request failures are retried on later runs, this many tries in total. */
+export const MAX_LINKEDIN_CONNECT_ATTEMPTS = 3
 
 /** First sentence(s) of the offer brief, short enough for a WhatsApp opener. */
 function shortOffer(text: string, max = 220): string {
@@ -212,7 +214,9 @@ export async function runAutoOutreach(opts: {
     }
   }
 
-  // 3. LinkedIn connection requests (never DMs), once per lead.
+  // 3. LinkedIn connection requests (never DMs), once per lead. A request that
+  //    failed in the browser (page didn't load, window hidden, weekly limit) is
+  //    tried again on the next run, up to MAX_LINKEDIN_CONNECT_ATTEMPTS times.
   const withLinkedIn = reachable.filter((r) => Boolean(r.lead.linkedinUrl))
   if (withLinkedIn.length > 0) {
     const earlier = await prisma.linkedInAction.findMany({
@@ -221,9 +225,19 @@ export async function runAutoOutreach(opts: {
         actionType: 'connection_request',
         leadId: { in: withLinkedIn.map((r) => r.lead.id) },
       },
-      select: { leadId: true },
+      select: { leadId: true, status: true },
     })
-    const requested = new Set(earlier.map((a) => a.leadId))
+    const failedAttempts = new Map<string, number>()
+    const requested = new Set<string | null>()
+    for (const a of earlier) {
+      if (a.status === 'failed') {
+        const n = (failedAttempts.get(a.leadId ?? '') ?? 0) + 1
+        failedAttempts.set(a.leadId ?? '', n)
+        if (n >= MAX_LINKEDIN_CONNECT_ATTEMPTS) requested.add(a.leadId)
+      } else {
+        requested.add(a.leadId)
+      }
+    }
     const leadIds = Array.from(
       new Set(withLinkedIn.map((r) => r.lead.id).filter((id) => !requested.has(id))),
     )

@@ -29,15 +29,13 @@ interface Props {
   onCancel?: () => void
 }
 
-const TIMEZONES = [
-  'Asia/Kolkata',
-  'America/New_York',
-  'America/Los_Angeles',
-  'Europe/London',
-  'Europe/Berlin',
-  'Asia/Singapore',
-  'UTC',
-]
+function detectTimezone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata'
+  } catch {
+    return 'Asia/Kolkata'
+  }
+}
 
 function StatusPill({ ok, label }: { ok: boolean; label: string }) {
   return (
@@ -62,7 +60,6 @@ export function BookedWizard({
   onSaved,
   onCancel,
 }: Props) {
-  const [name, setName] = useState(initialAgent?.name || 'Sales Agent')
   const [targetRole, setTargetRole] = useState(initialAgent?.targetRole || 'CTO')
   const [targetRegion, setTargetRegion] = useState(initialAgent?.targetRegion || 'India')
   const [targetKeywords, setTargetKeywords] = useState(
@@ -70,8 +67,8 @@ export function BookedWizard({
   )
   const [minScore, setMinScore] = useState<number>(initialAgent?.minScore ?? 55)
   const [offerBrief, setOfferBrief] = useState(initialAgent?.offerBrief || '')
-  const [companyAddress, setCompanyAddress] = useState(initialAgent?.companyAddress || '')
-  const [timezone, setTimezone] = useState(initialAgent?.timezone || 'Asia/Kolkata')
+  // Emails go out Mon–Fri 9am–6pm in this timezone: taken from the user's own browser.
+  const [timezone] = useState(() => initialAgent?.timezone || detectTimezone())
   const [emailAccountId, setEmailAccountId] = useState(
     initialAgent?.emailAccountId || emailAccounts[0]?.id || '',
   )
@@ -161,13 +158,11 @@ export function BookedWizard({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name,
           targetRole,
           targetRegion,
           targetKeywords,
           minScore,
           offerBrief,
-          companyAddress,
           timezone,
           emailAccountId: emailAccountId || null,
           meetingPageId: meetingPageId || null,
@@ -180,7 +175,7 @@ export function BookedWizard({
       })
       const data = await res.json()
       if (!res.ok) {
-        setError(data.error || 'Failed to save Booked Agent configuration')
+        setError(data.error || 'Could not save your Automate Agent settings')
         return
       }
       await onSaved()
@@ -196,7 +191,7 @@ export function BookedWizard({
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 dark:border-gray-800 pb-4">
         <div>
           <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">
-            Configure Booked AI Sales Agent
+            Set up your Automate Agent
           </h2>
           <p className="text-sm text-gray-500 dark:text-gray-400">
             Pay only for verified outcomes: $0.05/lead · $2/positive reply · $25/verified meeting
@@ -225,18 +220,7 @@ export function BookedWizard({
         <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
           1. Target Ideal Customer Profile (ICP)
         </h3>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <div>
-            <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
-              Agent Name
-            </label>
-            <input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="w-full rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2 text-sm text-gray-900 dark:text-gray-100"
-              placeholder="Sales Agent"
-            />
-          </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
             <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
               Target Role
@@ -331,52 +315,26 @@ export function BookedWizard({
         )}
       </section>
 
-      {/* Step 2: Offer Brief */}
-      <section className="space-y-3 border-t border-gray-100 dark:border-gray-800 pt-4">
+      {/* Step 2: About your company */}
+      <section className="space-y-2 border-t border-gray-100 dark:border-gray-800 pt-4">
         <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
-          2. Offer Brief & Compliance Identity
+          2. Tell us about your company
         </h3>
-        <div>
-          <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
-            Offer Brief (AI only cites facts, metrics & proof points written here)
-          </label>
-          <textarea
-            rows={3}
-            value={offerBrief}
-            onChange={(e) => setOfferBrief(e.target.value)}
-            placeholder="We help fintech engineering teams catch payment webhook failures before settlement windows. Sandbox setup takes 15 minutes with zero production downtime."
-            className="w-full rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2 text-sm text-gray-900 dark:text-gray-100"
-          />
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
-              Physical Company Mailing Address (CAN-SPAM footer)
-            </label>
-            <input
-              value={companyAddress}
-              onChange={(e) => setCompanyAddress(e.target.value)}
-              placeholder="OutreachAI Inc., 91 Springboard, Bengaluru 560001"
-              className="w-full rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2 text-sm text-gray-900 dark:text-gray-100"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
-              Send Window Timezone (Mon–Fri, 9am–6pm)
-            </label>
-            <select
-              value={timezone}
-              onChange={(e) => setTimezone(e.target.value)}
-              className="w-full rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2 text-sm text-gray-900 dark:text-gray-100"
-            >
-              {TIMEZONES.map((tz) => (
-                <option key={tz} value={tz}>
-                  {tz}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
+        <label htmlFor="booked-offer" className="block text-xs text-gray-600 dark:text-gray-400">
+          What do you want your messages to say? Tell us about your company or what you offer.
+        </label>
+        <textarea
+          id="booked-offer"
+          rows={3}
+          value={offerBrief}
+          onChange={(e) => setOfferBrief(e.target.value)}
+          placeholder="e.g. We give fintech apps mutual fund data through one simple API, so teams launch in days instead of months."
+          className="w-full rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2 text-sm text-gray-900 dark:text-gray-100"
+        />
+        <p className="text-xs text-gray-500 dark:text-gray-400">
+          The AI writes your emails, WhatsApp and LinkedIn messages from this, and won&apos;t make up facts that
+          aren&apos;t here.
+        </p>
       </section>
 
       {/* Step 3: Sending Account + Calendar */}

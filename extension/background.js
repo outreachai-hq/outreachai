@@ -181,30 +181,54 @@ function normalizeActionItem(item) {
   const id = item.actionId || item.id
   const profileId = (item.profileId || '').trim()
   const message = (item.message || '').trim()
-  if (!id || !profileId || !message) return null
+  const actionType = item.actionType === 'connection_request' ? 'connection_request' : 'chat_message'
+  // Connection requests go out without a note, so they don't need a message.
+  if (!id || !profileId || (!message && actionType !== 'connection_request')) return null
   const rawUrl = item.linkedinUrl || item.profileUrl || `https://www.linkedin.com/in/${profileId}`
   return {
     id,
     profileId,
     linkedinUrl: rawUrl,
     message,
-    actionType: item.actionType === 'connection_request' ? 'connection_request' : 'chat_message',
+    actionType,
     name: item.name || profileId,
   }
 }
 
-async function openOrUpdateWorkerTab(tabId, url, makeActive) {
-  if (typeof tabId === 'number') {
+// Per-lead time limit: up to 20s waiting for the window to be visible, ~11s for
+// the profile to load and ~13s for the invite dialog + confirmation.
+const AUTOPILOT_STEP_TIMEOUT_MS = 60000
+// After the user stops the run or closes the worker window, the 2-minute
+// background check must not pop the window straight back up.
+const USER_STOP_PAUSE_MS = 30 * 60 * 1000
+
+// LinkedIn only works reliably in a tab that is on screen, so the autopilot runs
+// in its own window (brought to the front once, at the start of a run) instead
+// of a hidden background tab. The window closes itself when the run is done.
+async function createWorkerWindow(url = 'about:blank') {
+  const win = await chrome.windows.create({ url, focused: true, type: 'normal', width: 1180, height: 900 })
+  return { windowId: win?.id ?? null, tabId: win?.tabs?.[0]?.id ?? null }
+}
+
+async function closeWorkerWindow(state) {
+  if (state?.workerWindowOwned && typeof state.workerWindowId === 'number') {
     try {
-      const updated = await chrome.tabs.update(tabId, {
-        url,
-        ...(makeActive ? { active: true } : {}),
-      })
-      if (updated?.id) return updated.id
+      await chrome.windows.remove(state.workerWindowId)
     } catch {}
   }
-  const created = await chrome.tabs.create({ url, active: makeActive !== false })
-  return created.id ?? null
+}
+
+async function openOrUpdateWorkerTab(state, url) {
+  if (typeof state.workerTabId === 'number') {
+    try {
+      const updated = await chrome.tabs.update(state.workerTabId, { url })
+      if (updated?.id) {
+        return { workerTabId: updated.id, workerWindowId: state.workerWindowId, workerWindowOwned: state.workerWindowOwned }
+      }
+    } catch {}
+  }
+  const created = await createWorkerWindow(url)
+  return { workerTabId: created.tabId, workerWindowId: created.windowId, workerWindowOwned: true }
 }
 
 async function dispatchCurrentAutopilotLead() {
@@ -225,17 +249,22 @@ async function dispatchCurrentAutopilotLead() {
     }
     await chrome.storage.local.set({ autopilotState: finishedState })
 
+    const failed = finishedState.failed || 0
     try {
       chrome.notifications.create(`autopilot_done_${Date.now()}`, {
         type: 'basic',
         iconUrl: 'icons/icon48.png',
-        title: 'OutreachAI: LinkedIn DMs Sent!',
-        message: `Delivered ${finishedState.sent || 0} of ${queue.length} LinkedIn messages & synced to Inbox!`,
+        title: 'OutreachAI: LinkedIn run finished',
+        message: `Done ${finishedState.sent || 0} of ${queue.length}.${failed ? ` ${failed} skipped — see Automate Agent for the reason.` : ''}`,
         priority: 2,
       })
     } catch {}
 
-    if (typeof finishedState.workerTabId === 'number') {
+    if (finishedState.workerWindowOwned) {
+      // Leave the "All done" message on screen for a moment, then close.
+      await new Promise((r) => setTimeout(r, 2500))
+      await closeWorkerWindow(finishedState)
+    } else if (typeof finishedState.workerTabId === 'number') {
       try {
         await chrome.tabs.update(finishedState.workerTabId, {
           url: 'https://www.linkedin.com/messaging/',
@@ -250,24 +279,20 @@ async function dispatchCurrentAutopilotLead() {
   const sep = cleanBase.includes('?') ? '&' : '?'
   const targetUrl = `${cleanBase}${sep}outreachai_auto=1&aid=${encodeURIComponent(currentItem.id)}`
 
-  const workerTabId = await openOrUpdateWorkerTab(
-    autopilotState.workerTabId,
-    targetUrl,
-    idx === 0,
-  )
+  const worker = await openOrUpdateWorkerTab(autopilotState, targetUrl)
 
   await chrome.storage.local.set({
     autopilotState: {
       ...autopilotState,
-      workerTabId,
+      ...worker,
       lastDispatchedAt: Date.now(),
     },
   })
 
-  await chrome.alarms.create('autopilot_watchdog', { when: Date.now() + 32000 })
+  await chrome.alarms.create('autopilot_watchdog', { when: Date.now() + AUTOPILOT_STEP_TIMEOUT_MS })
 }
 
-async function startAutopilotQueue(passedActions, makeFirstTabActive = true) {
+async function startAutopilotQueue(passedActions) {
   const auth = await ensureAutoConnected(false).catch(() => ({ token: null, dashUrl: DEFAULT_BASE }))
   const dashToken = auth?.token
   const dashUrl = auth?.dashUrl || DEFAULT_BASE
@@ -294,20 +319,26 @@ async function startAutopilotQueue(passedActions, makeFirstTabActive = true) {
   await chrome.alarms.clear('autopilot_watchdog')
   await chrome.alarms.create('autopilot_reply_check', { periodInMinutes: 2 })
 
-  let workerTabId = null
-  if (!makeFirstTabActive) {
-    const created = await chrome.tabs.create({ url: 'about:blank', active: false })
-    workerTabId = created.id ?? null
+  // A new run replaces any previous worker window.
+  const { autopilotState: previous } = await chrome.storage.local.get(['autopilotState'])
+  if (previous) {
+    await chrome.storage.local.set({ autopilotState: { ...previous, active: false } })
+    await closeWorkerWindow(previous)
   }
 
+  const worker = await createWorkerWindow()
+
   await chrome.storage.local.set({
+    autopilotPausedUntil: 0,
     autopilotState: {
       active: true,
       queue,
       currentIndex: 0,
       sent: 0,
       failed: 0,
-      workerTabId,
+      workerTabId: worker.tabId,
+      workerWindowId: worker.windowId,
+      workerWindowOwned: true,
       startedAt: Date.now(),
     },
   })
@@ -316,7 +347,7 @@ async function startAutopilotQueue(passedActions, makeFirstTabActive = true) {
   return { ok: true, count: queue.length }
 }
 
-async function stopAutopilotQueue() {
+async function stopAutopilotQueue(pauseMs = 0) {
   await chrome.alarms.clear('autopilot_next')
   await chrome.alarms.clear('autopilot_watchdog')
   const { autopilotState } = await chrome.storage.local.get(['autopilotState'])
@@ -325,8 +356,19 @@ async function stopAutopilotQueue() {
       autopilotState: { ...autopilotState, active: false, stoppedAt: Date.now() },
     })
   }
+  if (pauseMs > 0) {
+    await chrome.storage.local.set({ autopilotPausedUntil: Date.now() + pauseMs })
+  }
   return { ok: true }
 }
+
+// The user closed the worker window mid-run: treat it as "stop".
+chrome.windows.onRemoved.addListener(async (windowId) => {
+  const { autopilotState } = await chrome.storage.local.get(['autopilotState'])
+  if (autopilotState?.active && autopilotState.workerWindowId === windowId) {
+    await stopAutopilotQueue(USER_STOP_PAUSE_MS)
+  }
+})
 
 async function handleAutopilotStepDone({ actionId, ok, error, stopAll }) {
   await chrome.alarms.clear('autopilot_watchdog')
@@ -355,7 +397,9 @@ async function handleAutopilotStepDone({ actionId, ok, error, stopAll }) {
   if (!autopilotState || !autopilotState.active) return { ok: true }
 
   if (stopAll) {
-    await stopAutopilotQueue()
+    // Weekly invite limit: wait a day before the background check retries.
+    const pauseMs = /weekly/i.test(error || '') ? 24 * 60 * 60 * 1000 : USER_STOP_PAUSE_MS
+    await stopAutopilotQueue(pauseMs)
     return { ok: false, stopped: true }
   }
 
@@ -407,7 +451,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'START_LINKEDIN_AUTOPILOT') {
-    startAutopilotQueue(msg.actions, msg.background !== true)
+    startAutopilotQueue(msg.actions)
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, error: err?.message || 'Failed to start autopilot' }))
     return true
@@ -458,10 +502,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sent: 0,
           failed: 0,
           workerTabId: sender?.tab?.id ?? null,
+          // A tab the user opened: never close its window when the run ends.
+          workerWindowId: sender?.tab?.windowId ?? null,
+          workerWindowOwned: false,
           startedAt: Date.now(),
         }
         await chrome.alarms.clear('autopilot_next')
-        await chrome.alarms.create('autopilot_watchdog', { when: Date.now() + 32000 })
+        await chrome.alarms.create('autopilot_watchdog', { when: Date.now() + AUTOPILOT_STEP_TIMEOUT_MS })
         await chrome.alarms.create('autopilot_reply_check', { periodInMinutes: 2 })
         await chrome.storage.local.set({ autopilotState: state })
         sendResponse({ ok: true, state })
@@ -473,7 +520,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'STOP_LINKEDIN_AUTOPILOT') {
-    stopAutopilotQueue()
+    stopAutopilotQueue(USER_STOP_PAUSE_MS)
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, error: err?.message }))
     return true
@@ -509,12 +556,14 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   }
 
   if (alarm.name === 'autopilot_reply_check') {
-    const { autopilotState, dashToken, dashUrl } = await chrome.storage.local.get([
+    const { autopilotState, dashToken, dashUrl, autopilotPausedUntil } = await chrome.storage.local.get([
       'autopilotState',
       'dashToken',
       'dashUrl',
+      'autopilotPausedUntil',
     ])
     if (autopilotState?.active || !dashToken || !dashUrl) return
+    if (typeof autopilotPausedUntil === 'number' && autopilotPausedUntil > Date.now()) return
     try {
       const res = await fetch(`${dashUrl.replace(/\/$/, '')}/api/linkedin-actions?limit=50`, {
         headers: { Authorization: `Bearer ${dashToken}` },
@@ -522,7 +571,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
       if (res.ok) {
         const data = await res.json()
         if (Array.isArray(data.actions) && data.actions.length > 0) {
-          await startAutopilotQueue(data.actions, false)
+          await startAutopilotQueue(data.actions)
         }
       }
     } catch {}
