@@ -6,7 +6,7 @@ import {
   Search, Home, Bot, Users, User, UserSearch, Building2, TrendingUp, Flame,
   Megaphone, GitBranch, Inbox, ListChecks, CheckSquare, Zap, Calendar,
   Newspaper, BarChart2, Activity, Shield, Settings, Download, Plus,
-  FileText, Sparkles, CalendarClock, Mail, Phone, CalendarDays, MessageCircle, CreditCard,
+  FileText, Sparkles, CalendarClock, Mail, Phone, CalendarDays, MessageCircle, // CreditCard, // PAYMENTS OFF
 } from 'lucide-react'
 
 interface CommandItem {
@@ -29,7 +29,8 @@ const COMMANDS: CommandItem[] = [
   { id: 'nav-dashboard', label: 'Home / Dashboard', category: 'Navigate', href: '/dashboard', keywords: 'home overview stats', icon: Home },
   { id: 'nav-booked', label: 'Booked Autonomous Agent', category: 'Navigate', href: '/booked', keywords: 'booked autonomous ai sales agent meetings', icon: CalendarDays },
   { id: 'nav-agent', label: 'AI Agent', category: 'Navigate', href: '/agent', keywords: 'ai copilot write draft', icon: Bot },
-  { id: 'nav-stripe-demo', label: 'Stripe Outcome Billing Demo', category: 'Navigate', href: '/stripe-demo', keywords: 'stripe billing outcome meters credits demo', icon: CreditCard },
+  // PAYMENTS OFF
+  // { id: 'nav-stripe-demo', label: 'Stripe Outcome Billing Demo', category: 'Navigate', href: '/stripe-demo', keywords: 'stripe billing outcome meters credits demo', icon: CreditCard },
   { id: 'nav-contacts', label: 'Contacts', category: 'Navigate', href: '/contacts', keywords: 'people crm database', icon: User },
   { id: 'nav-leads', label: 'Lead Lists', category: 'Navigate', href: '/leads', keywords: 'prospects audience lists', icon: Users },
   { id: 'nav-finder', label: 'LinkedIn Finder', category: 'Navigate', href: '/leads/linkedin-finder', keywords: 'search find linkedin', icon: UserSearch },

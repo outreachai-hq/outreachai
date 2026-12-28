@@ -115,6 +115,11 @@ async function sendViaSmtp(account: EmailAccount, opts: SendOptions): Promise<vo
     secure: (account.smtpPort ?? 587) === 465,
     auth: { user: account.smtpUser!, pass: safeDecrypt(account.smtpPass) ?? '' },
     ignoreTLS: account.smtpPort === 1025, // local MailHog / Mailpit
+    // nodemailer waits up to 2 min to connect and 10 min on a silent socket by
+    // default; a stuck mail server would outlive the request. Fail fast instead.
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 20_000,
   })
   await transport.sendMail({
     from: `"${account.name}" <${account.email}>`,

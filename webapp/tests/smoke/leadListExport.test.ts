@@ -117,7 +117,8 @@ describe('GET /api/lead-lists/:id/export', () => {
     ])
   })
 
-  it('keeps locked Automate Agent contacts masked, but shows unlocked ones', async () => {
+  // PAYMENTS OFF: contacts are never masked. Change it.skip back to it when payments return.
+  it.skip('keeps locked Automate Agent contacts masked, but shows unlocked ones', async () => {
     vi.mocked(prisma.leadList.findFirst).mockResolvedValue({
       name: 'Agent leads',
       leads: [

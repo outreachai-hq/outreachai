@@ -26,17 +26,22 @@ export const ALL_PRO_ENTITLEMENT_KEYS: EntitlementLookupKey[] = Object.values(
   BOOKED_ENTITLEMENTS,
 ).map((e) => e.lookupKey)
 
-const PAID_PLANS = new Set(['pro', 'growth', 'scale'])
+// PAYMENTS OFF
+// const PAID_PLANS = new Set(['pro', 'growth', 'scale'])
 
 export function hasEntitlement(
   user: { plan?: string | null; activeEntitlements?: string[] | null } | null | undefined,
   lookupKey: EntitlementLookupKey,
 ): boolean {
-  if (!user) return false
-  if (Array.isArray(user.activeEntitlements) && user.activeEntitlements.includes(lookupKey)) {
-    return true
-  }
-  return Boolean(user.plan && PAID_PLANS.has(user.plan.toLowerCase()))
+  // PAYMENTS OFF: every Pro feature is open to everyone.
+  void user
+  void lookupKey
+  return true
+  // if (!user) return false
+  // if (Array.isArray(user.activeEntitlements) && user.activeEntitlements.includes(lookupKey)) {
+  //   return true
+  // }
+  // return Boolean(user.plan && PAID_PLANS.has(user.plan.toLowerCase()))
 }
 
 export function getMaxDailyLeadsForUser(

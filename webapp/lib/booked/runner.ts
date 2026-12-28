@@ -2,7 +2,8 @@ import type { Prisma } from '@prisma/client'
 import * as Sentry from '@sentry/nextjs'
 import { Resend } from 'resend'
 import { prisma } from '../prisma'
-import { PRICE_CENTS, chargeOutcome } from '../billing'
+// PAYMENTS OFF: PRICE_CENTS was imported here too
+import { chargeOutcome } from '../billing'
 import { buildAgentMessageId, sendViaAccount } from '../email/transport'
 import { enrichLeadFree } from '../freeEnrichment'
 import { scoreLeadAgainstICP } from '../linkedinScoring'
@@ -26,6 +27,10 @@ import {
   type RunStep,
   transition,
 } from './machine'
+import { withTimeout } from '../withTimeout'
+
+/** Longest a single outside call (search, email check) may take during lead research. */
+const STEP_TIMEOUT_MS = 12_000
 
 export interface RunnerRunRecord {
   id: string
@@ -172,7 +177,7 @@ async function notifyAgentPaused(userId: string, reason: string) {
       from: 'OutreachAI <noreply@outreachai.in>',
       to: user.email,
       subject: 'Your Booked Sales Agent has been paused',
-      html: `<p>Hi ${user.name || 'there'},</p><p>Your Booked AI Sales Agent was paused because: <strong>${reason}</strong>.</p><p><a href="${appUrl}/settings#billing">Top up credits or check settings</a> to resume right where it left off.</p>`,
+      html: `<p>Hi ${user.name || 'there'},</p><p>Your Booked AI Sales Agent was paused because: <strong>${reason}</strong>.</p><p><a href="${appUrl}/booked">Open your agent</a> to resume right where it left off.</p>`,
     })
   } catch (err) {
     console.error('[booked] Failed sending pause alert email:', err)
@@ -212,20 +217,21 @@ async function checkAgentGates(
   }
 
   // Monthly budget cap check
-  if (agent.monthlyBudgetCents !== null) {
-    const monthStart = new Date()
-    monthStart.setUTCDate(1)
-    monthStart.setUTCHours(0, 0, 0, 0)
-    const agg = await prisma.outcome.aggregate({
-      where: { userId: agent.userId, status: 'charged', createdAt: { gte: monthStart } },
-      _sum: { amountCents: true },
-    })
-    const spentThisMonth = agg._sum.amountCents ?? 0
-    if (spentThisMonth >= agent.monthlyBudgetCents) {
-      await pauseAgent(agent.id, agent.userId, 'paused', 'Monthly budget cap reached')
-      return false
-    }
-  }
+  // PAYMENTS OFF: no spend, so no monthly spend cap
+  // if (agent.monthlyBudgetCents !== null) {
+  //   const monthStart = new Date()
+  //   monthStart.setUTCDate(1)
+  //   monthStart.setUTCHours(0, 0, 0, 0)
+  //   const agg = await prisma.outcome.aggregate({
+  //     where: { userId: agent.userId, status: 'charged', createdAt: { gte: monthStart } },
+  //     _sum: { amountCents: true },
+  //   })
+  //   const spentThisMonth = agg._sum.amountCents ?? 0
+  //   if (spentThisMonth >= agent.monthlyBudgetCents) {
+  //     await pauseAgent(agent.id, agent.userId, 'paused', 'Monthly budget cap reached')
+  //     return false
+  //   }
+  // }
 
   // Bounce safety gate (>3% over recent 50 sends when sample >= 20)
   const recentEmails = await prisma.emailMessage.findMany({
@@ -339,7 +345,8 @@ export async function chargeRunOutcome(
     await prisma.bookedAgent.update({
       where: { id: run.agentId },
       data: {
-        totalSpent: { increment: PRICE_CENTS[type] / 100 },
+        // PAYMENTS OFF
+        // totalSpent: { increment: PRICE_CENTS[type] / 100 },
         ...(type === 'positive_reply' && { repliesReceived: { increment: 1 } }),
         ...(type === 'meeting_verified' && { meetingsBooked: { increment: 1 } }),
       },
@@ -478,10 +485,11 @@ export async function topUpAgentLeads(
   })
   if (!agent || !(await checkAgentGates(agent, opts))) return { researched: 0, skipped: 0 }
 
-  if (agent.user.creditBalanceCents < PRICE_CENTS.lead_researched) {
-    await pauseAgent(agent.id, agent.userId, 'out_of_credits', 'Insufficient credits to research leads')
-    return { researched: 0, skipped: 0 }
-  }
+  // PAYMENTS OFF: no credits needed to research leads
+  // if (agent.user.creditBalanceCents < PRICE_CENTS.lead_researched) {
+  //   await pauseAgent(agent.id, agent.userId, 'out_of_credits', 'Insufficient credits to research leads')
+  //   return { researched: 0, skipped: 0 }
+  // }
 
   const todayStart = startOfTodayInTz(agent.timezone)
   const createdToday = await prisma.agentRun.count({
@@ -561,7 +569,8 @@ export async function topUpAgentLeads(
       .filter(Boolean)
       .join(' ')
 
-    const exaResults = await searchExaForLeads(searchQuery, 20).catch(() => [])
+    // Capped so one slow search can't push the request past Vercel's 60 s limit.
+    const exaResults = await withTimeout(searchExaForLeads(searchQuery, 20), STEP_TIMEOUT_MS, []).catch(() => [])
 
     // Cheap filters first (dedupe + ICP score), no network.
     const candidates: Candidate[] = []
@@ -613,13 +622,17 @@ export async function topUpAgentLeads(
       await Promise.all(
         batch.map(async (c) => {
           // Enrich BEFORE creating an AgentRun or billing $0.05 (Decision #4: never bill for predicted emails)
-          c.enrichment = await enrichLeadFree({
-            fullName: c.fullName,
-            company: c.company,
-            headline: c.finalHeadline,
-            linkedinAbout: c.about,
-            linkedinSnippet: c.snippet,
-          }).catch(() => null)
+          c.enrichment = await withTimeout(
+            enrichLeadFree({
+              fullName: c.fullName,
+              company: c.company,
+              headline: c.finalHeadline,
+              linkedinAbout: c.about,
+              linkedinSnippet: c.snippet,
+            }),
+            STEP_TIMEOUT_MS,
+            null,
+          ).catch(() => null)
         }),
       )
 
@@ -699,7 +712,8 @@ export async function topUpAgentLeads(
           where: { id: agent.id },
           data: {
             leadsResearched: { increment: 1 },
-            totalSpent: { increment: PRICE_CENTS.lead_researched / 100 },
+            // PAYMENTS OFF
+            // totalSpent: { increment: PRICE_CENTS.lead_researched / 100 },
           },
         })
         await prisma.agentEvent.create({
@@ -1316,7 +1330,7 @@ export async function executeAgentRun(runId: string) {
 export async function tickAgent(
   agentId: string,
   deadlineMs = Date.now() + 45_000,
-  opts: { manual?: boolean } = {},
+  opts: { manual?: boolean; researchOnly?: boolean } = {},
 ) {
   if (!isBookedEnabled()) {
     return { killed: true, researched: 0, runsProcessed: 0 }
@@ -1328,6 +1342,10 @@ export async function tickAgent(
   })
 
   const { researched } = await topUpAgentLeads(agentId, deadlineMs - 10_000, opts)
+  // Run Now only needs new leads here: it unlocks and contacts them itself right
+  // after. Follow-ups and replies are left to the background tick, so this request
+  // stays short and predictable.
+  if (opts.researchOnly) return { killed: false, researched, runsProcessed: 0 }
   const claimedIds = await claimDueRuns(25, agentId, opts)
 
   let runsProcessed = 0

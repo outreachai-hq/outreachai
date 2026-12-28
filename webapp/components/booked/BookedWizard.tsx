@@ -24,7 +24,7 @@ interface Props {
   initialAgent: BookedAgentConfig | null
   emailAccounts: EmailAccountOption[]
   meetingPages: MeetingPageOption[]
-  balanceCents: number
+  // balanceCents: number // PAYMENTS OFF
   onSaved: () => Promise<void>
   onCancel?: () => void
 }
@@ -56,7 +56,7 @@ export function BookedWizard({
   initialAgent,
   emailAccounts,
   meetingPages,
-  balanceCents,
+  // balanceCents, // PAYMENTS OFF
   onSaved,
   onCancel,
 }: Props) {
@@ -77,7 +77,8 @@ export function BookedWizard({
   )
   const [mode, setMode] = useState<'approve' | 'autopilot'>(initialAgent?.mode || 'autopilot')
   const [dailyNewLeads, setDailyNewLeads] = useState<number>(initialAgent?.dailyNewLeads ?? 20)
-  const [monthlyBudgetDollars, setMonthlyBudgetDollars] = useState<string>(
+  // PAYMENTS OFF: setMonthlyBudgetDollars was the second value here
+  const [monthlyBudgetDollars] = useState<string>(
     initialAgent?.monthlyBudgetCents ? String(initialAgent.monthlyBudgetCents / 100) : '',
   )
   const [autoWinDeal, setAutoWinDeal] = useState<boolean>(initialAgent?.autoWinDeal ?? false)
@@ -194,7 +195,8 @@ export function BookedWizard({
             Set up your Automate Agent
           </h2>
           <p className="text-sm text-gray-500 dark:text-gray-400">
-            Pay only for verified outcomes: $0.05/lead · $2/positive reply · $25/verified meeting
+            {/* PAYMENTS OFF: Pay only for verified outcomes: $0.05/lead · $2/positive reply · $25/verified meeting */}
+            Free to use. Fill this once and the agent does the rest.
           </p>
         </div>
         {onCancel && (
@@ -429,7 +431,7 @@ export function BookedWizard({
       {/* Step 4: Guardrails & Mode */}
       <section className="space-y-3 border-t border-gray-100 dark:border-gray-800 pt-4">
         <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
-          4. Approval Mode & Spend Guardrails
+          4. Approval Mode & Daily Limit
         </h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <button
@@ -478,6 +480,7 @@ export function BookedWizard({
               className="w-full rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2 text-sm text-gray-900 dark:text-gray-100"
             />
           </div>
+          {/* PAYMENTS OFF: monthly spend cap
           <div>
             <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
               Monthly Spend Cap (USD, optional)
@@ -491,6 +494,7 @@ export function BookedWizard({
               className="w-full rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2 text-sm text-gray-900 dark:text-gray-100"
             />
           </div>
+          */}
           <label className="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 pt-5 cursor-pointer">
             <input
               type="checkbox"
@@ -504,6 +508,7 @@ export function BookedWizard({
       </section>
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 dark:border-gray-800 pt-4">
+        {/* PAYMENTS OFF: wallet balance
         <div className="text-xs text-gray-500 dark:text-gray-400">
           Available Balance:{' '}
           <strong className="text-gray-900 dark:text-gray-100">
@@ -515,6 +520,8 @@ export function BookedWizard({
             </Link>
           )}
         </div>
+        */}
+        <div />
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"

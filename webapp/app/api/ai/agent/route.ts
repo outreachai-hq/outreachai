@@ -361,7 +361,9 @@ function buildSystemPrompt(snap: WorkspaceSnapshot, targetListContext?: string):
     targetListContext ? `Selected Target Audience: ${targetListContext}` : '',
     '',
     '=== LIVE WORKSPACE TELEMETRY ===',
-    `Plan: ${snap.plan.toUpperCase()} | Prepaid Wallet: $${(snap.creditBalanceCents / 100).toFixed(2)}`,
+    'Pricing: every feature is free right now. There is no wallet, plan or payment.',
+    // PAYMENTS OFF
+    // `Plan: ${snap.plan.toUpperCase()} | Prepaid Wallet: $${(snap.creditBalanceCents / 100).toFixed(2)}`,
     `Pipeline: ${snap.pipeline.totalCount} total deals (${snap.pipeline.openCount} open worth ${fmtCurrency(snap.pipeline.openValue)}, ${snap.pipeline.wonCount} won worth ${fmtCurrency(snap.pipeline.wonValue)})`,
     `Top Deals:\n${topDealsText}`,
     `Calls: ${snap.calls.totalCount} logged | Avg duration: ${fmtDuration(snap.calls.avgDurationSec)} | Outcomes: ${JSON.stringify(snap.calls.outcomes)}`,
@@ -576,10 +578,11 @@ function buildBuiltInWorkspaceResponse(
   if (asksBooked) {
     sections.push(
       [
-        '### 🤖 Booked AI Agent & Wallet',
+        '### 🤖 Automate Agent',
         `- **Agent Status:** **${snap.booked.status.toUpperCase()}**${snap.booked.targetRole ? ` · Target ICP: *${snap.booked.targetRole}* (${snap.booked.targetRegion || 'Global'})` : ''}`,
-        `- **Prepaid Credit Balance:** **$${(snap.creditBalanceCents / 100).toFixed(2)}** (${snap.plan.toUpperCase()} plan)`,
-        `- **Verified Outcomes:** ${snap.booked.leadsResearched} leads researched · ${snap.booked.positiveReplies} positive replies · **${snap.booked.meetingsVerified} verified meetings** ($${snap.booked.totalSpendUsd.toFixed(2)} total outcome spend)`,
+        // PAYMENTS OFF
+        // `- **Prepaid Credit Balance:** **$${(snap.creditBalanceCents / 100).toFixed(2)}** (${snap.plan.toUpperCase()} plan)`,
+        `- **Verified Outcomes:** ${snap.booked.leadsResearched} leads researched · ${snap.booked.positiveReplies} positive replies · **${snap.booked.meetingsVerified} verified meetings**`,
       ].join('\n'),
     )
   }
@@ -599,7 +602,7 @@ function buildBuiltInWorkspaceResponse(
       snap.campaigns.unreadInboxCount > 0
         ? `Reply to **${snap.campaigns.unreadInboxCount} unread thread(s)** in \`/inbox\` using **AI Suggest** to convert warm replies into booked meetings.`
         : snap.pipeline.openCount > 0
-          ? `Follow up on your **${snap.pipeline.openCount} open pipeline deal(s)** (${fmtCurrency(snap.pipeline.openValue)}) with a booking link or Stripe Payment Link.`
+          ? `Follow up on your **${snap.pipeline.openCount} open pipeline deal(s)** (${fmtCurrency(snap.pipeline.openValue)}) with a booking link.`
           : `Trigger a **Booked Agent** run or send a multi-channel batch to build fresh pipeline.`
 
     return `${sections.join('\n\n')}\n\n**Recommended Next Step:** ${nextAction}`
@@ -612,7 +615,7 @@ function buildBuiltInWorkspaceResponse(
     `- **Leads & Inbox:** **${snap.leads.totalCount} leads** (${snap.leads.hotCount} hot, ${snap.leads.repliedCount} replied) · **${snap.campaigns.unreadInboxCount} unread** inbox threads`,
     `- **Calls:** **${snap.calls.totalCount} calls** logged (avg duration ${fmtDuration(snap.calls.avgDurationSec)})`,
     `- **WhatsApp Hub:** **${snap.whatsapp.chatCount} active chats** · ${snap.whatsapp.messageCount} messages synced`,
-    `- **Booked Agent:** **${snap.booked.status.toUpperCase()}** · ${snap.booked.meetingsVerified} verified meetings, ${snap.booked.positiveReplies} positive replies · Wallet **$${(snap.creditBalanceCents / 100).toFixed(2)}**`,
+    `- **Booked Agent:** **${snap.booked.status.toUpperCase()}** · ${snap.booked.meetingsVerified} verified meetings, ${snap.booked.positiveReplies} positive replies`,
     '',
     '**Ask me anything specific**, such as:',
     '- *"Summarize my pipeline and recent calls"*',

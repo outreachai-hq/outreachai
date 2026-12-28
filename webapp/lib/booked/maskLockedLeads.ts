@@ -38,6 +38,8 @@ export async function maskLockedAgentLeads<T extends MaskableLead>(leads: T[]): 
     const run = runByLead.get(lead.id)
     if (!run || isRunContactUnlocked(run)) return lead
     // Same shape as the lead, only the contact fields are masked/emptied.
-    return { ...applyContactEscrowToLead(lead, false), phone: null } as T
+    // PAYMENTS OFF: phone numbers are shown too
+    // return { ...applyContactEscrowToLead(lead, false), phone: null } as T
+    return applyContactEscrowToLead(lead, false)
   })
 }
