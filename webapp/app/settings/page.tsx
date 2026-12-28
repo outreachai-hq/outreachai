@@ -14,7 +14,8 @@ import { AutoDraftSection } from '@/components/AutoDraftSection'
 import { ConnectEmailForm, type ConnectedEmailAccount } from '@/components/ConnectEmailForm'
 import { useToast } from '@/components/ToastProvider'
 import { useConfirm } from '@/components/ConfirmDialogProvider'
-import { BillingCreditsSection } from '@/components/BillingCreditsSection'
+// PAYMENTS OFF
+// import { BillingCreditsSection } from '@/components/BillingCreditsSection'
 import { DeleteAccountSection } from '@/components/DeleteAccountSection'
 import { useLiveWaPairing } from '@/lib/whatsapp/useLiveWaPairing'
 
@@ -903,7 +904,7 @@ export default function SettingsPage() {
     {
       label: 'Account',
       items: [
-        { id: 'billing', label: 'Billing' },
+        // { id: 'billing', label: 'Billing' }, // PAYMENTS OFF
         { id: 'password', label: 'Password' },
         { id: 'account', label: 'Profile' },
         { id: 'danger-zone', label: 'Delete Account' },
@@ -987,12 +988,14 @@ export default function SettingsPage() {
           >
             <Phone className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> Calls &amp; Dialer
           </Link>
+          {/* PAYMENTS OFF: link to billing
           <Link
             href="/billing"
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition-colors"
           >
             Plans &amp; Billing <ArrowRight className="w-3.5 h-3.5" />
           </Link>
+          */}
         </div>
       </div>
 
@@ -1837,8 +1840,9 @@ export default function SettingsPage() {
           )}
         </div>
 
-        {/* Billing & Credits */}
+        {/* PAYMENTS OFF: Billing & Credits
         <BillingCreditsSection hidden={!isSectionVisible('billing')} returnPath="/settings" />
+        */}
         <DeleteAccountSection hidden={!isSectionVisible('danger-zone')} />
 
         {/* Account */}

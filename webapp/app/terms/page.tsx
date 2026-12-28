@@ -104,10 +104,10 @@ export default function TermsPage() {
       </section>
 
       <section className="mb-8">
-        <h2 className="text-xl font-semibold mb-3">6A. Booked Agent Outcome Pricing, Credits &amp; Disputes</h2>
+        <h2 className="text-xl font-semibold mb-3">6A. Automate Agent</h2>
         <ul className="list-disc pl-6 space-y-2 leading-relaxed">
-          <li><strong>Outcome-based pricing:</strong> When using the Booked AI Sales Agent, charges are deducted from your prepaid credit balance strictly on verified milestones: <strong>$0.05</strong> per qualified lead with a verified non-predicted email, <strong>$2.00</strong> per high-confidence positive reply, and <strong>$25.00</strong> per meeting confirmed for 48 hours after its scheduled end time.</li>
-          <li><strong>Disputes &amp; no-shows:</strong> You may report a prospect no-show or dispute an outcome within 7 days of the charge directly in the Booked Agent Outcomes ledger for an immediate credit balance refund.</li>
+          {/* PAYMENTS OFF: <li><strong>Outcome-based pricing:</strong> When using the Booked AI Sales Agent, charges are deducted from your prepaid credit balance strictly on verified milestones: <strong>$0.05</strong> per qualified lead with a verified non-predicted email, <strong>$2.00</strong> per high-confidence positive reply, and <strong>$25.00</strong> per meeting confirmed for 48 hours after its scheduled end time.</li> */}
+          {/* PAYMENTS OFF: <li><strong>Disputes &amp; no-shows:</strong> You may report a prospect no-show or dispute an outcome within 7 days of the charge directly in the Booked Agent Outcomes ledger for an immediate credit balance refund.</li> */}
           <li><strong>Sending compliance:</strong> You are responsible for accurate company mailing address details and ensuring your offer brief contains truthful, verifiable claims. All automated emails include one-click RFC 8058 unsubscribe headers.</li>
         </ul>
       </section>

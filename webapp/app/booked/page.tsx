@@ -1,6 +1,6 @@
 'use client'
 
-import { type ReactNode, useCallback, useEffect, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import {
   AlertTriangle,
@@ -10,16 +10,15 @@ import {
   CheckCircle2,
   Clock,
   Copy,
-  CreditCard,
+  // CreditCard, // PAYMENTS OFF
   ExternalLink,
   Info,
   Loader2,
   Lock,
   Mail,
   MessageCircle,
-  Pause,
   Play,
-  RefreshCw,
+  Square,
   Search,
   Settings2,
   ShieldCheck,
@@ -89,6 +88,64 @@ const STEP_LABEL: Record<string, string> = Object.fromEntries(
 interface RunReport extends AutoOutreachSummary {
   found: number
   linkedinStarted: boolean
+  /** Steps the server cut short at its 60 s limit. Work done before that is saved. */
+  cutOff: number
+  stopped: boolean
+  targetReached: boolean
+  dailyTarget: number
+}
+
+interface AgentCallResult {
+  ok: boolean
+  /** The server gave up (60 s limit / gateway error / network drop) before answering. */
+  cutOff: boolean
+  error: string | null
+  json: Record<string, unknown> & {
+    result?: AutoOutreachSummary
+    tick?: { killed?: boolean; researched?: number }
+    leadsToday?: number
+    dailyTarget?: number
+  }
+}
+
+/**
+ * One Run step on the server. A request the server cut off at its time limit comes
+ * back as an HTML/text error page, not JSON: that's reported as `cutOff`, so the run
+ * carries on instead of showing a vague "Could not run the agent".
+ */
+async function callAgentAction(action: 'run_now' | 'auto_outreach'): Promise<AgentCallResult> {
+  try {
+    const res = await fetch('/api/booked/agent', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action }),
+    })
+    const text = await res.text()
+    let json: AgentCallResult['json'] = {}
+    try {
+      json = text ? JSON.parse(text) : {}
+    } catch {
+      json = {}
+    }
+    if (res.ok) return { ok: true, cutOff: false, error: null, json }
+    const serverError = typeof json.error === 'string' ? json.error : null
+    const cutOff = !serverError && (res.status >= 500 || res.status === 408)
+    return {
+      ok: false,
+      cutOff,
+      error: serverError ?? (cutOff ? null : `The server answered with an error (${res.status}).`),
+      json,
+    }
+  } catch {
+    return { ok: false, cutOff: true, error: null, json: {} }
+  }
+}
+
+/** Every Run step is safe to repeat, so a step the server cut short is tried once more. */
+async function callAgentActionWithRetry(action: 'run_now' | 'auto_outreach'): Promise<AgentCallResult> {
+  const first = await callAgentAction(action)
+  if (first.ok || !first.cutOff) return first
+  return callAgentAction(action)
 }
 
 function emptySummary(): AutoOutreachSummary {
@@ -187,7 +244,8 @@ function StatusBadge({ status }: { status: string }) {
         map[status] || map.idle
       }`}
     >
-      {status.replace(/_/g, ' ')}
+      {/* PAYMENTS OFF: agents that stopped for lack of credits just show as paused */}
+      {status === 'out_of_credits' ? 'paused' : status.replace(/_/g, ' ')}
     </span>
   )
 }
@@ -195,7 +253,7 @@ function StatusBadge({ status }: { status: string }) {
 function formatFriendlyRunError(raw: string | null): string | null {
   if (!raw) return null
   if (/401|authentication_error|invalid x-api-key|No AI provider/i.test(raw)) {
-    return 'Ready to send — click "Run Now" above to message this lead.'
+    return 'Ready to send — click "Run Agent" above to message this lead.'
   }
   return raw.length > 120 ? `${raw.slice(0, 117)}…` : raw
 }
@@ -362,71 +420,86 @@ export default function BookedPage() {
     }
   }
 
+  // Set by the Stop button; the run ends after the step that is running finishes.
+  const stopRequested = useRef(false)
+
   /**
-   * Run Now, fully automatic: find new leads, then unlock every lead and contact each one
-   * by email, WhatsApp (when we have their number) and a LinkedIn connection request.
+   * The one Run Agent button. It picks up where the last run left off:
+   *   1. unlock and contact every lead that was already found but not contacted yet,
+   *   2. find new leads, only while today's target isn't reached,
+   *   3. unlock and contact those new leads.
+   * Every step is saved on the server as it happens, so stopping (or a step the
+   * server cut short) never loses work: the next click simply continues.
    */
   async function handleRunNow() {
+    stopRequested.current = false
     setBusyAction('run_now')
     setActionMsg(null)
     setError(null)
     setRunReport(null)
     setEmailSetupBanner(false)
 
-    const patch = async (action: 'run_now' | 'auto_outreach') => {
-      const res = await fetch('/api/booked/agent', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action }),
-      })
-      return { res, json: await res.json().catch(() => ({})) }
+    let total = emptySummary()
+    let found = 0
+    let cutOff = 0
+    let fatal: string | null = null
+    let targetReached = false
+    let dailyTarget = 0
+
+    // Unlock + email / WhatsApp / LinkedIn for every lead that still needs it.
+    const contactEveryone = async (step: string) => {
+      for (let pass = 0; pass < 15; pass++) {
+        if (stopRequested.current) return
+        setRunProgress(
+          total.emailsSent > 0 ? `${step} ${plural(total.emailsSent, 'email')} sent so far…` : `${step}…`,
+        )
+        const out = await callAgentActionWithRetry('auto_outreach')
+        if (!out.ok || !out.json.result) {
+          if (out.cutOff) cutOff++
+          else fatal = out.error || 'Could not contact the leads'
+          return
+        }
+        total = mergeSummary(total, out.json.result)
+        if (!total.more) return
+        await refreshAll()
+      }
     }
 
     try {
-      // 1. Find leads. One server pass researches ~10–15 leads in its time budget; keep
-      //    going (max 4 passes) until today's target is met or a pass finds nothing new.
-      setRunProgress('Step 1 of 2: finding new leads…')
-      let { res, json } = await patch('run_now')
-      if (!res.ok) {
-        setError(json.error || 'Could not run the agent')
-        return
-      }
-      if (json.tick?.killed) {
-        setError('The agent service is switched off right now (BOOKED_ENABLED=false).')
-        return
-      }
-      let found = json.tick?.researched ?? 0
-      for (let pass = 1; pass < 4; pass++) {
-        const target = json.dailyTarget ?? 0
-        const today = json.leadsToday ?? 0
-        if (!target || today >= target || (json.tick?.researched ?? 0) === 0) break
-        setRunProgress(`Step 1 of 2: finding new leads… ${today} of ${target} for today`)
-        await refreshAll()
-        ;({ res, json } = await patch('run_now'))
-        if (!res.ok) break
-        found += json.tick?.researched ?? 0
-      }
-      await refreshAll()
+      // 1. Leads found earlier that were never contacted (e.g. the last run stopped halfway).
+      await contactEveryone('Step 1 of 3: unlocking and contacting the leads you already found')
 
-      // 2. Unlock and contact every lead. Each pass has a time budget; repeat while there is more.
-      setRunProgress('Step 2 of 2: unlocking leads and sending email, WhatsApp and LinkedIn requests…')
-      let total = emptySummary()
-      for (let pass = 0; pass < 8; pass++) {
-        const out = await patch('auto_outreach')
-        if (!out.res.ok || !out.json.result) {
-          setError(out.json.error || 'Could not contact the leads')
+      // 2. New leads, only while today's target isn't reached yet.
+      for (let pass = 0; pass < 4 && !fatal && !stopRequested.current; pass++) {
+        setRunProgress(
+          found > 0 ? `Step 2 of 3: finding new leads… ${found} found so far` : 'Step 2 of 3: finding new leads…',
+        )
+        const out = await callAgentActionWithRetry('run_now')
+        if (!out.ok) {
+          if (out.cutOff) cutOff++
+          else fatal = out.error || 'Could not search for new leads'
           break
         }
-        total = mergeSummary(total, out.json.result as AutoOutreachSummary)
-        if (!total.more) break
-        setRunProgress(
-          `Step 2 of 2: contacting leads… ${plural(total.emailsSent, 'email')} sent so far`,
-        )
+        if (out.json.tick?.killed) {
+          fatal = 'The agent service is switched off right now (BOOKED_ENABLED=false).'
+          break
+        }
+        const researched = out.json.tick?.researched ?? 0
+        found += researched
+        dailyTarget = out.json.dailyTarget ?? 0
+        targetReached = dailyTarget > 0 && (out.json.leadsToday ?? 0) >= dailyTarget
+        if (targetReached || researched === 0) break
         await refreshAll()
       }
 
-      // 3. If the Chrome extension is listening on this page, start the LinkedIn requests now;
-      //    otherwise it picks them up from the queue on its own within 2 minutes.
+      // 3. Contact the leads that were just found.
+      if (found > 0 && !fatal) {
+        await refreshAll()
+        await contactEveryone('Step 3 of 3: unlocking and contacting the new leads')
+      }
+
+      // LinkedIn requests: if the Chrome extension is listening on this page it starts
+      // them now; otherwise it picks them up from the queue on its own within 2 minutes.
       let linkedinStarted = false
       if (total.linkedinItems.length > 0) {
         const handoff = await triggerExtensionAutopilot(total.linkedinItems, null, { openTab: false })
@@ -445,55 +518,66 @@ export default function BookedPage() {
         }
       }
 
+      if (fatal) setError(fatal)
       if (total.emailNeedsSetup) setEmailSetupBanner(true)
-      setRunReport({ ...total, found, linkedinStarted })
+      setRunReport({
+        ...total,
+        found,
+        linkedinStarted,
+        cutOff,
+        stopped: stopRequested.current,
+        targetReached,
+        dailyTarget,
+      })
     } catch {
-      setError('Network error while running the agent')
+      setError('Network error while running the agent. Nothing is lost: click Run Agent again to continue.')
     } finally {
+      stopRequested.current = false
       setBusyAction(null)
       setRunProgress(null)
       await refreshAll()
     }
   }
 
-  async function handleCreateDealPaymentLink(run: AgentRunSummary) {
-    setBusyAction(`deallink_${run.id}`)
-    setError(null)
-    setActionMsg(null)
-    try {
-      const res = await fetch('/api/stripe/deal-link', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          runId: run.id,
-          amountCents: 250000,
-          currency: 'usd',
-          createQuote: true,
-        }),
-      })
-      const json = await res.json().catch(() => ({}))
-      if (!res.ok || !json.url) {
-        const msg = json.error || 'Could not generate Stripe Payment Link'
-        setError(msg)
-        toast({ title: 'Payment Link failed', description: msg, variant: 'error' })
-        return
-      }
-      navigator.clipboard?.writeText(json.url).catch(() => {})
-      const msg = `Copied Stripe Payment Link (${json.url})${json.quoteId ? ` + finalized Quote ${json.quoteId}` : ''}! CRM Deal auto-marks Closed Won when paid.`
-      setActionMsg(msg)
-      toast({
-        title: 'Stripe Payment Link Copied!',
-        description: 'Link + Quote copied to clipboard. Deal auto-marks Closed Won on payment.',
-        variant: 'success',
-      })
-      await refreshAll()
-    } catch {
-      setError('Network error generating Stripe Payment Link')
-      toast({ title: 'Network error generating Stripe Payment Link', variant: 'error' })
-    } finally {
-      setBusyAction(null)
-    }
-  }
+  // PAYMENTS OFF: Stripe payment links
+  // async function handleCreateDealPaymentLink(run: AgentRunSummary) {
+  //   setBusyAction(`deallink_${run.id}`)
+  //   setError(null)
+  //   setActionMsg(null)
+  //   try {
+  //     const res = await fetch('/api/stripe/deal-link', {
+  //       method: 'POST',
+  //       headers: { 'Content-Type': 'application/json' },
+  //       body: JSON.stringify({
+  //         runId: run.id,
+  //         amountCents: 250000,
+  //         currency: 'usd',
+  //         createQuote: true,
+  //       }),
+  //     })
+  //     const json = await res.json().catch(() => ({}))
+  //     if (!res.ok || !json.url) {
+  //       const msg = json.error || 'Could not generate Stripe Payment Link'
+  //       setError(msg)
+  //       toast({ title: 'Payment Link failed', description: msg, variant: 'error' })
+  //       return
+  //     }
+  //     navigator.clipboard?.writeText(json.url).catch(() => {})
+  //     const msg = `Copied Stripe Payment Link (${json.url})${json.quoteId ? ` + finalized Quote ${json.quoteId}` : ''}! CRM Deal auto-marks Closed Won when paid.`
+  //     setActionMsg(msg)
+  //     toast({
+  //       title: 'Stripe Payment Link Copied!',
+  //       description: 'Link + Quote copied to clipboard. Deal auto-marks Closed Won on payment.',
+  //       variant: 'success',
+  //     })
+  //     await refreshAll()
+  //   } catch {
+  //     setError('Network error generating Stripe Payment Link')
+  //     toast({ title: 'Network error generating Stripe Payment Link', variant: 'error' })
+  //   } finally {
+  //     setBusyAction(null)
+  //   }
+  // }
 
   async function handleSendWhatsApp(run: AgentRunSummary) {
     setBusyAction(`wa_${run.id}`)
@@ -597,7 +681,9 @@ export default function BookedPage() {
         return
       }
       const metered = json.meteredOutcome
-        ? ` · $${((json.meteredOutcome.amountCents ?? 200) / 100).toFixed(2)} positive_reply metered via Stripe!`
+        ? ' · counted as a positive reply'
+        // PAYMENTS OFF
+        // ? ` · $${((json.meteredOutcome.amountCents ?? 200) / 100).toFixed(2)} positive_reply metered via Stripe!`
         : ''
       const msg = `Classified inbound WhatsApp from ${run.lead.firstName} as "${json.classification}"${metered}`
       setActionMsg(msg)
@@ -629,10 +715,13 @@ export default function BookedPage() {
       }
       const fullName = `${json.lead?.firstName ?? ''} ${json.lead?.lastName ?? ''}`.trim()
       const emailStr = json.lead?.email ? ` (${json.lead.email})` : ''
-      const priceUsd = ((json.chargedCents ?? 150) / 100).toFixed(2)
+      // PAYMENTS OFF
+      // const priceUsd = ((json.chargedCents ?? 150) / 100).toFixed(2)
       const msg = json.alreadyUnlocked
         ? `Contact already unlocked: ${fullName}${emailStr}`
-        : `Unlocked Contact Escrow for ${fullName}${emailStr} — $${priceUsd} metered via Stripe Billing!`
+        : `Unlocked ${fullName}${emailStr}`
+        // PAYMENTS OFF
+        // : `Unlocked Contact Escrow for ${fullName}${emailStr} — $${priceUsd} metered via Stripe Billing!`
       setActionMsg(msg)
       toast({ title: 'Contact Unlocked', description: msg, variant: 'success' })
       await refreshAll()
@@ -644,33 +733,34 @@ export default function BookedPage() {
     }
   }
 
-  async function handleDisputeOutcome(outcomeId: string) {
-    setBusyAction(`refund_${outcomeId}`)
-    setError(null)
-    try {
-      const res = await fetch('/api/billing/refund', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ outcomeId, reason: 'Customer dispute via Booked Ledger' }),
-      })
-      const json = await res.json()
-      if (!res.ok) {
-        const msg = json.error || 'Could not process refund dispute'
-        setError(msg)
-        toast({ title: 'Dispute failed', description: msg, variant: 'error' })
-        return
-      }
-      const msg = `Refunded $${((json.refundCents ?? 0) / 100).toFixed(2)} back to your credit balance.`
-      setActionMsg(msg)
-      toast({ title: 'Outcome Refunded', description: msg, variant: 'success' })
-      await refreshAll()
-    } catch {
-      setError('Network error submitting dispute')
-      toast({ title: 'Network error submitting dispute', variant: 'error' })
-    } finally {
-      setBusyAction(null)
-    }
-  }
+  // PAYMENTS OFF: refunds
+  // async function handleDisputeOutcome(outcomeId: string) {
+  //   setBusyAction(`refund_${outcomeId}`)
+  //   setError(null)
+  //   try {
+  //     const res = await fetch('/api/billing/refund', {
+  //       method: 'POST',
+  //       headers: { 'Content-Type': 'application/json' },
+  //       body: JSON.stringify({ outcomeId, reason: 'Customer dispute via Booked Ledger' }),
+  //     })
+  //     const json = await res.json()
+  //     if (!res.ok) {
+  //       const msg = json.error || 'Could not process refund dispute'
+  //       setError(msg)
+  //       toast({ title: 'Dispute failed', description: msg, variant: 'error' })
+  //       return
+  //     }
+  //     const msg = `Refunded $${((json.refundCents ?? 0) / 100).toFixed(2)} back to your credit balance.`
+  //     setActionMsg(msg)
+  //     toast({ title: 'Outcome Refunded', description: msg, variant: 'success' })
+  //     await refreshAll()
+  //   } catch {
+  //     setError('Network error submitting dispute')
+  //     toast({ title: 'Network error submitting dispute', variant: 'error' })
+  //   } finally {
+  //     setBusyAction(null)
+  //   }
+  // }
 
   async function handleNoShowDispute(runId: string) {
     setBusyAction(`noshow_${runId}`)
@@ -881,7 +971,8 @@ export default function BookedPage() {
   }
 
   const showWizard = editingWizard || (!loading && dash && !dash.agent)
-  const unlockPrice = ((runs[0]?.unlockPriceCents ?? 150) / 100).toFixed(2)
+  // PAYMENTS OFF
+  // const unlockPrice = ((runs[0]?.unlockPriceCents ?? 150) / 100).toFixed(2)
 
   return (
     <AppShell>
@@ -900,7 +991,7 @@ export default function BookedPage() {
               Finds leads for you and contacts them by email, WhatsApp and LinkedIn, then books the meeting.
             </p>
             {dash?.agent && (
-              <p className="text-xs text-gray-400 flex items-center gap-1.5">
+              <p className="text-xs text-gray-400 flex flex-wrap items-center gap-1.5">
                 <Clock className="w-3.5 h-3.5" />
                 Last ran {formatRelativeAge(dash.heartbeat.lastTickAt)}
                 {dash.heartbeat.stale && (
@@ -908,44 +999,60 @@ export default function BookedPage() {
                     Heartbeat overdue (&gt;20m)
                   </span>
                 )}
+                <span aria-hidden="true">·</span>
+                {/* Background work (replies, follow-ups, new leads every 15 min). Run Agent works either way. */}
+                {dash.agent.status === 'running' ? (
+                  <>
+                    Also runs by itself every 15 min
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() => void runAgentCommand('pause')}
+                      className="font-medium text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50"
+                    >
+                      Turn off
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    Automatic runs are off
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() => void runAgentCommand('resume')}
+                      className="font-medium text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50"
+                    >
+                      Turn on
+                    </button>
+                  </>
+                )}
               </p>
             )}
           </div>
 
           {dash?.agent && !showWizard && (
             <div className="flex flex-wrap items-center gap-2">
-              {dash.agent.status === 'running' ? (
+              {busyAction === 'run_now' ? (
                 <button
                   type="button"
-                  disabled={busyAction !== null}
-                  onClick={() => runAgentCommand('pause')}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-800 dark:text-gray-200 hover:bg-gray-50 disabled:opacity-50"
+                  onClick={() => {
+                    stopRequested.current = true
+                    setRunProgress('Stopping after the current step… everything done so far is saved.')
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:bg-rose-900/30 dark:text-rose-300 dark:border-rose-800/50"
                 >
-                  <Pause className="w-4 h-4" /> Pause
+                  <Square className="w-4 h-4" /> Stop
                 </button>
               ) : (
                 <button
                   type="button"
                   disabled={busyAction !== null}
-                  onClick={() => runAgentCommand('resume')}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50"
+                  onClick={() => void handleRunNow()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50"
                 >
-                  <Play className="w-4 h-4" /> Start / Resume
+                  <Play className="w-4 h-4" /> Run Agent
                 </button>
               )}
-              <button
-                type="button"
-                disabled={busyAction !== null}
-                onClick={() => void handleRunNow()}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50"
-              >
-                {busyAction === 'run_now' ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <RefreshCw className="w-4 h-4" />
-                )}
-                Run Now
-              </button>
               <button
                 type="button"
                 onClick={() => setEditingWizard(true)}
@@ -964,14 +1071,17 @@ export default function BookedPage() {
           </div>
         )}
 
-        {dash?.agent?.pausedReason && dash.agent.status !== 'running' && (
+        {/* PAYMENTS OFF: the old "no credits" message is hidden */}
+        {dash?.agent?.pausedReason && dash.agent.status !== 'running' && dash.agent.status !== 'out_of_credits' && (
           <div className="rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 px-4 py-3 text-sm text-amber-800 dark:text-amber-200 flex items-center justify-between gap-3 flex-wrap">
             <span>
               <strong>Agent paused:</strong> {dash.agent.pausedReason}
             </span>
+            {/* PAYMENTS OFF: link to billing
             <Link href="/billing" className="text-blue-700 dark:text-blue-300 font-medium underline">
               Check Billing & Credits
             </Link>
+            */}
           </div>
         )}
 
@@ -1002,17 +1112,31 @@ export default function BookedPage() {
               </button>
             </div>
             <ul className="space-y-1.5 text-sm text-gray-700 dark:text-gray-300">
+              {runReport.stopped && (
+                <ReportLine tone="info">
+                  Stopped by you. Everything done so far is saved: click Run Agent to continue from here.
+                </ReportLine>
+              )}
               <ReportLine tone={runReport.found > 0 ? 'ok' : 'info'}>
                 {runReport.found > 0
                   ? `${plural(runReport.found, 'new lead')} found.`
-                  : 'No new leads this time (today’s target may already be met). The leads you already have were handled below.'}
+                  : runReport.targetReached
+                    ? `Today’s goal of ${plural(runReport.dailyTarget, 'new lead')} is already reached, so no new search was needed. More leads come tomorrow.`
+                    : 'No new leads found this time. The leads you already had were handled below.'}
               </ReportLine>
-              {runReport.unlocked > 0 && (
-                <ReportLine tone="ok">
-                  {plural(runReport.unlocked, 'lead')} unlocked · ${(runReport.unlockedCents / 100).toFixed(2)} charged
-                  from your credits.
+              {runReport.cutOff > 0 && (
+                <ReportLine tone="warn">
+                  One step took longer than the server allows and was cut short. Nothing was lost: click Run Agent
+                  again and it continues where it stopped.
                 </ReportLine>
               )}
+              {runReport.unlocked > 0 && (
+                <ReportLine tone="ok">
+                  {plural(runReport.unlocked, 'lead')} unlocked.
+                  {/* PAYMENTS OFF: · ${(runReport.unlockedCents / 100).toFixed(2)} charged from your credits. */}
+                </ReportLine>
+              )}
+              {/* PAYMENTS OFF: no credits message
               {runReport.lockedNoCredits > 0 && (
                 <ReportLine tone="warn">
                   Not enough credits to unlock {plural(runReport.lockedNoCredits, 'lead')}, so they were not
@@ -1022,6 +1146,7 @@ export default function BookedPage() {
                   </Link>
                 </ReportLine>
               )}
+              */}
               {runReport.emailsSent > 0 && (
                 <ReportLine tone="ok">{plural(runReport.emailsSent, 'email')} sent.</ReportLine>
               )}
@@ -1038,7 +1163,7 @@ export default function BookedPage() {
               )}
               {runReport.emailsLeft > 0 && !runReport.emailNeedsSetup && runReport.emailErrors.length === 0 && (
                 <ReportLine tone="info">
-                  {plural(runReport.emailsLeft, 'email')} still to send. Click Run Now again to send them.
+                  {plural(runReport.emailsLeft, 'email')} still to send. Click Run Agent again to send them.
                 </ReportLine>
               )}
               {runReport.whatsappQueued > 0 && (
@@ -1128,7 +1253,7 @@ export default function BookedPage() {
             initialAgent={dash.agent}
             emailAccounts={dash.emailAccounts}
             meetingPages={dash.meetingPages}
-            balanceCents={dash.balanceCents}
+            // balanceCents={dash.balanceCents} // PAYMENTS OFF
             onSaved={async () => {
               setEditingWizard(false)
               await refreshAll()
@@ -1139,6 +1264,7 @@ export default function BookedPage() {
           <>
             {/* KPI Summary Cards */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {/* PAYMENTS OFF: wallet balance card
               <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-4 space-y-2">
                 <div className="flex items-center justify-between text-xs text-gray-500">
                   <span>Credit Balance</span>
@@ -1156,50 +1282,62 @@ export default function BookedPage() {
                   </Link>
                 </div>
               </div>
+              */}
+              <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-4 space-y-1">
+                <span className="text-xs text-gray-500">Drafts to Approve</span>
+                <p className="text-2xl font-bold text-gray-900 dark:text-gray-100">{dash.pendingDraftsCount}</p>
+                <Link href="/outreach-queue" className="text-xs text-blue-600 dark:text-blue-400 font-medium hover:underline">
+                  Open queue
+                </Link>
+              </div>
 
               <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-4 space-y-1">
-                <span className="text-xs text-gray-500">Leads Researched ($0.05)</span>
+                <span className="text-xs text-gray-500">Leads Researched</span>
                 <p className="text-2xl font-bold text-gray-900 dark:text-gray-100">
                   {(dash as BookedDashboardData & { countsByType?: Record<string, number> })
                     .countsByType?.lead_researched ?? dash.agent.leadsResearched}
                 </p>
                 <p className="text-xs text-gray-500">
-                  Spend: ${(dash.spendByType.lead_researched / 100).toFixed(2)} · ICP &ge; {dash.agent.minScore}
+                  {/* PAYMENTS OFF: Spend: ${(dash.spendByType.lead_researched / 100).toFixed(2)} · */}
+                  ICP &ge; {dash.agent.minScore}
                 </p>
               </div>
 
               <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-4 space-y-1">
                 <span className="text-xs text-gray-500 flex items-center gap-1">
-                  Positive Replies ($2.00) <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+                  Positive Replies <Sparkles className="w-3.5 h-3.5 text-amber-500" />
                 </span>
                 <p className="text-2xl font-bold text-gray-900 dark:text-gray-100">
                   {(dash as BookedDashboardData & { countsByType?: Record<string, number> })
                     .countsByType?.positive_reply ?? dash.agent.repliesReceived}
                 </p>
+                {/* PAYMENTS OFF: spend
                 <p className="text-xs text-gray-500">
                   Spend: ${(dash.spendByType.positive_reply / 100).toFixed(2)}
                 </p>
+                */}
               </div>
 
               <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-4 space-y-1">
                 <span className="text-xs text-gray-500 flex items-center gap-1">
-                  Verified Meetings ($25) <CalendarCheck className="w-3.5 h-3.5 text-emerald-600" />
+                  Verified Meetings <CalendarCheck className="w-3.5 h-3.5 text-emerald-600" />
                 </span>
                 <p className="text-2xl font-bold text-gray-900 dark:text-gray-100">
                   {(dash as BookedDashboardData & { countsByType?: Record<string, number> })
                     .countsByType?.meeting_verified ?? dash.agent.meetingsBooked}
                 </p>
+                {/* PAYMENTS OFF: spend
                 <p className="text-xs text-gray-500">
                   Spend: ${(dash.spendByType.meeting_verified / 100).toFixed(2)}
                 </p>
+                */}
               </div>
             </div>
 
             {/* What Run Now does, and which accounts it uses */}
             <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-4 space-y-3">
               <p className="text-sm text-gray-700 dark:text-gray-300">
-                <strong className="text-gray-900 dark:text-gray-100">Run Now</strong> finds new leads, unlocks each one
-                (${unlockPrice} per lead from your credits) and contacts them by email, by WhatsApp when we found their
+                <strong className="text-gray-900 dark:text-gray-100">Run Agent</strong> finds new leads and contacts them by email, by WhatsApp when we found their
                 number, and with a LinkedIn connection request.
               </p>
               <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-gray-600 dark:text-gray-400">
@@ -1289,7 +1427,7 @@ export default function BookedPage() {
                     : 'border-transparent text-gray-500 hover:text-gray-800'
                 }`}
               >
-                Outcomes & Disputes ({dash.outcomes.length})
+                Outcomes ({dash.outcomes.length})
               </button>
             </div>
 
@@ -1322,7 +1460,7 @@ export default function BookedPage() {
 
                 {runs.length === 0 ? (
                   <div className="p-8 text-center text-sm text-gray-500">
-                    No leads in this view yet. Click <strong>Run Now</strong> above or check your ICP configuration.
+                    No leads in this view yet. Click <strong>Run Agent</strong> above or check your ICP configuration.
                   </div>
                 ) : (
                   <div className="divide-y divide-gray-100 dark:divide-gray-800">
@@ -1431,14 +1569,14 @@ export default function BookedPage() {
                                 disabled={busyAction !== null}
                                 onClick={() => void handleSimulateWhatsAppReply(r)}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800 disabled:opacity-50 transition-colors cursor-pointer"
-                                title="Simulate inbound prospect WhatsApp reply → AI classification → $2.00 Stripe meter → booking link reply"
+                                title="Simulate inbound prospect WhatsApp reply → AI classification → booking link reply"
                               >
                                 {busyAction === `wa_sim_${r.id}` ? (
                                   <Loader2 className="w-3 h-3 animate-spin" />
                                 ) : (
                                   <Sparkles className="w-3 h-3" />
                                 )}
-                                WA Reply ($2)
+                                WA Reply
                               </button>
                             </>
                           )}
@@ -1460,6 +1598,7 @@ export default function BookedPage() {
                               Connect
                             </button>
                           )}
+                          {/* PAYMENTS OFF: Stripe payment link button
                           <button
                             type="button"
                             disabled={busyAction !== null}
@@ -1474,6 +1613,7 @@ export default function BookedPage() {
                             )}
                             Payment Link
                           </button>
+                          */}
                           <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300">
                             {STEP_LABEL[r.currentStep] ?? r.currentStep.replace(/_/g, ' ')}
                           </span>
@@ -1495,7 +1635,7 @@ export default function BookedPage() {
               <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 divide-y divide-gray-100 dark:divide-gray-800">
                 {dash.outcomes.length === 0 ? (
                   <div className="p-8 text-center text-sm text-gray-500">
-                    No billable outcomes recorded yet. You only pay when qualified leads are found, replied, or verified.
+                    Nothing here yet. Leads found, positive replies and verified meetings will show up here.
                   </div>
                 ) : (
                   dash.outcomes.map((o) => {
@@ -1506,7 +1646,8 @@ export default function BookedPage() {
                       <div key={o.id} className="p-3 sm:p-4 flex flex-wrap items-center justify-between gap-3">
                         <div className="min-w-0 space-y-0.5">
                           <p className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">
-                            {o.type.replace(/_/g, ' ')} — ${(o.amountCents / 100).toFixed(2)}
+                            {o.type.replace(/_/g, ' ')}
+                            {/* PAYMENTS OFF: — ${(o.amountCents / 100).toFixed(2)} */}
                           </p>
                           <p className="text-xs text-gray-500 truncate">
                             {leadLabel} · {new Date(o.createdAt).toLocaleString()}
@@ -1520,8 +1661,10 @@ export default function BookedPage() {
                                 : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
                             }`}
                           >
-                            {o.status}
+                            {/* PAYMENTS OFF: {o.status} */}
+                            {o.status === 'refunded' ? 'reversed' : 'done'}
                           </span>
+                          {/* PAYMENTS OFF: refund button
                           {o.status === 'charged' && (
                             <button
                               type="button"
@@ -1532,6 +1675,7 @@ export default function BookedPage() {
                               Dispute / Refund
                             </button>
                           )}
+                          */}
                           {o.agentRun?.bookingId && !o.agentRun.meetingVerified && (
                             <button
                               type="button"

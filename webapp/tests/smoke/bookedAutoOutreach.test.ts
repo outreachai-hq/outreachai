@@ -18,7 +18,10 @@ vi.mock('@/lib/booked/runner', async (importActual) => ({
   sendAgentEmailForRun: (...a: unknown[]) => sendEmailMock(...a),
   tickAgent: (...a: unknown[]) => tickAgentMock(...a),
 }))
-vi.mock('@/lib/booked/replyPoller', () => ({ pollAllConfiguredImapAccounts: async () => [] }))
+const pollMock = vi.fn(async () => [] as unknown[])
+vi.mock('@/lib/booked/replyPoller', () => ({
+  pollAllConfiguredImapAccounts: (...a: unknown[]) => pollMock(...(a as [])),
+}))
 vi.mock('@/lib/linkedinQueue', () => ({
   queueLinkedInActions: (...a: unknown[]) => queueLinkedInMock(...a),
 }))
@@ -334,8 +337,29 @@ describe('Run Now API + runner', () => {
     vi.mocked(prisma.bookedAgent.findUnique).mockResolvedValue({ id: 'ag-1', status: 'paused' } as never)
     const res = await patch('run_now')
     expect(res.status).toBe(200)
-    expect(tickAgentMock).toHaveBeenCalledWith('ag-1', expect.any(Number), { manual: true })
+    // Research only: Run Agent unlocks and contacts the new leads itself right after.
+    expect(tickAgentMock).toHaveBeenCalledWith('ag-1', expect.any(Number), { manual: true, researchOnly: true })
+    // Research must end well before Vercel's 60 s limit.
+    const deadline = tickAgentMock.mock.calls[0][1] as number
+    expect(deadline - Date.now()).toBeLessThanOrEqual(42_000)
   })
+
+  it('run_now still answers when checking replies hangs (capped at 8 s)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      tickAgentMock.mockResolvedValue({ killed: false, researched: 0, runsProcessed: 0 })
+      vi.mocked(prisma.bookedAgent.findUnique).mockResolvedValue({ id: 'ag-1', status: 'paused' } as never)
+      pollMock.mockReturnValueOnce(new Promise(() => {}))
+      const pending = patch('run_now')
+      await vi.advanceTimersByTimeAsync(8_000)
+      const res = await pending
+      expect(res.status).toBe(200)
+      expect(tickAgentMock).toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
 
   it('a manual pass researches for a paused agent; the background tick does not', async () => {
     vi.mocked(prisma.bookedAgent.findUnique).mockResolvedValue({

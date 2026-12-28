@@ -50,7 +50,9 @@ describe('WhatsApp Baileys Engine, /api/v2/wa Gateway & Booked WhatsApp Outreach
       },
       false,
     )
-    expect(escrowed.phone).toBe('+91 •••• ••10')
+    // PAYMENTS OFF: contacts are never masked
+    // expect(escrowed.phone).toBe('+91 •••• ••10')
+    expect(escrowed.phone).toBe('+919876543210')
   })
 
   it('serves GET /api/v2/wa/health and authenticates Bearer / session requests', async () => {

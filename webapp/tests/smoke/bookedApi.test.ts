@@ -97,7 +97,7 @@ describe('Phase 4 /api/booked/* API routes', () => {
     expect(json.heartbeat.stale).toBe(false)
   })
 
-  it('POST /api/booked/agent validates inputs, blocks 0-credit launch with 402, and saves config', async () => {
+  it('POST /api/booked/agent validates inputs, launches with 0 credits while payments are off, and saves config', async () => {
     vi.mocked(prisma.user.findUnique).mockResolvedValue({ creditBalanceCents: 0 } as never)
     const r402 = await postAgent(
       new NextRequest('http://localhost/api/booked/agent', {
@@ -113,7 +113,9 @@ describe('Phase 4 /api/booked/* API routes', () => {
         }),
       }),
     )
-    expect(r402.status).toBe(402)
+    // PAYMENTS OFF: no credits needed
+    // expect(r402.status).toBe(402)
+    expect(r402.status).toBe(200)
 
     vi.mocked(prisma.user.findUnique).mockResolvedValue({ creditBalanceCents: 5000 } as never)
     vi.mocked(prisma.bookedAgent.findFirst).mockResolvedValue(null as never)
@@ -156,7 +158,9 @@ describe('Phase 4 /api/booked/* API routes', () => {
         }),
       }),
     )
-    expect(r403.status).toBe(403)
+    // PAYMENTS OFF: Pro limits are open to everyone
+    // expect(r403.status).toBe(403)
+    expect(r403.status).toBe(200)
 
     // Pro user with booked_pro_scale_volume entitlement unlocks 120 daily leads
     vi.mocked(prisma.user.findUnique).mockResolvedValue({

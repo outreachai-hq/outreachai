@@ -4,6 +4,9 @@ import { chargeOutcome } from '@/lib/billing'
 import { extractLinkedInProfileId } from '@/lib/linkedinAutoReply'
 import { buildFallbackColdDraft, generateSafeColdDraft } from './drafter'
 import { applyTransition, sendAgentEmailForRun } from './runner'
+import { withTimeout } from '@/lib/withTimeout'
+
+const AI_DRAFT_TIMEOUT_MS = 15_000
 
 /** What every outreach helper needs loaded on an AgentRun. */
 export const OUTREACH_RUN_INCLUDE = {
@@ -100,12 +103,18 @@ export async function buildRunEmailDraft(
 
   if (!subject || !emailBody) {
     const senderName = r.agent.user.name || 'Outreach Team'
-    const generated = await generateSafeColdDraft({
-      userId: ctx.userId,
-      offerBrief: r.agent.offerBrief,
-      senderName,
-      lead: r.lead,
-    })
+    // A slow AI provider gets 15 s; after that the plain template is used, so one
+    // draft can't run the request past Vercel's 60 s limit.
+    const generated = await withTimeout(
+      generateSafeColdDraft({
+        userId: ctx.userId,
+        offerBrief: r.agent.offerBrief,
+        senderName,
+        lead: r.lead,
+      }),
+      AI_DRAFT_TIMEOUT_MS,
+      { ok: false as const, draft: null, errors: ['AI draft timed out'] },
+    ).catch(() => ({ ok: false as const, draft: null, errors: ['AI draft failed'] }))
     if (generated.ok) {
       subject = generated.draft.subject
       emailBody = generated.draft.body

@@ -131,7 +131,9 @@ export async function GET(req: NextRequest) {
 
   const safeRuns = runs.map((run) => {
     const unlockReason = getRunUnlockReason(run)
-    const unlocked = unlockReason !== null
+    // PAYMENTS OFF: contacts are never locked
+    // const unlocked = unlockReason !== null
+    const unlocked = true
     const { outcomes: _outcomes, ...rest } = run
     void _outcomes
     return {

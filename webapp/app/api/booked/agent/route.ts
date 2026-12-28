@@ -3,14 +3,15 @@ import { getUserId } from '@/lib/getUserId'
 import { prisma } from '@/lib/prisma'
 import {
   BOOKED_ENTITLEMENTS,
-  PRICE_CENTS,
-  ensureCustomerBudgetAlerts,
+  // PRICE_CENTS, // PAYMENTS OFF
+  // ensureCustomerBudgetAlerts, // PAYMENTS OFF
   getMaxDailyLeadsForUser,
   hasEntitlement,
 } from '@/lib/billing'
 import { checkEmailAccountHealth } from '@/lib/booked/healthCheck'
 import { pollAllConfiguredImapAccounts } from '@/lib/booked/replyPoller'
 import { isBookedEnabled, tickAgent } from '@/lib/booked/runner'
+import { withTimeout } from '@/lib/withTimeout'
 import { startOfTodayInTz } from '@/lib/timezone'
 import { applyContactEscrowToLead, isRunContactUnlocked } from '@/lib/booked/contactEscrow'
 import { runAutoOutreach } from '@/lib/booked/autoOutreach'
@@ -313,12 +314,13 @@ export async function POST(req: NextRequest) {
         { status: 400 },
       )
     }
-    if ((userEntitlementState?.creditBalanceCents ?? 0) < PRICE_CENTS.lead_researched) {
-      return NextResponse.json(
-        { error: 'Add credits in Billing & Credits before launching your Booked Agent' },
-        { status: 402 },
-      )
-    }
+    // PAYMENTS OFF: no credits needed to launch
+    // if ((userEntitlementState?.creditBalanceCents ?? 0) < PRICE_CENTS.lead_researched) {
+    //   return NextResponse.json(
+    //     { error: 'Add credits in Billing & Credits before launching your Booked Agent' },
+    //     { status: 402 },
+    //   )
+    // }
     let health: Awaited<ReturnType<typeof checkEmailAccountHealth>> = null
     try {
       health = await checkEmailAccountHealth({ accountId: emailAccountId, userId, testConnections: false })
@@ -368,14 +370,15 @@ export async function POST(req: NextRequest) {
     ? await prisma.bookedAgent.update({ where: { id: existing.id }, data })
     : await prisma.bookedAgent.create({ data: { userId, status: launch ? 'running' : 'idle', ...data } })
 
-  if (monthlyBudgetCents && userEntitlementState?.stripeCustomerId) {
-    ensureCustomerBudgetAlerts({
-      customerId: userEntitlementState.stripeCustomerId,
-      monthlyBudgetCents,
-    }).catch((err) => {
-      console.warn('[booked/agent] Could not sync Stripe budget alerts:', err)
-    })
-  }
+  // PAYMENTS OFF: no Stripe budget alerts
+  // if (monthlyBudgetCents && userEntitlementState?.stripeCustomerId) {
+  //   ensureCustomerBudgetAlerts({
+  //     customerId: userEntitlementState.stripeCustomerId,
+  //     monthlyBudgetCents,
+  //   }).catch((err) => {
+  //     console.warn('[booked/agent] Could not sync Stripe budget alerts:', err)
+  //   })
+  // }
 
   return NextResponse.json({ agent, deliverabilityWarnings })
 }
@@ -425,16 +428,17 @@ export async function PATCH(req: NextRequest) {
         { status: 400 },
       )
     }
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { creditBalanceCents: true },
-    })
-    if ((user?.creditBalanceCents ?? 0) < PRICE_CENTS.lead_researched) {
-      return NextResponse.json(
-        { error: 'Insufficient credits. Top up in Billing & Credits before resuming.' },
-        { status: 402 },
-      )
-    }
+    // PAYMENTS OFF: no credits needed to turn automatic runs on
+    // const user = await prisma.user.findUnique({
+    //   where: { id: userId },
+    //   select: { creditBalanceCents: true },
+    // })
+    // if ((user?.creditBalanceCents ?? 0) < PRICE_CENTS.lead_researched) {
+    //   return NextResponse.json(
+    //     { error: 'Insufficient credits. Top up in Billing & Credits before resuming.' },
+    //     { status: 402 },
+    //   )
+    // }
     const updated = await prisma.bookedAgent.update({
       where: { id: agent.id },
       data: { status: 'running', pausedReason: null },
@@ -446,11 +450,14 @@ export async function PATCH(req: NextRequest) {
     if (!isBookedEnabled()) {
       return NextResponse.json({ error: 'Booked service is globally paused (BOOKED_ENABLED=false)' }, { status: 503 })
     }
+    // Vercel kills this request at 60 s (maxDuration). Everything below is capped so
+    // the request always answers well before that: a killed request loses its reply
+    // and the page could only say "Could not run the agent".
     const startedAt = Date.now()
-    const imapPoll = await pollAllConfiguredImapAccounts(userId).catch(() => [])
-    // ~40 s of research inside the 60 s function limit (was ~15 s, i.e. 3–5 leads per click).
-    // Manual: the click runs one pass even while the agent is paused, without un-pausing it.
-    const tick = await tickAgent(agent.id, startedAt + 52_000, { manual: true })
+    const imapPoll = await withTimeout(pollAllConfiguredImapAccounts(userId), 8_000, []).catch(() => [])
+    // Research only, ~30 s of searching. Manual: works even while the agent is paused,
+    // without un-pausing it. The page unlocks and contacts the new leads right after.
+    const tick = await tickAgent(agent.id, startedAt + 42_000, { manual: true, researchOnly: true })
     const freshAgent = await prisma.bookedAgent.findUnique({ where: { id: agent.id } })
     const createdToday = await prisma.agentRun.count({
       where: { agentId: agent.id, createdAt: { gte: startOfTodayInTz(agent.timezone) } },
@@ -470,13 +477,15 @@ export async function PATCH(req: NextRequest) {
     if (!isBookedEnabled()) {
       return NextResponse.json({ error: 'Booked service is globally paused (BOOKED_ENABLED=false)' }, { status: 503 })
     }
-    // Unlock every found lead, then email / WhatsApp / LinkedIn-connect them. Leaves
-    // headroom under maxDuration; the page calls again while `more` is true.
+    // Unlock every found lead, then email / WhatsApp / LinkedIn-connect them. No new
+    // email starts after 25 s, and one email can take up to ~25 s more (AI draft and
+    // mail server are both capped), so the reply always beats the 60 s limit. The
+    // page calls again while `more` is true.
     const result = await runAutoOutreach({
       userId,
       agentId: agent.id,
       origin: (req.nextUrl ?? new URL(req.url)).origin,
-      deadlineMs: Date.now() + 45_000,
+      deadlineMs: Date.now() + 25_000,
     })
     return NextResponse.json({ ok: true, result })
   }

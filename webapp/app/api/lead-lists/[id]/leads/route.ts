@@ -46,7 +46,7 @@ export async function GET(
     if (unlocked) return lead
     return {
       ...applyContactEscrowToLead(lead, false),
-      phone: null,
+      // phone: null, // PAYMENTS OFF: phone numbers are shown too
     }
   })
 

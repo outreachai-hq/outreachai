@@ -122,14 +122,16 @@ export function applyContactEscrowToLead<T extends EscrowedLeadFields>(
   unlocked: boolean,
 ): T {
   if (unlocked) return lead
-  return {
-    ...lead,
-    lastName: maskLastName(lead.lastName),
-    email: maskEmail(lead.email),
-    company: maskCompany(lead.company),
-    ...(Object.prototype.hasOwnProperty.call(lead, 'phone') ? { phone: maskPhone(lead.phone) } : {}),
-    ...(Object.prototype.hasOwnProperty.call(lead, 'linkedinUrl') ? { linkedinUrl: null } : {}),
-  }
+  // PAYMENTS OFF: contact details are shown without paying to unlock them.
+  return lead
+  // return {
+  //   ...lead,
+  //   lastName: maskLastName(lead.lastName),
+  //   email: maskEmail(lead.email),
+  //   company: maskCompany(lead.company),
+  //   ...(Object.prototype.hasOwnProperty.call(lead, 'phone') ? { phone: maskPhone(lead.phone) } : {}),
+  //   ...(Object.prototype.hasOwnProperty.call(lead, 'linkedinUrl') ? { linkedinUrl: null } : {}),
+  // }
 }
 
 export function getUnlockBuyoutPriceCents(priorMonthlyUnlocks = 0): number {
