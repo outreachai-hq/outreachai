@@ -8,11 +8,13 @@ declare module 'next-auth' {
       isAdmin?: boolean
       isSuperAdmin?: boolean
       loginAt?: number
+      isNewUser?: boolean
     } & DefaultSession['user']
   }
 
   interface User {
     plan?: string
+    isNewUser?: boolean
   }
 }
 
@@ -21,5 +23,6 @@ declare module 'next-auth/jwt' {
     id?: string
     plan?: string
     loginAt?: number
+    isNewUser?: boolean
   }
 }

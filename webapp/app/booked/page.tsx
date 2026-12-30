@@ -42,6 +42,7 @@ import {
   startOneClickLinkedInAutopilot,
   triggerExtensionAutopilot,
 } from '@/lib/linkedinAutopilotClient'
+import { track } from '@/lib/analytics'
 import { CHROME_STORE_URL } from '@/lib/extension'
 import type {
   AgentRunSummary,
@@ -520,6 +521,14 @@ export default function BookedPage() {
 
       if (fatal) setError(fatal)
       if (total.emailNeedsSetup) setEmailSetupBanner(true)
+      void track('Agent Run Finished', {
+        leads_found: found,
+        emails_sent: total.emailsSent,
+        whatsapp_queued: total.whatsappQueued,
+        linkedin_queued: total.linkedinQueued,
+        stopped_by_user: stopRequested.current,
+        had_error: Boolean(fatal) || cutOff > 0,
+      })
       setRunReport({
         ...total,
         found,

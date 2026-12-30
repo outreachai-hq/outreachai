@@ -58,7 +58,7 @@ export default function PrivacyPage() {
 
       <div className="max-w-3xl mx-auto px-4 sm:px-6 py-10 sm:py-16 text-gray-800 break-words">
         <h1 className="text-2xl sm:text-3xl font-bold mb-2">Privacy Policy</h1>
-        <p className="text-sm text-gray-500 mb-8 sm:mb-10">Last updated: December 12, 2026</p>
+        <p className="text-sm text-gray-500 mb-8 sm:mb-10">Last updated: December 30, 2026</p>
 
       <section className="mb-8">
         <h2 className="text-xl font-semibold mb-3">1. Overview</h2>
@@ -72,6 +72,7 @@ export default function PrivacyPage() {
           <li><strong>LinkedIn prospect data:</strong> Name, headline, company, and LinkedIn URL of contacts you choose to save via the Chrome extension.</li>
           <li><strong>Email credentials:</strong> SMTP/IMAP credentials you optionally connect for outreach campaigns. Passwords are encrypted at rest using AES-256-GCM.</li>
           <li><strong>Usage data:</strong> Campaign activity, sent messages, and reply status for your own analytics dashboard.</li>
+          <li><strong>Product analytics:</strong> When you use outreachai.in we record the pages you open and key actions (such as signing in, running the agent, or starting a bulk send), with your account ID, name, email, browser, device and approximate location. We do not send your prospects&rsquo; details or your message content, and we do not record your screen.</li>
           <li><strong>Web app AI API keys:</strong> If you choose to save an Anthropic, OpenAI, or Google (Gemini) API key in dashboard Settings for server-side AI features, it is encrypted at rest using AES-256-GCM in our database and decrypted per request to call your chosen provider.</li>
           <li><strong>Billing &amp; ledger records:</strong> Prepaid credit top-ups, outcome charges, and dispute/refund audit entries when using the Booked AI Sales Agent.</li>
           <li><strong>Extension storage:</strong> In the Chrome extension, your login token and extension AI API key are stored locally in your browser via <code>chrome.storage.local</code> and never transmitted to our servers.</li>
@@ -84,6 +85,7 @@ export default function PrivacyPage() {
           <li>To provide and operate the OutReachAI service.</li>
           <li>To sync LinkedIn contacts you explicitly save to your dashboard.</li>
           <li>To send outreach emails on your behalf using your connected email account.</li>
+          <li>To understand how the product is used and improve it.</li>
           <li>To send transactional emails (e.g. password reset) via Resend.</li>
           <li>We do <strong>not</strong> sell, rent, or share your data with third parties for marketing purposes.</li>
         </ul>
@@ -115,6 +117,7 @@ export default function PrivacyPage() {
           <li><strong>Neon / PostgreSQL</strong> — Primary database hosting</li>
           <li><strong>Vercel</strong> — Application hosting</li>
           <li><strong>Stripe</strong> — Payment checkout, prepaid credit packs, and outcome usage metering</li>
+          <li><strong>Mixpanel</strong> — Product analytics for the web app (pages opened and key actions). Honors your browser&rsquo;s Do Not Track setting</li>
           <li><strong>Exa AI</strong> — Public B2B profile discovery for ICP prospecting</li>
           <li><strong>Resend</strong> — Transactional email delivery and agent pause alerts</li>
           <li><strong>Anthropic / OpenAI / Google (Gemini)</strong> — AI draft generation, reply classification, and objection handling (client-side directly from the Chrome extension, or server-side in the web app using your encrypted Settings key or platform configuration)</li>

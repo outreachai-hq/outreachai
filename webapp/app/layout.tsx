@@ -5,6 +5,7 @@ import "./globals.css";
 import { SessionProvider } from "next-auth/react";
 import { ToastProvider } from "@/components/ToastProvider";
 import { ConfirmDialogProvider } from "@/components/ConfirmDialogProvider";
+import { AnalyticsTracker } from "@/components/AnalyticsTracker";
 import { DEFAULT_GEO_AEO_META, SITE_NAME, SITE_URL } from "@/lib/seo";
 
 const geistSans = Geist({
@@ -324,6 +325,7 @@ export default function RootLayout({
           </>
         )}
         <SessionProvider>
+          <AnalyticsTracker />
           <ToastProvider>
             <ConfirmDialogProvider>{children}</ConfirmDialogProvider>
           </ToastProvider>

@@ -1,3 +1,5 @@
+import { track } from '@/lib/analytics'
+
 /**
  * Browser-side: downloads a lead list as CSV via /api/lead-lists/:id/export.
  * Throws with a readable message when the server refuses, so callers can toast it.
@@ -21,5 +23,6 @@ export async function downloadLeadListCsv(listId: string): Promise<void> {
   document.body.appendChild(a)
   a.click()
   a.remove()
+  void track('Lead List Downloaded')
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }

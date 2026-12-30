@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { signOut } from 'next-auth/react'
 import { AlertTriangle, Loader2, Trash2 } from 'lucide-react'
+import { deleteAnalyticsProfile } from '@/lib/analytics'
 import { cn } from '@/lib/cn'
 
 export function DeleteAccountSection({ hidden = false }: { hidden?: boolean } = {}) {
@@ -21,6 +22,7 @@ export function DeleteAccountSection({ hidden = false }: { hidden?: boolean } = 
         setError(json.error || 'Could not delete account')
         return
       }
+      await deleteAnalyticsProfile()
       await signOut({ callbackUrl: '/' })
     } catch {
       setError('Network error deleting account')

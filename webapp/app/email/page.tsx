@@ -13,6 +13,7 @@ import { Input, Textarea, Select } from '@/components/ui/Input'
 import { useToast } from '@/components/ToastProvider'
 import { useConfirm } from '@/components/ConfirmDialogProvider'
 import { cn } from '@/lib/cn'
+import { track } from '@/lib/analytics'
 import { extractContacts, parseCsv, previewMessage, type ImportResult } from '@/lib/contactImport'
 import { StepCard, SendHistory, SAMPLE_CSV, type BulkEmailJobItem, type WaBroadcastItem, type SendRow } from './components'
 
@@ -293,7 +294,11 @@ export default function BulkMailPage() {
           }),
         }).catch(() => null)
         const d = await res?.json().catch(() => ({}))
-        if (res?.ok) started.push(`${d.job?.totalCount ?? emailContacts.length} emails`)
+        if (res?.ok) {
+          const recipients = d.job?.totalCount ?? emailContacts.length
+          started.push(`${recipients} emails`)
+          void track('Bulk Send Started', { channel: 'email', recipients })
+        }
         else failures.push(`Email: ${d?.error ?? 'could not start. Check your connection and try again.'}`)
       }
 
@@ -316,7 +321,11 @@ export default function BulkMailPage() {
           }),
         }).catch(() => null)
         const d = await res?.json().catch(() => ({}))
-        if (res?.ok && d?.success !== false) started.push(`${d?.data?.totalRecipients ?? phoneContacts.length} WhatsApp messages`)
+        if (res?.ok && d?.success !== false) {
+          const recipients = d?.data?.totalRecipients ?? phoneContacts.length
+          started.push(`${recipients} WhatsApp messages`)
+          void track('Bulk Send Started', { channel: 'whatsapp', recipients })
+        }
         else failures.push(`WhatsApp: ${d?.message ?? 'could not start. Check your connection and try again.'}`)
       }
     } finally {

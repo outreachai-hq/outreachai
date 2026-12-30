@@ -27,6 +27,11 @@ const githubClientId = cleanEnvSecret(process.env.GITHUB_CLIENT_ID)
 const githubClientSecret = cleanEnvSecret(process.env.GITHUB_CLIENT_SECRET)
 const authSecret = cleanEnvSecret(process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET)
 
+// Sign-in right after the account was made = a sign-up (for analytics only).
+const NEW_ACCOUNT_MS = 2 * 60_000
+const isNewAccount = (createdAt: Date | null | undefined) =>
+  Boolean(createdAt && Date.now() - createdAt.getTime() < NEW_ACCOUNT_MS)
+
 const oauthProviders = [
   // ── Google ─────────────────────────────────────────────────────────────────
   // Require BOTH clientId and clientSecret (trimmed) so partial or newline-tainted
@@ -96,7 +101,7 @@ const {
         )
         if (!valid) return null
 
-        return { id: user.id, email: user.email, name: user.name, plan: user.plan }
+        return { id: user.id, email: user.email, name: user.name, plan: user.plan, isNewUser: isNewAccount(user.createdAt) }
       },
     }),
   ],
@@ -163,6 +168,7 @@ const {
         // Stamp when this session was established so an owner "revoke all" (which
         // bumps the global gateEpoch) can invalidate every pre-existing session.
         token.loginAt = Date.now()
+        token.isNewUser = user.isNewUser
       }
 
       // OAuth login — look up DB on initial sign-in
@@ -171,9 +177,10 @@ const {
         try {
           const dbUser = await prisma.user.findUnique({
             where: { email: String(token.email).trim().toLowerCase() },
-            select: { id: true, name: true, plan: true },
+            select: { id: true, name: true, plan: true, createdAt: true },
           })
           if (dbUser) {
+            token.isNewUser = isNewAccount(dbUser.createdAt)
             token.id = dbUser.id
             token.name = dbUser.name ?? token.name
             token.plan = dbUser.plan
@@ -194,6 +201,7 @@ const {
         session.user.isAdmin = isAdminEmail(session.user.email)
         session.user.isSuperAdmin = isSuperAdminEmail(session.user.email)
         session.user.loginAt = typeof token.loginAt === 'number' ? token.loginAt : undefined
+        session.user.isNewUser = token.isNewUser === true
       }
       return session
     },
