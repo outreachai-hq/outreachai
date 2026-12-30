@@ -75,7 +75,7 @@ const STEP_TYPES: { value: StepType; label: string; icon: string; border: string
   { value: 'call_task', label: 'Call Task', icon: '📞', border: 'border-cyan-400', bg: 'bg-cyan-50', text: 'text-cyan-700 dark:text-cyan-400', desc: 'Create manual call task' },
   { value: 'condition', label: 'Condition (If/Else)', icon: '🔀', border: 'border-indigo-400', bg: 'bg-indigo-50', text: 'text-indigo-700 dark:text-indigo-400', desc: 'Branch on lead activity' },
   { value: 'wait', label: 'Wait', icon: '⏰', border: 'border-yellow-400', bg: 'bg-yellow-50', text: 'text-yellow-700 dark:text-yellow-400', desc: 'Wait days between steps' },
-  { value: 'wait_until_accepted', label: 'Wait until accepted', icon: '⏳', border: 'border-amber-400', bg: 'bg-amber-50', text: 'text-amber-700 dark:text-amber-400', desc: 'Wait for LinkedIn accept' },
+  { value: 'wait_until_accepted', label: 'Wait until accepted', icon: '⏳', border: 'border-amber-400', bg: 'bg-amber-50', text: 'text-amber-700 dark:text-amber-400', desc: 'Timed wait — acceptance is not checked' },
 ]
 
 const STEP_BORDER: Record<string, string> = {

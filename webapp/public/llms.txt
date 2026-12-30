@@ -30,7 +30,7 @@ OutreachAI is completely free during beta with no credit card required, no seat 
 
 ## MCP Server for AI Agents (Claude / Autonomous SDRs)
 
-- [MCP Endpoint Health & Tool Manifest](https://outreachai.in/api/mcp): Streamable HTTP JSON-RPC 2.0 MCP server (`outreachai-mcp`) exposing 19 tools across execution (`getPendingSteps`, `executeEmailStep`, `queueLinkedInStep`, `classifyReply`, `pauseLeadOnReply`, `enrichLead`, `batchRunPendingSteps`, `recalculateLeadScores`, `searchAndEnrich`) and intelligence (`getHotLeads`, `suggestReply`, `getCampaignPerformance`, `getDashboardStats`, `getNotifications`, `rankLeadsByPriority`, `getMarketingStats`, `getDeliverabilityReport`, `getCompanyOverview`, `getWarmupStatus`).
+- [MCP Endpoint Health & Tool Manifest](https://outreachai.in/api/mcp): Streamable HTTP JSON-RPC 2.0 MCP server (`outreachai-mcp`) exposing 23 tools across execution (`getPendingSteps`, `executeEmailStep`, `queueLinkedInStep`, `classifyReply`, `pauseLeadOnReply`, `enrichLead`, `batchRunPendingSteps`, `recalculateLeadScores`, `searchAndEnrich`) and intelligence (`getHotLeads`, `suggestReply`, `getCampaignPerformance`, `getDashboardStats`, `getNotifications`, `rankLeadsByPriority`, `getMarketingStats`, `getDeliverabilityReport`, `getCompanyOverview`, `getWarmupStatus`).
 
 ## Optional / Legal & Metadata
 

@@ -73,31 +73,7 @@ const whySwitchCards = [
   {
     icon: '🇮🇳',
     title: 'Built for Indian sales teams',
-    items: ['Free during beta — no per-seat fees', 'Unlimited email accounts included', 'AI with your own Anthropic, OpenAI or Gemini key', 'Support during IST hours', 'No INR/USD conversion headaches', 'LinkedIn-safe automation'],
-  },
-]
-
-const testimonials = [
-  {
-    quote: 'Saleshandy was our first cold email tool. OutreachAI replaced it completely — same warmup quality, but with LinkedIn automation and a CRM built in.',
-    name: 'Nisha Gupta',
-    role: 'Sales Manager, SaaS startup',
-    avatar: 'NG',
-    color: 'bg-pink-500',
-  },
-  {
-    quote: 'We were paying for Saleshandy + a separate LinkedIn tool + HubSpot Starter. OutreachAI replaced all three. The saving was over ₹2 lakh a year.',
-    name: 'Aditya Kumar',
-    role: 'Founder, B2B services',
-    avatar: 'AK',
-    color: 'bg-blue-500',
-  },
-  {
-    quote: 'The workflow automation is what Saleshandy will never build. Reply → auto-create deal in pipeline → create follow-up task. Game changer for us.',
-    name: 'Priya Sharma',
-    role: 'SDR Lead, Series A startup',
-    avatar: 'PS',
-    color: 'bg-emerald-500',
+    items: ['Free during beta — no per-seat fees', 'Unlimited email accounts included', 'AI with your own Anthropic, OpenAI or Gemini key', 'Support during IST hours', 'No INR/USD conversion headaches', 'LinkedIn automation via Chrome extension'],
   },
 ]
 
@@ -123,7 +99,7 @@ const faqs = [
   },
   {
     q: 'Is OutreachAI built for Indian B2B sales teams like Saleshandy?',
-    a: 'Yes. OutreachAI is built in India for Indian founders, agencies, and B2B sales teams with IST-timezone support, LinkedIn-safe semi-automation, and zero USD markup on AI keys.',
+    a: 'Yes. OutreachAI is built in India for Indian founders, agencies, and B2B sales teams with IST-timezone support, LinkedIn automation via Chrome extension, and zero USD markup on AI keys.',
   },
 ]
 
@@ -264,29 +240,6 @@ export default function VsSaleshandyPage() {
                     </li>
                   ))}
                 </ul>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      <section className="py-14 sm:py-20 px-4 sm:px-6 bg-gray-50">
-        <div className="max-w-5xl mx-auto">
-          <div className="text-center mb-8 sm:mb-12">
-            <h2 className="text-2xl sm:text-3xl font-extrabold text-gray-900 tracking-tight mb-3">Teams who switched from Saleshandy</h2>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 md:gap-8">
-            {testimonials.map((t) => (
-              <div key={t.name} className="bg-white rounded-2xl p-5 sm:p-8 border border-gray-100 shadow-sm">
-                <div className="flex gap-1 mb-4">{Array.from({ length: 5 }).map((_, i) => <Star key={i} className="w-4 h-4 fill-amber-400 text-amber-400" />)}</div>
-                <p className="text-gray-700 text-sm leading-relaxed mb-6 italic">&quot;{t.quote}&quot;</p>
-                <div className="flex items-center gap-3">
-                  <div className={`w-10 h-10 rounded-full ${t.color} flex items-center justify-center text-white text-xs font-bold flex-shrink-0`}>{t.avatar}</div>
-                  <div>
-                    <div className="text-sm font-semibold text-gray-900">{t.name}</div>
-                    <div className="text-xs text-gray-400">{t.role}</div>
-                  </div>
-                </div>
               </div>
             ))}
           </div>

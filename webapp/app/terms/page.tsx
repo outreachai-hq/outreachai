@@ -95,7 +95,7 @@ export default function TermsPage() {
 
       <section className="mb-8">
         <h2 className="text-xl font-semibold mb-3">5. LinkedIn Compliance</h2>
-        <p className="leading-relaxed">OutReachAI is designed to operate within LinkedIn&apos;s usage policies. We do not automate clicks or bypass LinkedIn&apos;s controls. You are solely responsible for ensuring your outreach activities comply with LinkedIn&apos;s User Agreement. OutReachAI is not affiliated with LinkedIn Corporation.</p>
+        <p className="leading-relaxed">The OutReachAI browser extension can send connection requests and messages for you, including automatically when you start autopilot. LinkedIn&apos;s User Agreement restricts automated activity, and your account may be restricted. You are solely responsible for ensuring your outreach activities comply with LinkedIn&apos;s User Agreement. OutReachAI is not affiliated with LinkedIn Corporation.</p>
       </section>
 
       <section className="mb-8">

@@ -70,10 +70,10 @@ const ENTRIES: ChangelogEntry[] = [
     badge: 'New',
     badgeColor: 'bg-emerald-100 text-emerald-700',
     title: 'Workflow Automation',
-    description: 'Automate your outreach with an If-This-Then-That engine. 13 triggers × 11 actions with AND conditions.',
+    description: 'Automate your outreach with an If-This-Then-That engine. Triggers and actions with AND conditions.',
     items: [
-      '13 triggers: lead replied, email opened, deal won/lost, booking confirmed, and more',
-      '11 actions: create deal, add tag, create task, send webhook, and more',
+      'Triggers: lead replied, email opened, deal won/lost, booking confirmed, and more',
+      '16 actions: create deal, add tag, create task, send webhook, and more',
       'Visual workflow builder with templates',
       'Run log showing every execution',
     ],

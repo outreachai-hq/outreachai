@@ -135,30 +135,6 @@ const differenceCards = [
   },
 ]
 
-const testimonials = [
-  {
-    quote: 'We were using WebEngage for our app users and still needed a separate tool for B2B outreach. OutreachAI replaced the outreach side completely — sequences, LinkedIn, CRM — all in one.',
-    name: 'Arjun Mehta',
-    role: 'Head of Growth, B2B SaaS',
-    avatar: 'AM',
-    color: 'bg-blue-500',
-  },
-  {
-    quote: 'WebEngage is great for consumer apps. For B2B sales, OutreachAI is the right choice — the LinkedIn automation and pipeline together saved us two tools.',
-    name: 'Priya Sharma',
-    role: 'Sales Lead, Enterprise SaaS',
-    avatar: 'PS',
-    color: 'bg-violet-500',
-  },
-  {
-    quote: 'The free pricing during beta is what got us started. Now we\'ve replaced Lemlist + HubSpot. WebEngage was never really competing — different use case.',
-    name: 'Rohan Desai',
-    role: 'Founder, RevOps startup',
-    avatar: 'RD',
-    color: 'bg-emerald-500',
-  },
-]
-
 function Cell({ value }: { value: boolean | string }) {
   if (value === true) return <span className="flex items-center justify-center"><span className="text-lg">✅</span></span>
   if (value === false) return <span className="flex items-center justify-center"><span className="text-lg">❌</span></span>
@@ -378,36 +354,6 @@ export default function VsWebEngagePage() {
                     </li>
                   ))}
                 </ul>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      {/* Testimonials */}
-      <section className="py-14 sm:py-20 px-4 sm:px-6 bg-gray-50">
-        <div className="max-w-5xl mx-auto">
-          <div className="text-center mb-8 sm:mb-12">
-            <h2 className="text-2xl sm:text-3xl font-extrabold text-gray-900 tracking-tight mb-3">What B2B teams are saying</h2>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 md:gap-8">
-            {testimonials.map((t) => (
-              <div key={t.name} className="bg-white rounded-2xl p-5 sm:p-8 border border-gray-100 shadow-sm">
-                <div className="flex gap-1 mb-4">
-                  {Array.from({ length: 5 }).map((_, i) => (
-                    <Star key={i} className="w-4 h-4 fill-amber-400 text-amber-400" />
-                  ))}
-                </div>
-                <p className="text-gray-700 text-sm leading-relaxed mb-6 italic">&quot;{t.quote}&quot;</p>
-                <div className="flex items-center gap-3">
-                  <div className={`w-10 h-10 rounded-full ${t.color} flex items-center justify-center text-white text-xs font-bold flex-shrink-0`}>
-                    {t.avatar}
-                  </div>
-                  <div>
-                    <div className="text-sm font-semibold text-gray-900">{t.name}</div>
-                    <div className="text-xs text-gray-400">{t.role}</div>
-                  </div>
-                </div>
               </div>
             ))}
           </div>
