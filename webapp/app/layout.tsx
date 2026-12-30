@@ -204,10 +204,10 @@ const GLOBAL_JSON_LD = {
       featureList: [
         "LinkedIn profile visit, connection request, and message automation via Chrome extension",
         "Multi-step cold email sequences with A/B subject line testing and auto-stop on reply",
-        "Automated email warmup and multi-inbox sender rotation",
+        "Email warmup runs and multi-inbox sender rotation",
         "Liquid conditional variables for dynamic personalization",
         "Kanban CRM deal pipeline with revenue and win-rate tracking",
-        "If-This-Then-That workflow automation engine with 13 triggers and 11 actions",
+        "If-This-Then-That workflow automation engine with 16 actions",
         "Built-in meeting scheduler with public booking links and Google Calendar .ics invites",
         "Website visitor IP-to-company tracking and buying-intent signal agents",
         "BYOK AI personalization with Anthropic Claude, OpenAI GPT, and Google Gemini",
@@ -246,7 +246,7 @@ const GLOBAL_JSON_LD = {
           name: "Does OutreachAI support combined LinkedIn and cold email sequences?",
           acceptedAnswer: {
             "@type": "Answer",
-            text: "Yes. OutreachAI runs multi-channel sequences combining SMTP/Gmail cold emails (with A/B testing, inbox rotation, warmup, and auto-stop on reply) with safe LinkedIn actions executed via the OutreachAI Chrome extension (profile visits, connection requests, wait-until-accepted steps, and LinkedIn messages).",
+            text: "Yes. OutreachAI runs multi-channel sequences combining SMTP/Gmail cold emails (with A/B testing, inbox rotation, warmup, and auto-stop on reply) with LinkedIn actions executed via the OutreachAI Chrome extension (profile visits, connection requests, and LinkedIn messages).",
           },
         },
         {
@@ -270,7 +270,7 @@ const GLOBAL_JSON_LD = {
           name: "Does OutreachAI offer an MCP Server for Claude and AI agents?",
           acceptedAnswer: {
             "@type": "Answer",
-            text: "Yes. OutreachAI exposes a Streamable HTTP Model Context Protocol (MCP) server at https://outreachai.in/api/mcp with 19 execution and intelligence tools so Claude Code, Claude Desktop, and custom AI agents can inspect hot leads, execute email steps, queue LinkedIn actions, classify replies, and review campaign performance.",
+            text: "Yes. OutreachAI exposes a Streamable HTTP Model Context Protocol (MCP) server at https://outreachai.in/api/mcp with 23 execution and intelligence tools so Claude Code, Claude Desktop, and custom AI agents can inspect hot leads, execute email steps, queue LinkedIn actions, classify replies, and review campaign performance.",
           },
         },
       ],

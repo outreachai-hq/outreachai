@@ -69,30 +69,6 @@ const whySwitchCards = [
   },
 ]
 
-const testimonials = [
-  {
-    quote: 'We switched from Lemlist after our third seat renewal. OutreachAI does everything and the CRM pipeline means we stopped paying for HubSpot too.',
-    name: 'Sahil Patel',
-    role: 'Head of Sales, B2B SaaS',
-    avatar: 'SP',
-    color: 'bg-violet-500',
-  },
-  {
-    quote: 'The conditional sequence steps are better than Lemlist. And the fact that email warmup is included — not a $29/month add-on — sealed it for me.',
-    name: 'Meera Iyer',
-    role: 'Growth Lead, Series A startup',
-    avatar: 'MI',
-    color: 'bg-blue-500',
-  },
-  {
-    quote: 'Import took 10 minutes. Our reply rates are the same and we saved $1,900 last year.',
-    name: 'Vikram Nair',
-    role: 'Founder, RevOps agency',
-    avatar: 'VN',
-    color: 'bg-emerald-500',
-  },
-]
-
 function Cell({ value }: { value: boolean | string }) {
   if (value === true) return <span className="flex items-center justify-center"><span className="text-emerald-500 text-lg">✅</span></span>
   if (value === false) return <span className="flex items-center justify-center"><span className="text-red-400 text-lg">❌</span></span>
@@ -279,36 +255,6 @@ export default function VsLemlistPage() {
                     </li>
                   ))}
                 </ul>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      {/* Testimonials */}
-      <section className="py-14 sm:py-20 px-4 sm:px-6 bg-white">
-        <div className="max-w-5xl mx-auto">
-          <div className="text-center mb-8 sm:mb-12">
-            <h2 className="text-2xl sm:text-3xl font-extrabold text-gray-900 tracking-tight mb-3">Teams who made the switch</h2>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 md:gap-8">
-            {testimonials.map((t) => (
-              <div key={t.name} className="bg-gray-50 rounded-2xl p-5 sm:p-8 border border-gray-100">
-                <div className="flex gap-1 mb-4">
-                  {Array.from({ length: 5 }).map((_, i) => (
-                    <Star key={i} className="w-4 h-4 fill-amber-400 text-amber-400" />
-                  ))}
-                </div>
-                <p className="text-gray-700 text-sm leading-relaxed mb-6 italic">&quot;{t.quote}&quot;</p>
-                <div className="flex items-center gap-3">
-                  <div className={`w-10 h-10 rounded-full ${t.color} flex items-center justify-center text-white text-xs font-bold flex-shrink-0`}>
-                    {t.avatar}
-                  </div>
-                  <div>
-                    <div className="text-sm font-semibold text-gray-900">{t.name}</div>
-                    <div className="text-xs text-gray-400">{t.role}</div>
-                  </div>
-                </div>
               </div>
             ))}
           </div>

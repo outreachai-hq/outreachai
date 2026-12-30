@@ -109,7 +109,7 @@ export default function AboutPage() {
               </li>
               <li className="flex items-start gap-3">
                 <span className="text-blue-600 font-bold mt-0.5">→</span>
-                <span><strong>LinkedIn-safe by design</strong> — No bots, no click automation, no ToS violations. Your account stays safe.</span>
+                <span><strong>You control sending</strong> — Send LinkedIn messages yourself or turn on autopilot. LinkedIn restricts automation, so use it with care.</span>
               </li>
               <li className="flex items-start gap-3">
                 <span className="text-blue-600 font-bold mt-0.5">→</span>

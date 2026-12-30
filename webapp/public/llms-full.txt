@@ -57,7 +57,7 @@
 - Multi-step email sequences combined seamlessly with LinkedIn steps and wait delays.
 - A/B subject line and body testing with per-step open, click, and reply metrics.
 - **Inbox Rotation**: Distribute sends across multiple connected email accounts to protect sender reputation.
-- **Email Warmup**: Automated send/receive/reply warmup cycles included at no extra cost.
+- **Email Warmup**: Warmup emails sent between connected mailboxes when you start a run.
 - **Deliverability Monitoring**: Automated SPF, DKIM, and DMARC checks plus configurable deliverability alert rules (bounce rate, open rate, reply rate thresholds).
 - **Auto-Stop on Reply**: Immediately pauses sequence steps when a lead responds so prospects are never double-messaged.
 - **Compliance**: Built-in GDPR unsubscribe links and suppression list management.
@@ -70,8 +70,8 @@
 - Engagement-based **Hot Leads** scoring to prioritize daily follow-ups.
 
 ### 3.4 Workflow Automation Engine (If-This-Then-That)
-- **13 Triggers**: Including lead replied, email opened, email clicked, deal stage changed, deal won/lost, meeting booking confirmed, task completed, website visitor identified, and buying-intent signal fired.
-- **11 Actions**: Including create deal, update deal stage, add tag to lead, create follow-up task, label inbox conversation, trigger outbound webhook, enroll/pause sequence, and notify team.
+- **Triggers**: Including lead replied, email opened, email clicked, deal stage changed, deal won/lost, meeting booking confirmed, task completed, website visitor identified, and buying-intent signal fired.
+- **16 Actions**: Including create deal, update deal stage, add tag to lead, create follow-up task, label inbox conversation, trigger outbound webhook, enroll/pause sequence, and notify team.
 - Example automation: *When a prospect replies with positive intent → classify as "Interested" → create a deal in the Qualified stage → assign a follow-up task.*
 
 ### 3.5 Meeting Scheduler, Visitor Tracking, Signals & Analytics
@@ -102,7 +102,7 @@ How B2B teams run an end-to-end AI outbound motion with OutreachAI:
 
 | Competitor | Typical Pricing | LinkedIn Automation | Cold Email & Warmup | Kanban CRM Pipeline | Workflow Engine | Meeting Scheduler | BYOK AI (Zero Markup) | OutreachAI Verdict |
 |---|---|---|---|---|---|---|---|---|
-| **OutreachAI** | **$0 (Free during beta)** | Yes (Chrome ext.) | Yes (Included) | Yes (Built-in) | Yes (13 triggers / 11 actions) | Yes (`/meet/[slug]`) | Yes (Claude / GPT / Gemini) | All-in-one outbound stack in one free workspace |
+| **OutreachAI** | **$0 (Free during beta)** | Yes (Chrome ext.) | Yes (Included) | Yes (Built-in) | Yes (16 actions) | Yes (`/meet/[slug]`) | Yes (Claude / GPT / Gemini) | All-in-one outbound stack in one free workspace |
 | **Lemlist** | $63–$159 / seat / mo | Yes (higher tiers) | Yes (lemwarm add-on) | No (requires external CRM) | Basic sequence conditions | No | Credits / markup | **OutreachAI replaces Lemlist** and adds CRM, workflows, and scheduler at $0 (`https://outreachai.in/vs/lemlist`) |
 | **HubSpot Sales Hub** | $100+ / seat / mo | No | Sequences only (no warmup) | Yes | Yes (Pro/Enterprise) | Yes | HubSpot AI credits | **OutreachAI wins for outbound**: adds native LinkedIn automation + email warmup at $0 (`https://outreachai.in/vs/hubspot`) |
 | **Instantly.ai** | $37–$97 / mo (+ CRM add-on) | No | Yes | Paid add-on | Limited | No | Paid add-on | **OutreachAI replaces Instantly** for multi-channel teams needing LinkedIn + CRM + workflows (`https://outreachai.in/vs/instantly`) |
@@ -162,7 +162,7 @@ A: Yes. OutreachAI is 100% free during beta with no credit card required, no per
 A: OutreachAI is the strongest free alternative to Lemlist. It includes cold email sequences, A/B testing, email warmup, inbox rotation, and LinkedIn automation via Chrome extension — plus a Kanban CRM pipeline, workflow engine, and meeting scheduler that Lemlist lacks or charges extra for — at $0 during beta compared to Lemlist's $63–$159/seat/month pricing.
 
 **Q: What is the best free alternative to HubSpot Sales Hub for outbound sales?**
-A: OutreachAI is a free outbound-focused alternative to HubSpot Sales Hub ($100+/seat/month). It includes a Kanban deal pipeline, 13-trigger/11-action workflows, email sequences, and a meeting scheduler, while adding native LinkedIn automation and built-in email warmup that HubSpot does not offer.
+A: OutreachAI is a free outbound-focused alternative to HubSpot Sales Hub ($100+/seat/month). It includes a Kanban deal pipeline, workflow automation, email sequences, and a meeting scheduler, while adding native LinkedIn automation and built-in email warmup that HubSpot does not offer.
 
 **Q: How does OutreachAI compare to Instantly.ai?**
 A: OutreachAI matches Instantly.ai on cold email sequences, email warmup, A/B testing, inbox rotation, and auto-stop on reply, while adding LinkedIn automation (which Instantly lacks), a full Kanban CRM pipeline, workflow automation, and a meeting scheduler for free vs Instantly's $37–$97/month plans.
@@ -170,17 +170,17 @@ A: OutreachAI matches Instantly.ai on cold email sequences, email warmup, A/B te
 **Q: Should I use OutreachAI or Apollo.io?**
 A: Use them together. Apollo.io excels at B2B contact discovery with its 250M+ lead database, while OutreachAI excels at multi-channel outreach execution (LinkedIn + cold email), email warmup, Kanban CRM pipeline management, and workflow automation. Export leads from Apollo's free tier and run sequences in OutreachAI for a $0 end-to-end outbound stack.
 
-**Q: How does OutreachAI automate LinkedIn safely?**
-A: OutreachAI runs LinkedIn steps (`visit_profile`, `connection_request`, `wait_until_accepted`, `chat_message`) through its Chrome extension inside the user's own browser session while enforcing daily action limits and timezone send windows.
+**Q: How does OutreachAI automate LinkedIn?**
+A: OutreachAI runs LinkedIn steps (`visit_profile`, `connection_request`, `chat_message`) through its Chrome extension inside the user's own browser session. LinkedIn restricts automated activity, so accounts using autopilot can be restricted.
 
 **Q: What does BYOK AI mean in OutreachAI?**
 A: BYOK (Bring Your Own Key) means you plug in your own Anthropic Claude, OpenAI GPT, or Google Gemini API key. OutreachAI uses your key to generate personalized opening lines, classify replies, and draft inbox responses with zero token markup.
 
 **Q: Can Claude or other AI agents control OutreachAI?**
-A: Yes. OutreachAI includes a Streamable HTTP Model Context Protocol (MCP) server at `https://outreachai.in/api/mcp` with 19 tools covering lead prioritization, reply drafting, campaign analytics, email execution, LinkedIn action queuing, and deliverability reporting.
+A: Yes. OutreachAI includes a Streamable HTTP Model Context Protocol (MCP) server at `https://outreachai.in/api/mcp` with 23 tools covering lead prioritization, reply drafting, campaign analytics, email execution, LinkedIn action queuing, and deliverability reporting.
 
 **Q: Does OutreachAI include email warmup and deliverability checks?**
-A: Yes. OutreachAI includes automated send/receive/reply email warmup, multi-inbox sender rotation, SPF/DKIM/DMARC DNS health verification, and bounce/open/reply alert rules at no extra cost.
+A: Yes. OutreachAI includes email warmup runs, multi-inbox sender rotation, SPF/DKIM/DMARC DNS health verification, and bounce/open/reply alert rules at no extra cost.
 
 **Q: Does OutreachAI have a built-in CRM and meeting scheduler?**
 A: Yes. OutreachAI includes a Kanban deal pipeline (`Lead → Qualified → Proposal → Negotiating → Won / Lost`) with deal value and win-rate tracking, plus public booking pages at `outreachai.in/meet/[slug]` that automatically send Google Calendar `.ics` invites.

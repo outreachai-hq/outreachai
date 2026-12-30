@@ -33,11 +33,11 @@ const faqs = [
   },
   {
     q: 'Does OutreachAI have LinkedIn automation?',
-    a: 'Yes. OutreachAI has full LinkedIn automation via a Chrome extension. Features include: visit profile, send connection request, wait until accepted, send LinkedIn message. All steps can be combined in multi-step sequences with conditional branching. The Chrome extension executes LinkedIn actions safely within LinkedIn\'s daily limits.',
+    a: 'Yes. OutreachAI has full LinkedIn automation via a Chrome extension. Features include: visit profile, send connection request, send LinkedIn message. All steps can be combined in multi-step sequences with conditional branching. The Chrome extension executes LinkedIn actions from your browser. LinkedIn restricts automated activity, so accounts using autopilot can be restricted.',
   },
   {
     q: 'Does OutreachAI have email warmup?',
-    a: 'Yes. OutreachAI includes email warmup at no extra cost. It automatically sends, receives, and replies to warmup emails to build sender reputation for new email domains. It also includes SPF/DKIM/DMARC health monitoring and deliverability alert rules.',
+    a: 'Yes. OutreachAI includes email warmup at no extra cost. It sends warmup emails between connected mailboxes when you start a run. It also includes SPF/DKIM/DMARC health monitoring and deliverability alert rules.',
   },
   {
     q: 'Does OutreachAI have a CRM?',
@@ -45,7 +45,7 @@ const faqs = [
   },
   {
     q: 'Does OutreachAI have workflow automation?',
-    a: 'Yes. OutreachAI has a workflow automation engine with 13 triggers and 11 actions. Example: "When a lead replies → create a deal in pipeline (Qualified stage) + create a follow-up task". Triggers include: lead replied, email opened, email clicked, deal won/lost, booking confirmed, task completed, signal fired. Actions include: create deal, change deal stage, add tag to lead, create task, send webhook, label conversation.',
+    a: 'Yes. OutreachAI has a workflow automation engine with 16 actions. Example: "When a lead replies → create a deal in pipeline (Qualified stage) + create a follow-up task". Triggers include: lead replied, email opened, email clicked, deal won/lost, booking confirmed, task completed, signal fired. Actions include: create deal, change deal stage, add tag to lead, create task, send webhook, label conversation.',
   },
   {
     q: 'What AI features does OutreachAI have?',
@@ -182,7 +182,7 @@ export default function AiContextPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {[
               'Cold email sequences with A/B testing',
-              'Email warmup (automated send/receive/reply)',
+              'Email warmup runs between connected mailboxes',
               'Inbox rotation across multiple sender accounts',
               'Auto-stop on reply (never double-message)',
               'GDPR unsubscribe link in every email',
@@ -190,11 +190,11 @@ export default function AiContextPage() {
               'LinkedIn profile visits (Chrome extension)',
               'LinkedIn connection requests automation',
               'LinkedIn message automation',
-              'Wait-until-accepted sequence steps',
+              'Timed wait steps in sequences',
               'Conditional branching in sequences',
               'CRM pipeline — Kanban deal board',
               'Deal tracking (won / lost / probability)',
-              'Workflow automation (13 triggers, 11 actions)',
+              'Workflow automation (16 actions)',
               'Meeting scheduler at /meet/[slug]',
               'Google Calendar .ics invite on booking',
               'Website visitor tracking (JS snippet)',

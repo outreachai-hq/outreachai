@@ -5,22 +5,13 @@ import { useState } from 'react'
 import { CHROME_STORE_URL } from '@/lib/extension'
 import {
   Zap, Users, Check, ChevronDown,
-  Star, ArrowRight, Mail,
+  ArrowRight, Mail,
   TrendingUp, Shield, Globe, Sparkles,
   Flame, Megaphone, Newspaper, Calendar, Puzzle,
   Menu, X,
 } from 'lucide-react'
 
 // ─── Data ────────────────────────────────────────────────────────────────────
-
-const stats = [
-  { value: '12,000+', label: 'Users worldwide' },
-  { value: '4.2M+', label: 'Messages sent' },
-  { value: '38%', label: 'Average reply rate' },
-  { value: '3 min', label: 'To set up a campaign' },
-]
-
-const logos = ['Razorpay', 'Groww', 'Meesho', 'PhysicsWallah', 'Cred', 'Zepto']
 
 const LINKEDIN_FEATURES = [
   {
@@ -36,12 +27,12 @@ const LINKEDIN_FEATURES = [
   {
     icon: Users,
     tag: 'LinkedIn Sequences',
-    title: 'Automate visits, connections, and messages',
-    description: 'Build multi-step LinkedIn sequences: visit a profile → wait → send a connection request → wait until accepted → send a message. All automated, all within LinkedIn\'s limits.',
+    title: 'Queue visits, connections, and messages',
+    description: 'Build multi-step LinkedIn sequences: visit a profile → wait → send a connection request → wait → send a message. Send each one yourself, or start autopilot and the extension sends the queue from your browser.',
     color: 'from-indigo-500 to-violet-600',
     light: 'bg-indigo-50 dark:bg-indigo-950',
     text: 'text-indigo-600',
-    bullets: ['Visit profile → connect → message in sequence', 'Conditional steps (if accepted, then...)', 'AI-personalised messages with {{firstName}}, {{company}}'],
+    bullets: ['Visit profile → connect → message in sequence', 'Conditional steps (opened, clicked, replied)', 'AI-personalised messages with {{firstName}}, {{company}}'],
   },
   {
     icon: Newspaper,
@@ -70,11 +61,11 @@ const EMAIL_FEATURES = [
     icon: Flame,
     tag: 'Email Warmup',
     title: 'Build sender reputation before you blast',
-    description: 'New email domain? OutreachAI automatically sends and replies to warmup emails so your cold outreach lands in inboxes — not spam — from day one.',
+    description: 'New email domain? OutreachAI sends warmup emails between connected mailboxes to help you build up sending volume gradually.',
     color: 'from-orange-400 to-rose-500',
     light: 'bg-orange-50 dark:bg-orange-950',
     text: 'text-orange-600',
-    bullets: ['Automated send/receive/reply cycle', 'Daily ramp-up targets', 'SPF/DKIM/DMARC health check built-in'],
+    bullets: ['Start each warmup run with one click', 'Daily ramp-up targets', 'SPF/DKIM/DMARC health check built-in'],
   },
   {
     icon: Megaphone,
@@ -84,7 +75,7 @@ const EMAIL_FEATURES = [
     color: 'from-pink-500 to-rose-600',
     light: 'bg-pink-50 dark:bg-pink-950',
     text: 'text-pink-600',
-    bullets: ['Bulk sends with open + click tracking', 'A/B test subject lines with auto-winner', 'Unsubscribe compliance built-in'],
+    bullets: ['Bulk sends with open + click tracking', 'A/B test subject lines and send the winner in one click', 'Unsubscribe compliance built-in'],
   },
 ]
 
@@ -103,11 +94,11 @@ const PLATFORM_FEATURES = [
     icon: Zap,
     tag: 'Workflow Automation',
     title: 'If-This-Then-That for your outreach',
-    description: 'Build automations that fire when things happen: a lead replies → create a deal + task. An email is opened 3 times → tag as hot. A booking is confirmed → create a deal. 13 triggers, 11 actions.',
+    description: 'Build automations that fire when things happen: a lead replies → create a deal + task. An email is opened 3 times → tag as hot. A booking is confirmed → create a deal. 16 actions to choose from.',
     color: 'from-amber-400 to-orange-500',
     light: 'bg-amber-50 dark:bg-amber-950',
     text: 'text-amber-600',
-    bullets: ['13 triggers: reply, open, deal won, booking confirmed...', '11 actions: create deal, add tag, create task, webhook...', '6 ready-made templates to start in seconds'],
+    bullets: ['Triggers: reply, open, deal won, booking confirmed...', '16 actions: create deal, add tag, create task, webhook...', '6 ready-made templates to start in seconds'],
   },
   {
     icon: Calendar,
@@ -144,63 +135,25 @@ const steps = [
   },
 ]
 
-const testimonials = [
-  {
-    quote:
-      'We went from 3% to 41% reply rates within a week of switching to OutReachAI. The AI personalisation is genuinely scary good.',
-    name: 'Rohan Mehta',
-    role: 'Head of Growth, Series B SaaS',
-    avatar: 'RM',
-    color: 'bg-violet-500',
-    stars: 5,
-  },
-  {
-    quote:
-      'I run outreach for 4 founders simultaneously. OutReachAI is the only tool that lets me do that without drowning in spreadsheets.',
-    name: 'Priya Nair',
-    role: 'Fractional Sales Lead',
-    avatar: 'PN',
-    color: 'bg-blue-500',
-    stars: 5,
-  },
-  {
-    quote:
-      'Booked 14 discovery calls in my first week. I\'d been manually messaging for months with nothing close to that result.',
-    name: 'Arjun Sharma',
-    role: 'Founder, EdTech Startup',
-    avatar: 'AS',
-    color: 'bg-orange-500',
-    stars: 5,
-  },
-]
-
-const pricingFree = [
-  '50 AI-personalized messages / mo',
-  'Chrome extension included',
-  '2-step sequences',
-  'Basic analytics',
-  'Community support',
-]
-
 const pricingPro = [
-  'Unlimited AI-personalized messages',
+  'AI personalisation with your own API key',
   'Chrome extension included',
-  'Up to 8-step sequences',
+  'Multi-step sequences',
   'Advanced reply analytics',
-  'Team seats (up to 5)',
+  'Team workspaces',
   'CSV lead import & enrichment',
-  'Priority email + chat support',
-  'Zapier / webhook integration',
+  'Email support',
+  'Webhooks (works with Zapier)',
 ]
 
 const faqs = [
   {
     q: 'Does OutReachAI send messages automatically?',
-    a: 'No — to keep your LinkedIn account safe, OutReachAI fills the message box for you and you click Send. Follow-ups are semi-automated: we remind you and pre-fill the message. Full automation is available for email outreach.',
+    a: 'It can. On LinkedIn you can send each message yourself, or start autopilot, which sends your queued connection requests and messages from your own browser. Email sequences send automatically.',
   },
   {
     q: 'Will LinkedIn ban my account?',
-    a: 'OutReachAI is built to work within LinkedIn\'s limits. We never use bots or scrapers that violate ToS. Your messages go through the normal LinkedIn compose box, and our extension mimics natural human behaviour.',
+    a: 'It could. LinkedIn\'s User Agreement restricts automated activity, so using autopilot carries a risk of your account being restricted. Sending messages yourself and keeping volumes low reduces that risk but does not remove it.',
   },
   {
     q: 'What AI models do you support?',
@@ -208,7 +161,7 @@ const faqs = [
   },
   {
     q: 'Can I use this for my whole sales team?',
-    a: 'Yes. The Pro plan supports up to 5 seats. Each team member gets their own Chrome extension login and campaign workspace. Contact us for larger teams.',
+    a: 'Yes. Create a workspace and invite your teammates by email. Each person signs in with their own account.',
   },
   {
     q: 'Is there a free plan?',
@@ -493,34 +446,9 @@ export default function LandingPage() {
             </a>
           </div>
           <div className="-mt-6 md:-mt-10 mb-10 md:mb-16">
-            <span className="text-sm text-gray-500">No credit card · Free forever plan</span>
+            <span className="text-sm text-gray-500">No credit card · Free during beta</span>
           </div>
 
-          {/* Stats bar */}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 sm:gap-6 max-w-3xl mx-auto">
-            {stats.map(({ value, label }) => (
-              <div key={label} className="text-center">
-                <div className="text-2xl sm:text-3xl font-extrabold text-white mb-1">{value}</div>
-                <div className="text-xs text-gray-500 font-medium">{label}</div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      {/* ── Social proof logos ── */}
-      <section className="bg-gray-50 border-y border-gray-100 py-8">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6">
-          <p className="text-center text-xs font-semibold text-gray-400 uppercase tracking-widest mb-5 sm:mb-6">
-            Trusted by teams at
-          </p>
-          <div className="flex flex-wrap items-center justify-center gap-x-6 sm:gap-x-12 gap-y-3 sm:gap-y-4">
-            {logos.map((logo) => (
-              <span key={logo} className="text-gray-400 font-bold text-sm tracking-tight">
-                {logo}
-              </span>
-            ))}
-          </div>
         </div>
       </section>
 
@@ -536,7 +464,7 @@ export default function LandingPage() {
               Everything you need for LinkedIn outreach
             </h2>
             <p className="text-lg text-gray-500 dark:text-gray-400 max-w-2xl mx-auto">
-              From saving a lead with one click to sending a fully automated multi-step sequence — all within LinkedIn&apos;s daily limits.
+              From saving a lead with one click to running a multi-step sequence.
             </p>
           </div>
           <div className="space-y-16 md:space-y-24">
@@ -748,40 +676,6 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* ── Testimonials ── */}
-      <section className="py-16 md:py-28 bg-white">
-        <div className="max-w-6xl mx-auto px-4 md:px-6">
-          <div className="text-center mb-10 md:mb-16">
-            <p className="text-sm font-semibold text-blue-600 uppercase tracking-widest mb-3">Testimonials</p>
-            <h2 className="text-2xl md:text-4xl font-extrabold text-gray-900 tracking-tight">
-              Real results from real teams
-            </h2>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 md:gap-8">
-            {testimonials.map(({ quote, name, role, avatar, color, stars }) => (
-              <div key={name} className="bg-gray-50 rounded-2xl p-5 sm:p-8 border border-gray-100 hover:shadow-md transition-shadow">
-                <div className="flex gap-1 mb-4">
-                  {Array.from({ length: stars }).map((_, i) => (
-                    <Star key={i} className="w-4 h-4 fill-amber-400 text-amber-400" />
-                  ))}
-                </div>
-                <p className="text-gray-700 text-sm leading-relaxed mb-6 italic">&quot;{quote}&quot;</p>
-                <div className="flex items-center gap-3">
-                  <div className={`w-10 h-10 rounded-full ${color} flex items-center justify-center text-white text-xs font-bold flex-shrink-0`}>
-                    {avatar}
-                  </div>
-                  <div>
-                    <div className="text-sm font-semibold text-gray-900">{name}</div>
-                    <div className="text-xs text-gray-400">{role}</div>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
-
       {/* ── Pricing ── */}
       <section id="pricing" className="bg-gray-50 py-16 md:py-28">
         <div className="max-w-4xl mx-auto px-4 md:px-6">
@@ -799,7 +693,7 @@ export default function LandingPage() {
 
           <div className="bg-gradient-to-br from-blue-600 to-violet-700 rounded-2xl p-6 md:p-10 text-center shadow-2xl shadow-blue-500/20 max-w-2xl mx-auto">
             <div className="text-5xl md:text-6xl font-extrabold text-white mb-2">₹0</div>
-            <div className="text-blue-200 text-base md:text-lg mb-6 md:mb-8">Everything included · No card needed · Forever free during beta</div>
+            <div className="text-blue-200 text-base md:text-lg mb-6 md:mb-8">Everything included · No card needed · Free during beta</div>
             <ul className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-8 md:mb-10 text-left">
               {pricingPro.map((f) => (
                 <li key={f} className="flex items-center gap-2 text-sm text-white">
@@ -833,8 +727,8 @@ export default function LandingPage() {
           </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6 md:gap-8">
             {[
-              { icon: Globe, title: 'Made for India', desc: 'Priced in INR, built for Indian founders, sales teams, and recruiters. Support in IST hours.' },
-              { icon: Shield, title: 'LinkedIn-safe', desc: 'We never automate clicks or bypass LinkedIn controls. Your account stays safe while you scale.' },
+              { icon: Globe, title: 'Made for India', desc: 'Built in India for founders, sales teams, and recruiters. Support in IST hours.' },
+              { icon: Shield, title: 'You control sending', desc: 'Send LinkedIn messages yourself or turn on autopilot. LinkedIn restricts automation, so use it with care.' },
               { icon: TrendingUp, title: 'BYOK AI', desc: 'Bring your own Claude, OpenAI or Gemini API key. We don\'t charge AI markup — you pay your provider directly.' },
             ].map(({ icon: Icon, title, desc }) => (
               <div key={title} className="text-center p-6">
@@ -857,7 +751,7 @@ export default function LandingPage() {
             <div className="flex-1 w-full">
               <div className="inline-flex items-center gap-2 bg-violet-500/20 text-violet-300 text-xs font-bold px-4 py-2 rounded-full mb-6 border border-violet-500/30">
                 <Sparkles className="w-3.5 h-3.5" />
-                World&apos;s first MCP-powered outreach platform
+                MCP-powered outreach
               </div>
               <h2 className="text-3xl md:text-5xl font-extrabold text-white tracking-tight leading-[1.08] mb-6">
                 Your AI agent,<br />
@@ -866,11 +760,11 @@ export default function LandingPage() {
                 </span>
               </h2>
               <p className="text-gray-400 text-base md:text-lg leading-relaxed mb-8">
-                OutReachAI is the first outreach tool with native <strong className="text-white">MCP (Model Context Protocol)</strong> support. Connect Claude Desktop or Claude Code directly to your account — and let AI run your entire outreach pipeline as an autonomous agent.
+                OutReachAI has native <strong className="text-white">MCP (Model Context Protocol)</strong> support. Connect Claude Desktop or Claude Code directly to your account — and let AI run your entire outreach pipeline as an autonomous agent.
               </p>
               <ul className="space-y-3 mb-10">
                 {[
-                  '13 tools: manage leads, campaigns, inbox, sequences',
+                  '23 tools: manage leads, campaigns, inbox, sequences',
                   'Auto-classify replies — positive, negative, OOO',
                   'Morning pipeline runs, hot lead ranking, reply drafts',
                   'One-click setup from Settings → MCP Server',
@@ -951,13 +845,13 @@ export default function LandingPage() {
         <div className="max-w-3xl mx-auto px-4 md:px-6 text-center">
           <div className="inline-flex items-center gap-2 bg-white/10 text-blue-300 text-xs font-semibold px-4 py-2 rounded-full mb-6 md:mb-8 border border-white/10">
             <Sparkles className="w-3.5 h-3.5" />
-            Join 12,000+ users already growing with AI
+            Free during beta
           </div>
           <h2 className="text-2xl sm:text-3xl md:text-5xl font-extrabold text-white tracking-tight mb-4 md:mb-6">
             Your next 10 meetings are one campaign away.
           </h2>
           <p className="text-gray-400 text-base md:text-xl mb-8 md:mb-10">
-            Set up your first OutReachAI campaign in under 10 minutes. Free forever — no card needed.
+            Set up your first OutReachAI campaign in under 10 minutes. Free during beta — no card needed.
           </p>
           <Link
             href="/signup"

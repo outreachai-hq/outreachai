@@ -50,7 +50,7 @@
 | **Captured Posts** | Save LinkedIn posts from any profile for AI-powered content repurposing. |
 | **Meeting Scheduler** | Public booking pages with availability calendar and booking management. |
 | **Webhooks** | HMAC-signed webhooks for contact.replied, lead.created, campaign events. |
-| **MCP Server** | Connect OutreachAI to Claude Desktop / Claude Code as an AI agent with 13 tools. |
+| **MCP Server** | Connect OutreachAI to Claude Desktop / Claude Code as an AI agent with 23 tools. |
 
 ---
 

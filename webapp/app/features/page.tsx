@@ -56,7 +56,7 @@ const categories = [
         description:
           'Build multi-step follow-up flows that pause the moment a prospect replies. Set delays between steps and let OutreachAI run the whole sequence.',
         bullets: [
-          'Up to 8-step sequences with configurable delays',
+          'Multi-step sequences with configurable delays',
           'Auto-pause on reply detection',
           'Assign any message template to each step',
           'Toggle sequences active/inactive at any time',
@@ -644,7 +644,7 @@ export default function FeaturesPage() {
                   <th className="text-left px-4 sm:px-6 py-4 font-semibold text-gray-500 dark:text-gray-400 w-52">Feature</th>
                   <th className="px-4 sm:px-6 py-4 text-center">
                     <span className="font-extrabold text-blue-600 dark:text-blue-400">OutReachAI</span>
-                    <span className="block text-xs text-gray-400 font-normal">Free forever</span>
+                    <span className="block text-xs text-gray-400 font-normal">Free during beta</span>
                   </th>
                   <th className="px-4 sm:px-6 py-4 text-center">
                     <span className="font-semibold text-gray-700 dark:text-gray-300">Instantly</span>
@@ -717,7 +717,7 @@ export default function FeaturesPage() {
           <span className="text-white font-bold text-sm">OutReachAI.in</span>
         </div>
         <p className="text-gray-600 text-xs">
-          Open source · Self-hostable · Free forever ·{' '}
+          Open source · Self-hostable · Free during beta ·{' '}
           <Link href="/privacy" className="hover:text-gray-400 transition-colors">Privacy</Link>{' · '}
           <Link href="/terms" className="hover:text-gray-400 transition-colors">Terms</Link>
         </p>
